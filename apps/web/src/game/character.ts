@@ -16,6 +16,7 @@ import {
 import * as THREE from 'three';
 import { pickAnim } from './fighterAnim';
 import { bodyMaterial, fighterAsset, hairAsset, outfitFor, SkinnedFighter, sleeveFor } from './fighterModel';
+import { buildBack, buildGlasses, buildHands, buildHat, buildNeck, HAT_HIDES_HAIR, type WardrobeCtx } from './wardrobe';
 import { vrmAsset, VrmFighter } from './vrmFighter';
 import { outlineMaterial, toonMaterial } from './toon';
 
@@ -57,7 +58,7 @@ const HEAD_FIT = { offset: new THREE.Vector3(0, 0, 0), scale: 1 };
  * Onde fica cada parte do rosto no grupo da cabeça (+Y para cima, +Z para a frente, origem no pescoço):
  * cabelo, barba e acessórios são montados a partir disto, então servem aos dois bonecos.
  */
-interface Face {
+export interface Face {
   /** Centro e raios do crânio (elipsoide). */
   c: THREE.Vector3;
   r: THREE.Vector3;
@@ -455,22 +456,20 @@ export class CharacterView {
         this.head.add(mesh);
         return true;
       };
-      if (!modeled(HAIR_MODEL[v.cabelo], hair)) this.buildHair(v, FACE_GLTF, hair);
+      // Chapéu alto cobre o cabelo (fica o raspado pintado na pele).
+      if (!HAT_HIDES_HAIR.has(v.chapeu) && !modeled(HAIR_MODEL[v.cabelo], hair)) this.buildHair(v, FACE_GLTF, hair);
       // Barba pintada no rosto pelo material do corpo; aqui só os volumes.
       if (v.barba === 'cheia') {
         if (!modeled('Hair_Beard', beard)) this.buildBeardVolume(FACE_GLTF, beard, 1);
       }
       else if (v.barba === 'lenhador') this.buildBeardVolume(FACE_GLTF, beard, 1.45);
       else if (v.barba === 'bigodao') this.buildMustache(FACE_GLTF, beard, 1.8);
-      this.buildHeadwear(v, FACE_GLTF, trimMat);
-      if (v.pescoco === 'corrente') {
-        const gold = mat(0xd4a017);
-        this.allMats.push(gold);
-        const chain = new THREE.Mesh(new THREE.TorusGeometry(0.09 * (1 + 0.55 * shape.fat), 0.009, 6, 24), gold); // pescoço engrossa no obeso
-        chain.rotation.x = Math.PI / 2 + 0.35;
-        sk.mount('neck_01', chain, sk.restPos('neck_01').add(new THREE.Vector3(0, -0.03, 0.02)), chain.quaternion.clone());
-      }
+      const wardrobe = this.wardrobeCtx(trimMat);
+      this.buildHeadwear(v, FACE_GLTF, wardrobe);
+      buildNeck(v, sk, wardrobe, shape);
+      buildHands(v, sk, wardrobe);
       this.buildExtra(v, sk, shape.girth, t.cores[0], trim);
+      buildBack(v, sk, wardrobe, shape);
       // Colete: preso ao peito, aparece quando o lutador tem pontos de colete.
       const vestMat = mat(0x3d4630);
       this.allMats.push(vestMat);
@@ -563,7 +562,7 @@ export class CharacterView {
       this.head.add(skull, nose, earL, earR, eyeL, eyeR);
       this.buildHair(v, FACE_PROC, hair);
       this.buildBeard(v, FACE_PROC, beard);
-      this.buildHeadwear(v, FACE_PROC, trimMat);
+      this.buildHeadwear(v, FACE_PROC, this.wardrobeCtx(trimMat));
 
       // Braços. O lado direito do personagem é -X (ele olha para +Z).
       const arm = (side: 1 | -1, sh: THREE.Group, el: THREE.Group) => {
@@ -711,7 +710,7 @@ export class CharacterView {
         at.x -= Math.sign(at.x) * WRIST.back;
         sk.mount(`lowerarm_${side}`, band, at, band.quaternion.clone());
       }
-    } else {
+    } else if (v.extra === 'capa') {
       // Bandeira amarrada nas costas, nas cores do time.
       const flag = new THREE.Group();
       // Segunda cor no pano: na cor da camisa a bandeira sumia nas costas.
@@ -962,66 +961,28 @@ export class CharacterView {
     }
   }
 
-  private buildHeadwear(v: CharacterVisual, f: Face, trimMat: THREE.Material): void {
-    const { c, r } = f;
-    const add = (...o: THREE.Object3D[]) => this.head.add(...o);
-    if (v.chapeu === 'bone') {
-      // Boné na cor da torcida, aba e botão na cor secundária.
-      const crown = this.shell(f, this.shirtMat, 1.1, 0.5, 0.18);
-      const brimG = new THREE.CylinderGeometry(0.085, 0.085, 0.01, 18, 1, false, -Math.PI / 2, Math.PI);
-      const brim = new THREE.Mesh(brimG, trimMat);
-      brim.scale.set(1, 1, 0.75);
-      brim.position.set(0, c.y + r.y * 0.16, c.z + r.z * 0.98);
-      brim.rotation.x = 0.12;
-      const button = new THREE.Mesh(new THREE.SphereGeometry(0.012, 8, 6), trimMat);
-      button.position.set(0, c.y + r.y * 1.1, c.z);
-      brim.castShadow = true;
-      add(crown, brim, button);
-    } else if (v.chapeu === 'touca') {
-      const wool = this.shell(f, this.shirtMat, 1.1, 0.56, 0.12);
-      const fold = new THREE.Mesh(new THREE.TorusGeometry(1, 0.13, 8, 24), trimMat);
-      fold.rotation.x = Math.PI / 2 - 0.12;
-      fold.scale.set(r.x * 1.03, r.z * 1.05, 0.12);
-      fold.position.set(0, c.y + r.y * 0.12, c.z);
-      add(wool, fold);
-    } else if (v.chapeu === 'bandana') {
-      const cloth = mat(0xc1121f);
-      this.allMats.push(cloth);
-      // Faixa na testa, mais alta na frente; nó atrás com as pontas.
-      const k = 0.88;
-      const band = new THREE.Mesh(new THREE.TorusGeometry(1, 0.16, 8, 28), cloth);
-      band.rotation.x = Math.PI / 2 - 0.3;
-      band.scale.set(r.x * k * 1.06, r.z * k * 1.06, 0.1);
-      band.position.set(0, c.y + r.y * 0.4, c.z);
-      const knot = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 6), cloth);
-      knot.position.set(0, c.y + r.y * 0.15, c.z - r.z * 0.98);
-      add(band, knot);
-      for (const side of [1, -1]) {
-        const end = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.05, 0.006), cloth);
-        end.position.set(side * 0.012, knot.position.y - 0.03, knot.position.z - 0.006);
-        end.rotation.z = side * 0.3;
-        add(end);
-      }
-    } else if (v.oculos === 'escuro') {
-      const frame = mat(0x0b0b0b);
-      this.allMats.push(frame);
-      const lensG = new THREE.BoxGeometry(0.038, 0.022, 0.008);
-      const z = f.eye.z + 0.008;
-      for (const side of [1, -1]) {
-        const lens = new THREE.Mesh(lensG, frame);
-        lens.position.set(side * 0.033, f.eye.y, z);
-        // Haste até a orelha.
-        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.005, 0.09), frame);
-        arm.position.set(side * r.x * 0.93, f.eye.y + 0.004, z - 0.05);
-        const hinge = new THREE.Mesh(new THREE.BoxGeometry(r.x * 0.93 - 0.05, 0.005, 0.005), frame);
-        hinge.position.set(side * (0.05 + r.x * 0.93) / 2, f.eye.y + 0.006, z - 0.004);
-        add(hinge);
-        add(lens, arm);
-      }
-      const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.005, 0.006), frame);
-      bridge.position.set(0, f.eye.y + 0.006, z);
-      add(bridge);
-    }
+  /** Materiais do guarda-roupa: um por cor neste lutador (entram no descarte e na transparência). */
+  private wardrobeCtx(trimMat: THREE.Material): WardrobeCtx {
+    const cache = new Map<string, THREE.MeshToonMaterial>();
+    return {
+      mat: (hex) => {
+        let m = cache.get(hex);
+        if (!m) {
+          m = mat(hex);
+          this.allMats.push(m);
+          cache.set(hex, m);
+        }
+        return m;
+      },
+      primary: this.shirtMat,
+      trim: trimMat,
+    };
+  }
+
+  /** Chapéu e óculos no grupo da cabeça (servem aos dois bonecos). */
+  private buildHeadwear(v: CharacterVisual, f: Face, ctx: WardrobeCtx): void {
+    const parts = [...buildHat(v, f, ctx), ...buildGlasses(v, f, ctx)];
+    if (parts.length) this.head.add(...parts);
   }
 
   /** Marca este boneco como o alvo travado do jogador. */
