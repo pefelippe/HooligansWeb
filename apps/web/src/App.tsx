@@ -58,7 +58,7 @@ export function App() {
   // undefined: carregando; null: sem sessão (tela de login).
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   /** Editando o perfil: abre na etapa do nick (Editar) ou do visual (Visual). */
-  const [editing, setEditing] = useState<false | 'nick' | 'visual'>(false);
+  const [editing, setEditing] = useState<false | 'torcida' | 'nick' | 'visual'>(false);
   const [error, setError] = useState<string | null>(takeLoginError);
   const [match, setMatch] = useState<{ ticket: string; serverUrl: string } | null>(null);
   const [joining, setJoining] = useState(false);

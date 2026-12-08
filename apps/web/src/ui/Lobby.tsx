@@ -1,7 +1,8 @@
 import { type LobbyClientMessage, type LobbyServerMessage, PROTOCOL_VERSION, type RoomInfo, type TeamSide, TORCIDAS } from '@torcidas/shared';
 import { useEffect, useRef, useState } from 'react';
 import { Game } from './Game';
-import { Crest } from './kit';
+import { inkOn } from './kit';
+import './screens.css';
 
 interface Props {
   ticket: string;
@@ -70,7 +71,7 @@ export function Lobby({ ticket, serverUrl, onLeave }: Props) {
   if (!room) {
     return (
       <main className="screen center">
-        <p className="muted">Entrando na sala…</p>
+          <p className="muted">Entrando na sala…</p>
       </main>
     );
   }
@@ -99,15 +100,16 @@ export function Lobby({ ticket, serverUrl, onLeave }: Props) {
     }
   }
 
+  const myTeam = room.players.find((p) => p.id === you)?.team;
   const team = (t: TeamSide) => {
     const torcida = TORCIDAS[t];
     const players = room.players.filter((p) => p.team === t);
     const bots = room.bots[t];
     const max = room.tamanho - players.length;
+    const open = Math.max(0, room.tamanho - players.length - bots);
     return (
-      <section key={t} className={`lobby-team ${t === room.players.find((p) => p.id === you)?.team ? 'mine' : ''}`}>
+      <section key={t} className={`lb-team ${t === myTeam ? 'mine' : ''}`} style={{ ['--c1' as string]: torcida.cores[0], ['--on' as string]: inkOn(torcida.cores[0]) }}>
         <header>
-          <Crest torcida={torcida} size={36} />
           <b>{torcida.nome}</b>
           <small>
             {players.length + bots}/{room.tamanho}
@@ -116,35 +118,41 @@ export function Lobby({ ticket, serverUrl, onLeave }: Props) {
         <ul>
           {players.map((p) => (
             <li key={p.id}>
-              <span className="lobby-nick">
-                {p.nick}
-                {p.id === room.liderId && <em className="tag gold">líder</em>}
-                {p.id === you && <em className="tag">você</em>}
-              </span>
+              <i className="avatar" />
+              <b>{p.nick}</b>
+              {p.id === room.liderId && <em className="lb-tag">Líder</em>}
+              {p.id === you && <em className="lb-tag plain">Você</em>}
               {isLeader && p.id !== you && (
-                <button className="ghost danger-text" onClick={() => send({ t: 'kick', userId: p.id })}>
+                <button className="ghost danger" aria-label={`Expulsar ${p.nick}`} onClick={() => send({ t: 'kick', userId: p.id })}>
                   Expulsar
                 </button>
               )}
             </li>
           ))}
-          {players.length === 0 && <li className="muted">Ninguém ainda</li>}
+          {open > 0 && (
+            <li className="empty">
+              <i className="avatar" />
+              {open === 1 ? '1 vaga livre' : `${open} vagas livres`}
+            </li>
+          )}
         </ul>
-        <div className="lobby-bots">
+        <div className="lb-bots">
           <span>Bots</span>
           {isLeader ? (
-            <div className="stepper-num">
-              <button className="secondary" aria-label="Menos um bot" disabled={bots <= 0} onClick={() => send({ t: 'setBots', team: t, count: bots - 1 })}>
-                −
-              </button>
-              <b>{bots}</b>
-              <button className="secondary" aria-label="Mais um bot" disabled={bots >= max} onClick={() => send({ t: 'setBots', team: t, count: bots + 1 })}>
-                +
-              </button>
+            <>
               <button className="ghost" disabled={bots >= max} onClick={() => send({ t: 'setBots', team: t, count: max })}>
                 Completar
               </button>
-            </div>
+              <div className="num">
+                <button aria-label="Menos um bot" disabled={bots <= 0} onClick={() => send({ t: 'setBots', team: t, count: bots - 1 })}>
+                  −
+                </button>
+                <b>{bots}</b>
+                <button aria-label="Mais um bot" disabled={bots >= max} onClick={() => send({ t: 'setBots', team: t, count: bots + 1 })}>
+                  +
+                </button>
+              </div>
+            </>
           ) : (
             <b>{bots}</b>
           )}
@@ -154,64 +162,64 @@ export function Lobby({ ticket, serverUrl, onLeave }: Props) {
   };
 
   return (
-    <main className="screen home lobby">
-      <header className="lobby-head">
+    <main className="screen lb">
+      <header className="lb-head">
         <div>
-          <h2>{room.nome}</h2>
-          <p className="muted">
-            {room.players.length} {room.players.length === 1 ? 'pessoa' : 'pessoas'} · {room.players.length + room.bots[0] + room.bots[1]}/{room.tamanho * 2} lutadores · {room.tamanho}×{room.tamanho}
-          </p>
+          <button className="ghost" onClick={leave}>
+            ← Sair da sala
+          </button>
+          <h1>{room.nome}</h1>
         </div>
-        <div className="lobby-code">
-          <small>Código</small>
+        <div className="lb-code">
           <b>{room.code}</b>
-          <button className="secondary" onClick={copyLink}>
+          <button className="dark" onClick={copyLink}>
             {copied ? 'Link copiado!' : 'Copiar convite'}
           </button>
           {'share' in navigator && (
-            <button className="secondary" onClick={() => void shareLink()}>
+            <button className="ghost" onClick={() => void shareLink()}>
               Compartilhar
             </button>
           )}
         </div>
       </header>
 
-      <div className="lobby-visibility">
+      <div className="lb-meta">
+        <span>
+          {room.tamanho}×{room.tamanho} · {room.players.length} {room.players.length === 1 ? 'pessoa' : 'pessoas'} · {room.players.length + room.bots[0] + room.bots[1]}/{room.tamanho * 2} lutadores
+        </span>
         {isLeader ? (
-          <button className="ghost" onClick={() => send({ t: 'setPublic', publica: !room.publica })}>
-            {room.publica ? 'Pública (aparece na lista) · tornar privada' : 'Privada (só com o código) · tornar pública'}
-          </button>
+          <button onClick={() => send({ t: 'setPublic', publica: !room.publica })}>{room.publica ? 'Pública · tornar privada' : 'Privada · tornar pública'}</button>
         ) : (
           <span className="muted">{room.publica ? 'Sala pública' : 'Sala privada'}</span>
         )}
       </div>
 
-      <div className="lobby-teams">{([0, 1] as const).map(team)}</div>
+      <div className="lb-teams">{([0, 1] as const).map(team)}</div>
 
-      <section className="profile-card lobby-actions">
-        {room.fase === 'playing' ? (
-          <>
-            <p className="banner">Partida em andamento.</p>
-            <button className="primary big" onClick={() => send({ t: 'rejoin' })}>
-              Voltar para a partida
-            </button>
-          </>
-        ) : isLeader ? (
-          <button className="primary big" onClick={() => send({ t: 'start' })}>
-            Começar partida
-          </button>
-        ) : (
-          <p className="muted center-text">Esperando o líder começar…</p>
-        )}
-        <button className="ghost" onClick={leave}>
-          Sair da sala
-        </button>
+      <footer className="lb-foot">
         {toast && (
-          <p className="banner danger" role="alert">
+          <p className="err" role="alert">
             {toast}
           </p>
         )}
-      </section>
+        {room.fase === 'playing' ? (
+          <>
+            <span className="hint">Partida em andamento</span>
+            <button className="btn-go" onClick={() => send({ t: 'rejoin' })}>
+              Voltar ao jogo
+            </button>
+          </>
+        ) : isLeader ? (
+          <>
+            <span className="hint">Vaga livre fica vazia na partida: use os bots para completar</span>
+            <button className="btn-go" onClick={() => send({ t: 'start' })}>
+              Começar
+            </button>
+          </>
+        ) : (
+          <span className="hint">Esperando o líder começar…</span>
+        )}
+      </footer>
     </main>
   );
 }

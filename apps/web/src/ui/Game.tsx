@@ -1,6 +1,7 @@
 import { BANDAGEM, BOMBA, COLETE, CURATIVO, DEFAULT_COMBAT_DATA, GAS, type MatchResult, matchXp, type ShopCategory, shopItems, TORCIDAS, type WeaponDef } from '@torcidas/shared';
 import { useEffect, useRef, useState } from 'react';
 import { GameEngine, type HudState } from '../game/engine';
+import { CONTROLS, ControlsList } from './controls';
 import { Crest, inkOn, ItemIcon, Key, Meter, teamGlow } from './kit';
 import './hud.css';
 import './screens.css';
@@ -32,40 +33,6 @@ const REASONS: Record<string, string> = {
   morto: 'Caído não compra: espere ser levantado ou renascer',
   partida_encerrada: 'A partida acabou',
 };
-
-const CONTROLS: [string, string][] = [
-  ['WASD', 'Mover'],
-  ['Shift', 'Correr'],
-  ['Espaço', 'Pular · perto de grade/carro: pular por cima, subir · correndo: capô'],
-  ['Mouse esq.', 'Leve · combo'],
-  ['Mouse dir.', 'Pesado · segure'],
-  ['F', 'Bloquear · parry'],
-  ['C', 'Passo · rolar correndo'],
-  ['E', 'Empurrão (contra o carro esmaga) · cabeçada'],
-  ['Q', 'Chute · correndo: carrinho · no ar: voadora · caindo do alto: pisão'],
-  ['R', 'Especial'],
-  ['G', 'Grito da torcida'],
-  ['4', 'Curativo'],
-  ['5', 'Bandagem · aperte seguido'],
-  ['X', 'Levantar aliado'],
-  ['Tab', 'Travar mira · segure: placar'],
-  ['Roda', 'Trocar de arma · bomba · gás (clique arremessa)'],
-  ['Z (segure)', 'Roda de itens: mire com o mouse e solte · pega o que faltar'],
-  ['Puxão do mouse', 'Trocar alvo travado'],
-  ['J', 'Loja'],
-  ['M / N', 'Som / música'],
-  ['V (segure)', 'Olhar para trás'],
-  ['M · N', 'Som liga/desliga · música'],
-  ['H', 'Esconder comandos'],
-];
-const CONTROL_LABEL = new Map(CONTROLS);
-/** Atalhos do menu do Esc, agrupados (chaves de CONTROLS). */
-const CONTROL_GROUPS: [string, string[]][] = [
-  ['Movimento', ['WASD', 'Shift', 'Espaço', 'C', 'V (segure)']],
-  ['Combate', ['Mouse esq.', 'Mouse dir.', 'F', 'E', 'Q', 'R', 'G']],
-  ['Itens', ['4', '5', 'Roda', 'Z (segure)', 'J']],
-  ['Time e câmera', ['X', 'Tab', 'Puxão do mouse', 'M · N']],
-];
 
 /** Atributos de 0 a 1 para os cards da loja. */
 function weaponStats(w: WeaponDef) {
@@ -106,6 +73,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect }: Props) {
   const [cat, setCat] = useState<ShopCategory>('branca');
   const shopOpenRef = useRef(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuKeys, setMenuKeys] = useState(false);
   const menuOpenRef = useRef(false);
   const menuAt = useRef(0);
   const resultRef = useRef(false);
@@ -128,7 +96,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect }: Props) {
     const engine = new GameEngine(canvas, serverUrl, ticket, {
       onHud: setHud,
       onFeed: (e) => {
-        setFeed((f) => [e, ...f].slice(0, 6));
+        setFeed((f) => [e, ...f].slice(0, 2));
         setTimeout(() => setFeed((f) => f.filter((x) => x.id !== e.id)), 6000);
       },
       onHitFrom: (angle, damage) => {
@@ -201,6 +169,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect }: Props) {
     if (menuOpenRef.current || shopOpenRef.current || resultRef.current) return;
     menuOpenRef.current = true;
     menuAt.current = performance.now();
+    setMenuKeys(false);
     setMenuOpen(true);
     const engine = engineRef.current;
     if (engine) engine.inputEnabled = false;
@@ -354,7 +323,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect }: Props) {
               {hud.perf.fps} fps
             </span>
           )}
-          {hud?.muted && <span className="h-muted">Sem som · M</span>}
+          {hud?.muted && <span className="h-muted">Sem efeitos · M</span>}
           <button onClick={onExit}>Sair</button>
         </div>
       </div>
@@ -487,34 +456,36 @@ export function Game({ serverUrl, ticket, onExit, onReconnect }: Props) {
         </div>
       )}
 
-      {/* Dicas de contexto */}
+      {/* Dica de contexto: só a mais importante (aviso da loja > perigo > ação > sede). */}
       <div className="prompts">
-        {hud?.inOwnSede && (
-          <div className="prompt">
-            <Key>J</Key> Loja · na sede a vida regenera
-          </div>
-        )}
-        {hud?.inEnemySede && <div className="prompt danger">Sede rival: você está perdendo vida</div>}
-        {hud?.prompts.map((t) => {
-          const m = /^([A-Z0-9]+)(?: \(segure\))?: (.*)$/.exec(t);
-          return (
-            <div key={t} className="prompt">
-              {m ? (
-                <>
-                  <Key>{m[1]}</Key> {m[2]}
-                </>
-              ) : (
-                t
-              )}
-            </div>
-          );
-        })}
-        {hud?.warnings.map((t) => (
-          <div key={t} className="prompt danger">
-            {t}
-          </div>
-        ))}
-        {toast && <div className={`prompt ${toast.ok ? 'ok' : 'danger'}`}>{toast.text}</div>}
+        {(() => {
+          if (toast) return <div className={`prompt ${toast.ok ? 'ok' : 'danger'}`}>{toast.text}</div>;
+          const warn = hud?.warnings[0];
+          if (warn) return <div className="prompt danger">{warn}</div>;
+          if (hud?.inEnemySede) return <div className="prompt danger">Sede rival: você está perdendo vida</div>;
+          const t = hud?.prompts[0];
+          if (t) {
+            const m = /^([A-Z0-9]+)(?: \(segure\))?: (.*)$/.exec(t);
+            return (
+              <div className="prompt">
+                {m ? (
+                  <>
+                    <Key>{m[1]}</Key> {m[2]}
+                  </>
+                ) : (
+                  t
+                )}
+              </div>
+            );
+          }
+          if (hud?.inOwnSede)
+            return (
+              <div className="prompt">
+                <Key>J</Key> Loja · na sede a vida regenera
+              </div>
+            );
+          return null;
+        })()}
       </div>
 
       {/* Caído / nocauteado */}
@@ -608,94 +579,68 @@ export function Game({ serverUrl, ticket, onExit, onReconnect }: Props) {
       {/* Menu do Esc: som, música, sensibilidade, atalhos e sair. A partida continua rolando. */}
       {menuOpen && !result && (
         <div className="overlay h-pause">
-          <div className="h-menu" role="dialog" aria-labelledby="h-menu-title" style={{ ['--tc' as string]: teamGlow(myTorcida) }}>
+          <div className={`h-menu${menuKeys ? ' wide' : ''}`} role="dialog" aria-labelledby="h-menu-title">
             <header>
-              <small className="h-kicker">Pausa</small>
-              <h2 id="h-menu-title">Menu</h2>
-              <p>
-                <i /> A partida continua rolando
-              </p>
+              <h2 id="h-menu-title">{menuKeys ? 'Controles' : 'Pausa'}</h2>
+              <small>o jogo segue rolando</small>
             </header>
-            {hud?.match && (
-              <div className="h-menu-score">
-                <div className="mine">
-                  <span>{myTorcida.nome}</span>
-                  <b>{hud.match.score[team]}</b>
+            {menuKeys ? (
+              <>
+                <ControlsList />
+                <button className="h-menu-btn" onClick={() => setMenuKeys(false)}>
+                  Voltar
+                </button>
+              </>
+            ) : (
+              <>
+                <button className="h-menu-back" onClick={closeMenu}>
+                  Voltar ao jogo <Key>Esc</Key>
+                </button>
+                <div className="h-menu-box">
+                  <div className="h-menu-row">
+                    <span>
+                      Efeitos <Key>M</Key>
+                    </span>
+                    <button className={`h-switch${hud?.muted ? '' : ' on'}`} aria-pressed={!hud?.muted} aria-label="Efeitos sonoros (M)" onClick={() => engineRef.current?.toggleMute()}>
+                      <i />
+                    </button>
+                  </div>
+                  <div className="h-menu-row">
+                    <span>
+                      Música <Key>N</Key>
+                    </span>
+                    <button className={`h-switch${hud?.musicOn ? ' on' : ''}`} aria-pressed={!!hud?.musicOn} aria-label="Música (N)" onClick={() => engineRef.current?.switchMusic()}>
+                      <i />
+                    </button>
+                  </div>
+                  <label className="h-menu-row col">
+                    <span>
+                      Mouse <b>{sens.toFixed(1)}×</b>
+                    </span>
+                    <input
+                      type="range"
+                      min={0.3}
+                      max={2.5}
+                      step={0.1}
+                      value={sens}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setSens(v);
+                        if (engineRef.current) engineRef.current.sensitivity = v;
+                      }}
+                    />
+                  </label>
                 </div>
-                <b className="clock">{fmtClock(secs)}</b>
-                <div className="rival" style={{ ['--rc' as string]: teamGlow(TORCIDAS[team === 0 ? 1 : 0]) }}>
-                  <b>{hud.match.score[team === 0 ? 1 : 0]}</b>
-                  <span>{TORCIDAS[team === 0 ? 1 : 0].nome}</span>
+                <div className="h-menu-actions">
+                  <button className="h-menu-btn" onClick={() => setMenuKeys(true)}>
+                    Controles
+                  </button>
+                  <button className="h-menu-btn exit" onClick={onExit}>
+                    Sair da partida
+                  </button>
                 </div>
-              </div>
+              </>
             )}
-            <button className="h-menu-back" onClick={closeMenu}>
-              Voltar ao jogo <Key>Esc</Key>
-            </button>
-            <section>
-              <small className="h-sec">Áudio</small>
-              <div className="h-menu-row">
-                <span>
-                  <Key>M</Key> Som
-                </span>
-                <button className={`h-switch${hud?.muted ? '' : ' on'}`} aria-pressed={!hud?.muted} aria-label="Som" onClick={() => engineRef.current?.toggleMute()}>
-                  <i />
-                </button>
-              </div>
-              <div className="h-menu-row">
-                <span>
-                  <Key>N</Key> Música (batuque)
-                </span>
-                <button className={`h-switch${hud?.musicOn ? ' on' : ''}`} aria-pressed={!!hud?.musicOn} aria-label="Música" onClick={() => engineRef.current?.switchMusic()}>
-                  <i />
-                </button>
-              </div>
-            </section>
-            <section>
-              <small className="h-sec">Controle</small>
-              <label className="h-menu-row col">
-                <span>
-                  Sensibilidade do mouse <b>{sens.toFixed(1)}x</b>
-                </span>
-                <input
-                  type="range"
-                  min={0.3}
-                  max={2.5}
-                  step={0.1}
-                  value={sens}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
-                    setSens(v);
-                    if (engineRef.current) engineRef.current.sensitivity = v;
-                  }}
-                />
-              </label>
-            </section>
-            <button className="h-menu-exit" onClick={onExit}>
-              Sair da partida
-            </button>
-          </div>
-          <div className="h-menu-keys">
-            <h3>
-              Atalhos <small>H mostra a lista durante o jogo</small>
-            </h3>
-            <div className="h-menu-groups">
-              {CONTROL_GROUPS.map(([title, keys]) => (
-                <div key={title}>
-                  <small className="h-sec">{title}</small>
-                  <dl>
-                    {keys.map((k) => (
-                      <div key={k}>
-                        <dt>
-                          <Key wide={k.length > 2}>{k}</Key>
-                        </dt>
-                        <dd>{CONTROL_LABEL.get(k)}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                </div>
-              ))}
-            </div>
           </div>
         </div>
       )}

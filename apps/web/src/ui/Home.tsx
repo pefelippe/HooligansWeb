@@ -1,10 +1,10 @@
 import { type CharacterVisual, levelFromXp, shopItems, type Torcida, TORCIDAS } from '@torcidas/shared';
 import { useState } from 'react';
 import { CharacterPreview } from './CharacterPreview';
-import { Crest, Key, teamGlow } from './kit';
+import { ControlsList } from './controls';
 import { type RoomEntry, Rooms } from './Rooms';
 import './screens.css';
-import { saveVisual, VisualEditor, type VisualTab } from './VisualEditor';
+import { saveVisual, tabFraming, VisualEditor, type VisualTab } from './VisualEditor';
 
 interface Props {
   user: { name: string; image: string | null };
@@ -22,19 +22,27 @@ interface Props {
   joining: boolean;
   error: string | null;
   onPlay: () => void;
-  onEdit: (step: 'nick') => void;
+  onEdit: (step: 'torcida' | 'nick') => void;
   /** Visual salvo: recarrega o perfil (resolve quando a home já tem o visual novo). */
   onVisualSaved: () => Promise<void>;
   onSignOut: () => void;
   onEnterRoom: (r: RoomEntry) => void;
 }
 
+const CloseIcon = () => (
+  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round">
+    <path d="M6 6l12 12M18 6 6 18" />
+  </svg>
+);
+
+/** Início: cartaz do clássico com o seu lutador e três ações (jogar, com amigos, visual). */
 export function Home({ user, nick, torcida, visual, stats, joining, error, onPlay, onEdit, onVisualSaved, onSignOut, onEnterRoom }: Props) {
   // Rascunho do visual: presente enquanto o editor está aberto; a prévia grande mostra ele ao vivo.
   const [draft, setDraft] = useState<CharacterVisual | null>(null);
   const [tab, setTab] = useState<VisualTab>('corpo');
   const [saving, setSaving] = useState(false);
   const [visualError, setVisualError] = useState<string | null>(null);
+  const [panel, setPanel] = useState<'amigos' | 'controles' | 'conta' | null>(null);
 
   async function save() {
     if (!draft || saving) return;
@@ -55,175 +63,163 @@ export function Home({ user, nick, torcida, visual, stats, joining, error, onPla
   }
 
   const rival = TORCIDAS[torcida.team === 0 ? 1 : 0];
-  const s = stats ?? {
-    matches: 0,
-    wins: 0,
-    kos: 0,
-    deaths: 0,
-    assists: 0,
-    xp: 0,
-  };
+  const s = stats ?? { matches: 0, wins: 0, kos: 0, deaths: 0, assists: 0, xp: 0 };
   const lv = levelFromXp(s.xp);
   const nextUnlock = shopItems()
     .filter((i) => i.nivelMin > lv.level)
     .sort((a, b) => a.nivelMin - b.nivelMin)[0];
   const km = s.deaths > 0 ? (s.kos / s.deaths).toFixed(2) : String(s.kos);
-  const [c1, c2] = torcida.cores;
-  const glow = teamGlow(torcida);
+
+  if (draft) {
+    return (
+      <main className="screen hm hm-editing">
+        <header className="hm-edit-top">
+          <button className="ghost" onClick={closeEditor} disabled={saving}>
+            ← Voltar
+          </button>
+          <h1>Visual</h1>
+        </header>
+        <div className="vs-layout">
+          <section className="vs-stage" aria-label="Prévia do lutador">
+            <CharacterPreview team={torcida.team} visual={draft} framing={tabFraming(tab)} />
+            <small>Arraste para girar</small>
+          </section>
+          <section className="vs-panel" aria-label="Opções do visual">
+            <VisualEditor visual={draft} onChange={setDraft} tab={tab} onTab={setTab} />
+            {visualError && (
+              <p className="err" role="alert">
+                {visualError}
+              </p>
+            )}
+            <div className="vs-actions">
+              <button className="btn-go" onClick={save} disabled={saving}>
+                {saving ? 'Salvando…' : 'Salvar'}
+              </button>
+            </div>
+          </section>
+        </div>
+      </main>
+    );
+  }
+
   return (
-    <main
-      className="hm"
-      style={{
-        ['--t1' as string]: c1,
-        ['--t2' as string]: c2,
-        ['--glow' as string]: glow,
-      }}
-    >
+    <main className="screen hm">
       <header className="hm-top">
-        <span className="ln-mark">T</span>
-        <b className="hm-brand">Torcidas</b>
-        <div className="hm-user">
-          {user.image && <img src={user.image} alt="" referrerPolicy="no-referrer" />}
-          <span>{user.name}</span>
-          <button className="hm-link" onClick={onSignOut}>
-            Sair
+        <span />
+        <div className="hm-actions">
+          <button className="icon-btn" aria-label="Controles" onClick={() => setPanel('controles')}>
+            ?
+          </button>
+          <button className="hm-me" aria-expanded={panel === 'conta'} onClick={() => setPanel(panel === 'conta' ? null : 'conta')}>
+            {user.image ? <img src={user.image} alt="" referrerPolicy="no-referrer" /> : <i className="avatar" />}
+            <span>
+              <b>{nick}</b>
+              <span
+                className="hm-lv"
+                role="progressbar"
+                aria-label={`Nível ${lv.level}, XP até o próximo`}
+                aria-valuemin={0}
+                aria-valuemax={lv.need}
+                aria-valuenow={lv.into}
+              >
+                NV {lv.level}
+                <i>
+                  <em style={{ width: `${(lv.into / lv.need) * 100}%` }} />
+                </i>
+              </span>
+            </span>
           </button>
         </div>
       </header>
 
-      <div className="hm-grid">
-        <section className="hm-stage" aria-label="Seu lutador">
-          <div className="hm-flood" aria-hidden="true" />
-          <CharacterPreview team={torcida.team} visual={draft ?? visual} framing={draft && tab !== 'corpo' ? 'head' : 'body'} className="hm-canvas" />
-          <div className="hm-id">
-            <Crest torcida={torcida} size={40} />
-            <div>
-              <h1>{nick}</h1>
-              <p>
-                {torcida.nome} · sede: {torcida.sede}
-              </p>
-              <div className="hm-xp">
-                <b>Nível {lv.level}</b>
-                <span
-                  className="hm-xp-bar"
-                  role="progressbar"
-                  aria-label="XP até o próximo nível"
-                  aria-valuemin={0}
-                  aria-valuemax={lv.need}
-                  aria-valuenow={lv.into}
-                >
-                  <i style={{ width: `${(lv.into / lv.need) * 100}%` }} />
-                </span>
-                <small>
-                  {lv.into} / {lv.need} XP
-                </small>
-              </div>
-              {nextUnlock && (
-                <small className="muted">
-                  Nível {nextUnlock.nivelMin} libera: {nextUnlock.nome}
-                </small>
-              )}
-            </div>
-          </div>
-          {!draft && (
-            <div className="hm-edit">
-              <button
-                onClick={() => {
-                  setTab('corpo');
-                  setDraft(visual);
-                }}
-              >
-                Mudar visual
-              </button>
-              <button onClick={() => onEdit('nick')}>Nick e torcida</button>
-            </div>
-          )}
-          <small className="hm-drag">Arraste para girar</small>
-        </section>
+      {panel === 'conta' && (
+        <div className="card hm-menu">
+          <small>
+            {user.name} · {torcida.nome}
+            <br />
+            {s.matches} partidas · {s.wins} vitórias · {s.kos} nocautes · K/M {km}
+            <br />
+            {lv.into}/{lv.need} XP{nextUnlock ? ` · nível ${nextUnlock.nivelMin} libera ${nextUnlock.nome}` : ''}
+          </small>
+          <button className="ghost" onClick={() => onEdit('nick')}>
+            Mudar nick
+          </button>
+          <button className="ghost" onClick={onSignOut}>
+            Sair da conta
+          </button>
+        </div>
+      )}
 
-        {draft ? (
-          <div className="hm-side">
-            <section className="hm-play hm-editor" aria-labelledby="hm-editor-title">
-              <p className="hm-kicker">Seu lutador</p>
-              <h2 id="hm-editor-title">Mudar visual</h2>
-              <VisualEditor visual={draft} onChange={setDraft} tab={tab} onTab={setTab} />
-              <button className="hm-go" onClick={save} disabled={saving}>
-                {saving ? 'Salvando…' : 'Salvar visual'}
-              </button>
-              <button className="hm-cancel" onClick={closeEditor} disabled={saving}>
-                Cancelar
-              </button>
-              {visualError && (
-                <p className="ln-error" role="alert">
-                  {visualError}
-                </p>
-              )}
-            </section>
-          </div>
-        ) : (
-          <div className="hm-side">
-            <section className="hm-play" aria-labelledby="hm-play-title">
-              <p className="hm-kicker">Partida rápida · 10 × 10</p>
-              <h2 id="hm-play-title">
-                {torcida.nome}
-                <span aria-label="contra"> × </span>
-                {rival.nome}
-              </h2>
-              <button className="hm-go" onClick={onPlay} disabled={joining}>
-                {joining ? 'Entrando…' : 'Jogar'}
-              </button>
-              <p className="hm-note">Vagas vazias viram bots. Segure os pontos A, B e C. Segure Z para pegar armas, bomba e gás em qualquer lugar.</p>
-              {error && (
-                <p className="ln-error" role="alert">
-                  {error}
-                </p>
-              )}
-            </section>
-
-            <dl className="hm-stats">
-              <div>
-                <dt>Partidas</dt>
-                <dd>{s.matches}</dd>
-              </div>
-              <div>
-                <dt>Vitórias</dt>
-                <dd>{s.wins}</dd>
-              </div>
-              <div>
-                <dt>Nocautes</dt>
-                <dd>{s.kos}</dd>
-              </div>
-              <div>
-                <dt>K/M</dt>
-                <dd>{km}</dd>
-              </div>
-            </dl>
-
-            <Rooms onEnter={onEnterRoom} />
-          </div>
-        )}
+      <div className="hm-hero">
+        <h1 className="plaque">Torcidas</h1>
+        <div className="hm-team">
+          <p>
+            Você é <b>{torcida.nome}</b>. O rival é <b>{rival.nome}</b>.
+          </p>
+          <button onClick={() => onEdit('torcida')}>Trocar de torcida</button>
+        </div>
       </div>
 
-      <footer className="hm-tips">
-        <span>
-          <Key>F</Key> no tempo certo = parry
-        </span>
-        <span>
-          <Key>C</Key> no último instante = esquiva perfeita
-        </span>
-        <span>
-          <Key>R</Key> especial com a barra de Raça
-        </span>
-        <span>
-          <Key>X</Key> levanta o parceiro caído
-        </span>
-        <span>
-          <Key>Espaço</Key> correndo pula grade e desliza no capô
-        </span>
-        <span>
-          <Key>E</Key> com o rival encostado no carro esmaga
-        </span>
-      </footer>
+      <div className="hm-bottom">
+        <button className="hm-side-btn" onClick={() => setPanel('amigos')}>
+          <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="9" cy="8" r="3.5" />
+            <path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.8c2 .7 3.2 2.5 3.6 5.2" />
+          </svg>
+          Jogar com amigos
+        </button>
+        <div className="hm-play">
+          {error && (
+            <p className="err" role="alert">
+              {error}
+            </p>
+          )}
+          <button className="btn-go" onClick={onPlay} disabled={joining}>
+            {joining ? 'Entrando…' : 'Jogar'}
+          </button>
+          <p>10 contra 10 · domine as praças A, B e C</p>
+        </div>
+        <button
+          className="hm-side-btn"
+          onClick={() => {
+            setTab('corpo');
+            setDraft(visual);
+          }}
+        >
+          <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4" />
+          </svg>
+          Mudar visual
+        </button>
+      </div>
+
+      {panel === 'amigos' && (
+        <div className="modal" onClick={(e) => e.target === e.currentTarget && setPanel(null)}>
+          <div className="card" role="dialog" aria-labelledby="hm-amigos">
+            <div className="modal-head">
+              <h2 id="hm-amigos">Com amigos</h2>
+              <button className="icon-btn" aria-label="Fechar" onClick={() => setPanel(null)}>
+                <CloseIcon />
+              </button>
+            </div>
+            <Rooms onEnter={onEnterRoom} />
+          </div>
+        </div>
+      )}
+
+      {panel === 'controles' && (
+        <div className="modal" onClick={(e) => e.target === e.currentTarget && setPanel(null)}>
+          <div className="card wide" role="dialog" aria-labelledby="hm-ctl">
+            <div className="modal-head">
+              <h2 id="hm-ctl">Controles</h2>
+              <button className="icon-btn" aria-label="Fechar" onClick={() => setPanel(null)}>
+                <CloseIcon />
+              </button>
+            </div>
+            <ControlsList />
+          </div>
+        </div>
+      )}
     </main>
   );
 }
