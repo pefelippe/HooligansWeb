@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addPlayer, Buttons, CAR, carDistance, createMatch, type MatchState, type PlayerInput, stepMatch } from '../src';
+import { addPlayer, Buttons, CAR, carDistance, MOTO, createMatch, type MatchState, type PlayerInput, stepMatch } from '../src';
 
 const idle = (buttons = 0, moveX = 0, moveZ = 0): PlayerInput => ({ moveX, moveZ, aim: 0, buttons });
 
@@ -82,5 +82,24 @@ describe('carros', () => {
     expect(car.deadUntil).toBe(0);
     expect(car.hp).toBe(CAR.hp);
     expect(car.pos).toEqual({ x: car.home.x, z: car.home.z });
+  });
+
+  it('andando para frente, apontar para trás freia e engata a ré', () => {
+    const { m, car, driver } = city();
+    toggle(m, 'd');
+    const f = { x: Math.sin(car.yaw), z: Math.cos(car.yaw) };
+    for (let i = 0; i < 60; i++) stepMatch(m, { d: idle(0, f.x, f.z) });
+    expect(car.speed).toBeGreaterThan(5);
+    for (let i = 0; i < 120; i++) stepMatch(m, { d: idle(0, -f.x, -f.z) });
+    expect(car.speed).toBeLessThan(-1);
+    expect(driver.vehicle).toBe(car.id);
+  });
+
+  it('tem motos: dois lugares e mais rápidas que o carro', () => {
+    const { m } = city();
+    const motos = m.cars.filter((c) => c.kind === 'moto');
+    expect(motos.length).toBeGreaterThanOrEqual(4);
+    expect(motos.every((c) => c.seats.length === 2)).toBe(true);
+    expect(MOTO.maxSpeed).toBeGreaterThan(CAR.maxSpeed);
   });
 });

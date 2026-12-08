@@ -34,18 +34,54 @@ export const CAR = {
   crashDamagePerMs: 4,
   hitDamage: 20,
   respawnTicks: 20 * TICK_RATE,
-} as const;
+  /** Círculos de colisão com o mapa: frente e traseira a esta distância do centro, com este raio. */
+  bodyOffset: 1.2,
+  bodyRadius: 1,
+  /** Onde quem sai aparece, para o lado. */
+  exitSide: 2,
+};
+
+export type VehicleKind = 'carro' | 'moto';
+
+/** Moto: estreita, rápida, vira mais, aguenta menos; piloto e garupa. */
+export const MOTO: typeof CAR = {
+  ...CAR,
+  hw: 0.4,
+  hd: 1.05,
+  seats: 2,
+  maxSpeed: 22,
+  reverseSpeed: 3,
+  accel: 13,
+  brake: 24,
+  drag: 4,
+  turnRate: 2.9,
+  hp: 110,
+  enterRange: 1.8,
+  runOverForce: 7,
+  bodyOffset: 0.55,
+  bodyRadius: 0.45,
+  exitSide: 1.3,
+};
+
+export const vehicleSpec = (kind: VehicleKind | undefined): typeof CAR => (kind === 'moto' ? MOTO : CAR);
 
 /** Assentos (x para a direita, z para a frente, no referencial do carro). O 0 é o do motorista. */
-const SEATS: Vec2[] = [
-  { x: -0.45, z: 0.3 },
-  { x: 0.45, z: 0.3 },
-  { x: -0.45, z: -0.8 },
-  { x: 0.45, z: -0.8 },
-];
+const SEATS: Record<VehicleKind, Vec2[]> = {
+  carro: [
+    { x: -0.45, z: 0.3 },
+    { x: 0.45, z: 0.3 },
+    { x: -0.45, z: -0.8 },
+    { x: 0.45, z: -0.8 },
+  ],
+  moto: [
+    { x: 0, z: 0.05 },
+    { x: 0, z: -0.5 },
+  ],
+};
 
 export interface Car {
   id: string;
+  kind: VehicleKind;
   pos: Vec2;
   yaw: number;
   /** m/s ao longo da frente (negativo = ré). */
@@ -72,26 +108,28 @@ const COLORS = ['#c0c4cc', '#8b1e2d', '#1f3f7a', '#f2f2f2', '#2e5e3e', '#a8742a'
 export function createCars(map: GameMap): Car[] {
   return (map.carSpawns ?? []).map((h, i) => ({
     id: `car${i}`,
+    kind: h.kind ?? 'carro',
     pos: { x: h.x, z: h.z },
     yaw: h.yaw,
     speed: 0,
-    hp: CAR.hp,
+    hp: vehicleSpec(h.kind).hp,
     color: COLORS[i % COLORS.length]!,
-    seats: new Array<string | null>(CAR.seats).fill(null),
-    home: { ...h },
+    seats: new Array<string | null>(vehicleSpec(h.kind).seats).fill(null),
+    home: { x: h.x, z: h.z, yaw: h.yaw },
     deadUntil: 0,
     hits: {},
   }));
 }
 
 /** Distância do ponto até a lataria (0 dentro). */
-export function carDistance(car: Pick<Car, 'pos' | 'yaw'>, p: Vec2): number {
+export function carDistance(car: Pick<Car, 'pos' | 'yaw'> & { kind?: VehicleKind }, p: Vec2): number {
+  const S = vehicleSpec(car.kind);
   const f = dirFromYaw(car.yaw);
   const dx = p.x - car.pos.x;
   const dz = p.z - car.pos.z;
   const along = dx * f.x + dz * f.z;
   const side = dx * f.z - dz * f.x;
-  return Math.hypot(Math.max(0, Math.abs(side) - CAR.hw), Math.max(0, Math.abs(along) - CAR.hd));
+  return Math.hypot(Math.max(0, Math.abs(side) - S.hw), Math.max(0, Math.abs(along) - S.hd));
 }
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -138,7 +176,7 @@ export function stepCars(w: CarWorld, cars: Car[], inputs: Readonly<Record<strin
     }
     if (!isStanding(f) || f.carrying || f.y > 0.3) continue;
     const car = cars
-      .filter((c) => !c.deadUntil && c.seats.includes(null) && carDistance(c, f.pos) <= CAR.enterRange)
+      .filter((c) => !c.deadUntil && c.seats.includes(null) && carDistance(c, f.pos) <= vehicleSpec(c.kind).enterRange)
       .sort((a, b) => carDistance(a, f.pos) - carDistance(b, f.pos))[0];
     if (!car) continue;
     const seat = car.seats.indexOf(null);
@@ -154,14 +192,14 @@ export function stepCars(w: CarWorld, cars: Car[], inputs: Readonly<Record<strin
     if (car.deadUntil) continue;
     drive(car, car.seats[0] ? inputs[car.seats[0]] : undefined, dt);
     move(w, car, dt);
-    if (Math.abs(car.speed) > CAR.runOverSpeed) runOver(w, car, events);
+    if (Math.abs(car.speed) > vehicleSpec(car.kind).runOverSpeed) runOver(w, car, events);
     dentByHits(w, car);
     if (car.hp <= 0) destroy(w, car, events);
     // Passageiros acompanham o carro.
     car.seats.forEach((id, i) => {
       const f = id ? byId.get(id) : undefined;
       if (!f) return;
-      f.pos = local(car, SEATS[i]!);
+      f.pos = local(car, SEATS[car.kind][i]!);
       f.facing = car.yaw;
       f.y = 0;
       f.vy = 0;
@@ -170,18 +208,20 @@ export function stepCars(w: CarWorld, cars: Car[], inputs: Readonly<Record<strin
   return events;
 }
 
-/** Vai para onde o motorista aponta: vira na direção do WASD e acelera; apontar para trás dá ré. */
+/** Vai para onde o motorista aponta: vira na direção do WASD e acelera; apontar para trás freia e dá ré. */
 function drive(car: Car, input: PlayerInput | undefined, dt: number): void {
+  const CAR = vehicleSpec(car.kind);
   const mx = input?.moveX ?? 0;
   const mz = input?.moveZ ?? 0;
   const push = Math.min(1, Math.hypot(mx, mz));
   let target = 0;
   if (push > 0.2) {
     const diff = wrap(Math.atan2(mx, mz) - car.yaw);
-    const forward = Math.abs(diff) <= 2.2 || car.speed > 3;
+    const forward = Math.abs(diff) <= 2.2;
     // De ré, quem aponta para o desejo é a traseira.
     const steer = forward ? diff : wrap(diff - Math.PI);
-    const grip = Math.min(1, Math.abs(car.speed) / 6);
+    // Freando o embalo para trocar de sentido, não vira (senão a frente gira para o lado errado).
+    const grip = (forward ? car.speed >= -0.5 : car.speed <= 0.5) ? Math.min(1, Math.abs(car.speed) / 6) : 0;
     const turn = Math.max(-CAR.turnRate * dt, Math.min(CAR.turnRate * dt, steer)) * grip;
     car.yaw = wrap(car.yaw + turn);
     target = forward ? CAR.maxSpeed * push * Math.max(0.35, Math.cos(steer)) : -CAR.reverseSpeed * push;
@@ -194,15 +234,16 @@ function drive(car: Car, input: PlayerInput | undefined, dt: number): void {
 /** Anda e bate: dois círculos (frente e traseira) contra o mapa; batida forte amassa. */
 function move(w: CarWorld, car: Car, dt: number): void {
   if (Math.abs(car.speed) < 1e-3) return;
+  const S = vehicleSpec(car.kind);
   const f = dirFromYaw(car.yaw);
   car.pos = { x: car.pos.x + f.x * car.speed * dt, z: car.pos.z + f.z * car.speed * dt };
-  const front = { x: car.pos.x + f.x * 1.2, z: car.pos.z + f.z * 1.2 };
-  const back = { x: car.pos.x - f.x * 1.2, z: car.pos.z - f.z * 1.2 };
-  const pushed = Math.max(resolveCircleCollision(front, 1, w.collision), resolveCircleCollision(back, 1, w.collision));
+  const front = { x: car.pos.x + f.x * S.bodyOffset, z: car.pos.z + f.z * S.bodyOffset };
+  const back = { x: car.pos.x - f.x * S.bodyOffset, z: car.pos.z - f.z * S.bodyOffset };
+  const pushed = Math.max(resolveCircleCollision(front, S.bodyRadius, w.collision), resolveCircleCollision(back, S.bodyRadius, w.collision));
   car.pos = { x: (front.x + back.x) / 2, z: (front.z + back.z) / 2 };
   if (pushed > 0.02) {
     const impact = Math.abs(car.speed);
-    if (impact > 6) car.hp -= (impact - 6) * CAR.crashDamagePerMs;
+    if (impact > 6) car.hp -= (impact - 6) * S.crashDamagePerMs;
     car.speed *= 0.2;
   }
 }
@@ -215,8 +256,8 @@ function runOver(w: CarWorld, car: Car, events: CarEvent[]): void {
     if (f.vehicle || !isStanding(f) || f.y > 1 || f.state === 'knockdown') continue;
     if (team !== undefined && f.team === team) continue;
     if (carDistance(car, f.pos) > DEFAULT_COMBAT_DATA.constants.hurtRadius) continue;
-    knockAway(f, car.pos, CAR.runOverForce);
-    car.hp -= CAR.runOverDamage;
+    knockAway(f, car.pos, vehicleSpec(car.kind).runOverForce);
+    car.hp -= vehicleSpec(car.kind).runOverDamage;
     events.push({ type: 'runOver', tick: w.tick, car: car.id, driver, target: f.id });
   }
 }
@@ -255,7 +296,7 @@ function respawnCar(car: Car, w: CarWorld): void {
   if (w.fighters.some((f) => !f.vehicle && carDistance({ pos: car.home, yaw: car.home.yaw }, f.pos) < 1)) return;
   car.pos = { x: car.home.x, z: car.home.z };
   car.yaw = car.home.yaw;
-  car.hp = CAR.hp;
+  car.hp = vehicleSpec(car.kind).hp;
   car.speed = 0;
   car.deadUntil = 0;
   car.hits = {};
@@ -269,10 +310,12 @@ function exitCar(w: CarWorld, car: Car, f: Fighter, events: CarEvent[]): void {
 
 /** Tira o lutador do carro pelo lado do assento (ou o outro, ou por trás), fora de parede. */
 function place(w: CarWorld, car: Car, f: Fighter): void {
+  const S = vehicleSpec(car.kind);
   const seat = Math.max(0, car.seats.indexOf(f.id));
-  const side = (SEATS[seat]?.x ?? -1) < 0 ? -1 : 1;
+  const side = (SEATS[car.kind][seat]?.x ?? -1) <= 0 ? -1 : 1;
   const r = DEFAULT_COMBAT_DATA.constants.hurtRadius;
-  const spots = [{ x: side * 2, z: 0 }, { x: -side * 2, z: 0 }, { x: 0, z: -3.6 }, { x: 0, z: 3.6 }].map((p) => local(car, p));
+  const back = S.hd + 1.4;
+  const spots = [{ x: side * S.exitSide, z: 0 }, { x: -side * S.exitSide, z: 0 }, { x: 0, z: -back }, { x: 0, z: back }].map((p) => local(car, p));
   const pick = spots.find((p) => {
     const q = { ...p };
     return resolveCircleCollision(q, r, w.collision) < 0.05;

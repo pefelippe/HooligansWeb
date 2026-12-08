@@ -1,7 +1,6 @@
 import {
   angleDiff,
   Buttons,
-  CAR,
   carDistance,
   DEFAULT_COMBAT_DATA,
   DEFAULT_CONSTANTS,
@@ -26,6 +25,7 @@ import {
   toSnapshot,
   TORCIDAS,
   type Vec2,
+  vehicleSpec,
   yawTo,
 } from '@torcidas/shared';
 import * as THREE from 'three';
@@ -639,9 +639,10 @@ export class GameEngine {
     if (me.state === 'downed') return { prompts, warnings };
     // Carro: dentro, sair; a pé e perto de um com lugar, entrar.
     const cars = this.conn.latest?.match.cars ?? [];
-    if (cars.some((c) => c.seats.includes(me.id))) return { prompts: ['T: sair do carro'], warnings };
-    const near = cars.find((c) => !c.dead && c.seats.includes(null) && carDistance({ pos: c, yaw: c.yaw }, me.pos) <= CAR.enterRange);
-    if (near) prompts.push(near.seats[0] ? 'T: pegar carona' : 'T: dirigir o carro');
+    const inside = cars.find((c) => c.seats.includes(me.id));
+    if (inside) return { prompts: [inside.moto ? 'T: descer da moto' : 'T: sair do carro'], warnings };
+    const near = cars.find((c) => !c.dead && c.seats.includes(null) && carDistance({ pos: c, yaw: c.yaw, kind: c.moto ? 'moto' : 'carro' }, me.pos) <= vehicleSpec(c.moto ? 'moto' : 'carro').enterRange);
+    if (near) prompts.push(near.moto ? (near.seats[0] ? 'T: ir na garupa' : 'T: pilotar a moto') : near.seats[0] ? 'T: pegar carona' : 'T: dirigir o carro');
     // Dentro de uma dominação: o que está acontecendo com a captura.
     const cp = this.map?.controlPoints.find((p) => inDominacao(me.pos, p));
     const st = cp && points.find((p) => p.id === cp.id);

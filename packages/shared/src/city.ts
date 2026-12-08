@@ -106,7 +106,8 @@ export function generateCity(seed: number, sedeCount = CITY_SEDES.length): GameM
     reserved.push({ x: s.x, z: s.z, hw: GALPAO.hw + 4, hd: GALPAO.hd + 4 });
     // Pátio na frente do portão grande até a rua, com os dois carros da torcida dos lados.
     reserved.push({ x: s.x - s.side * (GALPAO.hw + 8), z: s.z, hw: 8, hd: 11 });
-    for (const dz of [-8.5, 8.5]) carSpawns.push({ x: s.x - s.side * (GALPAO.hw + 9), z: s.z + dz, yaw: -s.side * (Math.PI / 2) });
+    // Um carro e uma moto por torcida.
+    for (const dz of [-8.5, 8.5]) carSpawns.push({ x: s.x - s.side * (GALPAO.hw + 9), z: s.z + dz, yaw: -s.side * (Math.PI / 2), kind: dz > 0 ? 'moto' : 'carro' });
     floor('concreto', { x: s.x, z: s.z, hw: GALPAO.hw + 3, hd: GALPAO.hd + 3 });
     return sd;
   });
@@ -288,7 +289,7 @@ export function generateCity(seed: number, sedeCount = CITY_SEDES.length): GameM
 
   // ---------------------------------------------------------------- carros dirigíveis parados nas avenidas
   AVENIDAS.slice(1).forEach((a, i) => {
-    for (const x of i % 2 ? [-270, -30, 210] : [-150, 90, 330]) carSpawns.push({ x, z: a.z + (i % 2 ? 2.5 : -2.5), yaw: i % 2 ? Math.PI / 2 : -Math.PI / 2 });
+    (i % 2 ? [-270, -30, 210] : [-150, 90, 330]).forEach((x, j) => carSpawns.push({ x, z: a.z + (i % 2 ? 2.5 : -2.5), yaw: i % 2 ? Math.PI / 2 : -Math.PI / 2, kind: j === 1 ? 'moto' : 'carro' }));
   });
 
   // ---------------------------------------------------------------- postes nas calçadas das avenidas

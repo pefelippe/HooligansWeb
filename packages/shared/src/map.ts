@@ -138,7 +138,7 @@ export interface GameMap {
   /** Cidade: grafo de ruas para os bots (nós e próximo salto do menor caminho). */
   nav?: NavGraph;
   /** Cidade: onde os carros dirigíveis nascem (e voltam depois de destruídos). */
-  carSpawns?: { x: number; z: number; yaw: number }[];
+  carSpawns?: { x: number; z: number; yaw: number; kind?: 'carro' | 'moto' }[];
 }
 
 export type GroundKind = 'asfalto' | 'calcada' | 'areia' | 'grama' | 'agua' | 'praca' | 'terra' | 'concreto';
