@@ -60,6 +60,8 @@ export class GameConnection {
   /** Tick em que os outros estão sendo desenhados (vai com o input, para o servidor conferir o tiro). */
   private viewTick: number | null = null;
   rtt = 0;
+  /** O servidor ainda confere o ticket do hello: qualquer outra mensagem antes do welcome derruba a conexão (protocolo). */
+  private welcomed = false;
   private pingTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(url: string, ticket: string, private readonly h: NetHandlers) {
@@ -87,7 +89,7 @@ export class GameConnection {
   }
 
   private send(msg: ClientMessage): void {
-    if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+    if (this.ws.readyState === WebSocket.OPEN && (this.welcomed || msg.t === 'hello')) this.ws.send(JSON.stringify(msg));
   }
 
   /** Manda o input e devolve o seq usado (a predição aplica o mesmo input localmente). */
@@ -107,6 +109,7 @@ export class GameConnection {
   private receive(msg: ServerMessage): void {
     switch (msg.t) {
       case 'welcome':
+        this.welcomed = true;
         this.h.onWelcome(msg);
         break;
       case 'roster':
