@@ -264,6 +264,7 @@ export class VrmFighter {
   private readonly constraints = new VRMNodeConstraintManager();
   private readonly meshes: THREE.Mesh[] = [];
   private readonly mats: THREE.Material[] = [];
+  private readonly outlines: (THREE.Material & { outlineColorFactor: THREE.Color })[] = [];
   private mood: Mood = 'neutral';
   private readonly weights = new Map<string, number>();
   private blinkT = 2 + Math.random() * 3;
@@ -283,7 +284,14 @@ export class VrmFighter {
       o.castShadow = true;
       o.frustumCulled = false; // shortcut: sem esfera folgada como no glTF; trocar se muitos lutadores pesarem
       const tint = (m: THREE.Material): THREE.Material => {
-        if (!TEAM_MAT.test(m.name) || /outline/i.test(m.name)) return m;
+        if (/outline/i.test(m.name) && 'outlineColorFactor' in m) {
+          // Contorno do MToon é deste lutador: aliado/inimigo, armadura e contra-golpe (ver setOutline).
+          const c = m.clone() as THREE.Material & { outlineColorFactor: THREE.Color };
+          this.mats.push(c);
+          this.outlines.push(c);
+          return c;
+        }
+        if (!TEAM_MAT.test(m.name)) return m;
         const c = m.clone();
         const mt = c as THREE.Material & { color?: THREE.Color; shadeColorFactor?: THREE.Color; shadeMultiplyTexture?: THREE.Texture | null };
         mt.color?.copy(team);
@@ -376,6 +384,10 @@ export class VrmFighter {
 
   info(name: string): ClipInfo {
     return this.asset.info.get(name) ?? { duration: 1, impact: 0.4 };
+  }
+
+  setOutline(hex: number): void {
+    for (const m of this.outlines) m.outlineColorFactor.setHex(hex);
   }
 
   setMood(m: Mood): void {

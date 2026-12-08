@@ -384,6 +384,7 @@ export class CharacterView {
       // Lutador anime (VRoid): cabelo, rosto e roupa vêm do modelo; o time pinta a camisa.
       const sk = new VrmFighter(vrm, this.shirtColor);
       this.skinned = sk;
+      this.outlineBase = allied ? OUTLINE_ALLY.color.getHex() : OUTLINE_ENEMY.color.getHex();
       sk.mount('spine_03', this.vest, sk.restPos('spine_03').add(new THREE.Vector3(0, 0.0, 0.02)), new THREE.Quaternion());
       const vestMat = mat(0x3d4630);
       this.allMats.push(vestMat);
@@ -1664,6 +1665,7 @@ export class CharacterView {
       f.armored ? 0x5b21b6 : f.counter ? 0x8a6a00 : f.state === 'staggered' || f.state === 'guardbreak' ? 0x5a3d00 : 0x000000,
     );
     // O tronco tem textura: o clarão do acerto vem pelo emissive em vez da cor.
+    if (this.skinned instanceof VrmFighter) this.skinned.setOutline(f.armored ? 0xb06cff : f.counter ? 0xffc300 : this.outlineBase);
     if (flash) this.jerseyMat.emissive.set(0xaaaaaa);
     else if (this.outlineMat) {
       // glTF: o corpo é uma malha só (pintar tudo de roxo assusta); armadura e contra-golpe vão no contorno.
