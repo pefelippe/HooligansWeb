@@ -136,6 +136,12 @@ export function buildScene(map: GameMap): { scene: THREE.Scene; sun: THREE.Direc
       case 'galpao':
         g.add(galpaoWall(b));
         break;
+      case 'predio':
+        g.add(predio(b, () => nextRandom(rng)));
+        break;
+      case 'casa':
+        g.add(casa(b, () => nextRandom(rng)));
+        break;
       default: {
         const wall = new THREE.Mesh(
           new THREE.BoxGeometry(b.hw * 2, b.h, b.hd * 2),
@@ -1057,5 +1063,240 @@ function shopCounter(b: { hw: number; hd: number; h: number; team?: TeamSide }):
   const door = new THREE.Mesh(new THREE.BoxGeometry(0.72, 1.1, 0.6), std(0x1b2c3a, 0.1, 0.6));
   door.position.set(0, 1.15, -b.hd - 0.5);
   g.add(door);
+  return g;
+}
+
+// ---------------------------------------------------------------- prédios e casas
+// Um material para cada tipo de parede; a cor de cada prédio vai por vértice (poucas draw calls).
+
+/** Caixa com UV em metros (um quadro da textura = tw × th m). Topo e fundo pegam o canto liso da textura. */
+function tiledBox(w: number, h: number, d: number, tw: number, th: number): THREE.BoxGeometry {
+  const geo = new THREE.BoxGeometry(w, h, d);
+  const uv = geo.attributes.uv as THREE.BufferAttribute;
+  const spans = [d, d, w, w, w, w];
+  for (let face = 0; face < 6; face++)
+    for (let i = 0; i < 4; i++) {
+      const k = face * 4 + i;
+      if (face === 2 || face === 3) uv.setXY(k, 0.002, 0.002);
+      else uv.setXY(k, uv.getX(k) * ((spans[face] ?? 1) / tw), uv.getY(k) * (h / th));
+    }
+  return geo;
+}
+
+function painted<T extends THREE.BufferGeometry>(geo: T, color: THREE.ColorRepresentation): T {
+  const c = new THREE.Color(color);
+  const n = geo.attributes.position!.count;
+  const arr = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) arr.set([c.r, c.g, c.b], i * 3);
+  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return geo;
+}
+
+/** Telhado de quatro águas (pirâmide), faces chapadas. */
+function hipRoof(w: number, h: number, d: number): THREE.BufferGeometry {
+  const cone = new THREE.ConeGeometry(Math.SQRT1_2, 1, 4, 1).rotateY(Math.PI / 4).translate(0, 0.5, 0).scale(w, h, d);
+  const flat = cone.toNonIndexed();
+  cone.dispose();
+  flat.computeVertexNormals();
+  return mergeVertices(flat);
+}
+
+/** Textura de parede (`map`, clara para a cor do vértice tingir) e das janelas acesas (`glow`). */
+function wallMat(key: string, w: number, h: number, draw: (g: CanvasRenderingContext2D, glow: CanvasRenderingContext2D, rnd: () => number) => void, vertexColors = true): THREE.MeshStandardMaterial {
+  let m = MATS.get(key);
+  if (m) return m;
+  const r = { seed: key.length * 7919 + w };
+  const rnd = () => nextRandom(r);
+  const glowCanvas = document.createElement('canvas');
+  glowCanvas.width = w;
+  glowCanvas.height = h;
+  const gg = glowCanvas.getContext('2d')!;
+  gg.fillStyle = '#000';
+  gg.fillRect(0, 0, w, h);
+  const map = canvasTexture(w, h, (g) => draw(g, gg, rnd));
+  const glow = new THREE.CanvasTexture(glowCanvas);
+  glow.colorSpace = THREE.SRGBColorSpace;
+  for (const t of [map, glow]) {
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.anisotropy = 4;
+  }
+  MATS.set(key, (m = new THREE.MeshStandardMaterial({ map, emissive: 0xffffff, emissiveMap: glow, roughness: 0.85, metalness: 0, vertexColors })));
+  return m;
+}
+
+const LIT = ['#ffd27a', '#ffe9b0', '#ffc46b', '#a8d8ff'];
+/** Janela: moldura clara, vidro escuro com reflexo; acesa (às vezes com cortina) no glow. */
+function windowPane(g: CanvasRenderingContext2D, glow: CanvasRenderingContext2D, rnd: () => number, x: number, y: number, w: number, h: number, litChance: number): void {
+  g.fillStyle = '#e6e6e6';
+  g.fillRect(x - 3, y - 3, w + 6, h + 7);
+  g.fillStyle = '#26303f';
+  g.fillRect(x, y, w, h);
+  g.fillStyle = 'rgba(255,255,255,0.12)';
+  g.beginPath();
+  g.moveTo(x + w * 0.15, y + h);
+  g.lineTo(x + w * 0.55, y);
+  g.lineTo(x + w * 0.75, y);
+  g.lineTo(x + w * 0.35, y + h);
+  g.fill();
+  if (rnd() < litChance) {
+    glow.fillStyle = LIT[Math.floor(rnd() * LIT.length)]!;
+    const curtain = rnd() < 0.4 ? h * (0.3 + rnd() * 0.4) : 0;
+    glow.globalAlpha = 0.75 + rnd() * 0.25;
+    glow.fillRect(x, y + curtain, w, h - curtain);
+    glow.globalAlpha = 1;
+  }
+}
+
+/** Andares de cima do prédio: quadro de 16 × 12 m (4 vãos de 4 m, 4 andares de 3 m). */
+function predioMat(): THREE.MeshStandardMaterial {
+  return wallMat('predio-wall', 512, 384, (g, glow, rnd) => {
+    g.fillStyle = '#f4f4f4';
+    g.fillRect(0, 0, 512, 384);
+    for (let fl = 0; fl < 4; fl++) {
+      const y = fl * 96;
+      g.fillStyle = '#cfcfcf'; // laje
+      g.fillRect(0, y, 512, 6);
+      for (let c = 0; c < 4; c++) for (const wx of [14, 70]) windowPane(g, glow, rnd, c * 128 + wx, y + 24, 44, 48, 0.38);
+    }
+  });
+}
+
+const SIGN = ['#e63946', '#ffb703', '#2a9d8f', '#219ebc', '#8338ec', '#fb8500', '#06d6a0', '#ef476f'];
+/** Térreo de lojas: quadro de 18 × 3,2 m com três portas de 6 m (vitrine acesa ou porta de enrolar). */
+function lojaMat(): THREE.MeshStandardMaterial {
+  return wallMat(
+    'predio-loja',
+    576,
+    104,
+    (g, glow, rnd) => {
+      g.fillStyle = '#d9d6d0';
+      g.fillRect(0, 0, 576, 104);
+      for (let s = 0; s < 3; s++) {
+        const x = s * 192 + 8;
+        const sign = SIGN[Math.floor(rnd() * SIGN.length)]!;
+        g.fillStyle = sign;
+        g.fillRect(x, 4, 176, 20);
+        glow.fillStyle = sign;
+        glow.globalAlpha = 0.55;
+        glow.fillRect(x, 4, 176, 20);
+        glow.globalAlpha = 1;
+        g.fillStyle = 'rgba(255,255,255,0.85)';
+        for (let k = 0; k < 4; k++) g.fillRect(x + 30 + k * 30 + rnd() * 6, 11, 18 + rnd() * 6, 6); // letreiro sem marca
+        if (rnd() < 0.6) {
+          // vitrine e porta de vidro
+          g.fillStyle = '#5a5f66';
+          g.fillRect(x, 28, 176, 76);
+          g.fillStyle = '#2a3a4a';
+          g.fillRect(x + 6, 32, 110, 62);
+          g.fillRect(x + 124, 32, 46, 72);
+          glow.fillStyle = LIT[Math.floor(rnd() * 3)]!;
+          glow.globalAlpha = 0.85;
+          glow.fillRect(x + 6, 32, 110, 62);
+          glow.fillRect(x + 124, 32, 46, 72);
+          glow.globalAlpha = 1;
+        } else {
+          // porta de enrolar
+          g.fillStyle = '#9aa0a6';
+          g.fillRect(x, 28, 176, 76);
+          g.fillStyle = 'rgba(0,0,0,0.25)';
+          for (let y = 30; y < 104; y += 5) g.fillRect(x, y, 176, 2);
+          if (rnd() < 0.5) {
+            g.strokeStyle = SIGN[Math.floor(rnd() * SIGN.length)]!;
+            g.lineWidth = 5;
+            g.beginPath();
+            g.moveTo(x + 20, 80);
+            for (let k = 0; k < 6; k++) g.lineTo(x + 30 + k * 18, 55 + rnd() * 35);
+            g.stroke();
+          }
+        }
+      }
+    },
+    false,
+  );
+}
+
+const DOOR = ['#6b4426', '#2d6a4f', '#1d3557', '#7f5539', '#495057'];
+/** Parede de casa: quadro de 18 m (três fachadas de 6 m: porta e janela com grade) por um andar. */
+function casaMat(): THREE.MeshStandardMaterial {
+  return wallMat('casa-wall', 576, 96, (g, glow, rnd) => {
+    g.fillStyle = '#f6f6f6';
+    g.fillRect(0, 0, 576, 96);
+    g.fillStyle = '#c4c0b8'; // rodapé
+    g.fillRect(0, 86, 576, 10);
+    for (let s = 0; s < 3; s++) {
+      const x = s * 192;
+      const door = x + 24 + Math.floor(rnd() * 3) * 8;
+      g.fillStyle = '#e8e8e8';
+      g.fillRect(door - 3, 22, 38, 74);
+      g.fillStyle = DOOR[Math.floor(rnd() * DOOR.length)]!;
+      g.fillRect(door, 25, 32, 71);
+      g.fillStyle = 'rgba(0,0,0,0.2)';
+      g.fillRect(door + 4, 30, 10, 26);
+      g.fillRect(door + 18, 30, 10, 26);
+      g.fillRect(door + 4, 62, 24, 28);
+      const wx = x + 104 + Math.floor(rnd() * 3) * 10;
+      windowPane(g, glow, rnd, wx, 28, 56, 36, 0.45);
+      g.fillStyle = '#f0f0f0'; // grade
+      for (let k = 1; k < 7; k++) g.fillRect(wx + k * 8, 28, 2, 36);
+      g.fillRect(wx, 45, 56, 2);
+    }
+  });
+}
+
+let plainVC: THREE.MeshStandardMaterial | null = null;
+const plain = () => (plainVC ??= new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, metalness: 0, vertexColors: true }));
+
+const MARQUISE = ['#e63946', '#ffb703', '#2a9d8f', '#219ebc', '#f1faee', '#fb8500'];
+const TELHA = ['#b5502f', '#a0442a', '#c0643d', '#8f3b26', '#9c5a3c'];
+const darker = (c: string, k = 0.72) => new THREE.Color(c).multiplyScalar(k);
+
+function addPart(g: THREE.Group, geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, cast = true): void {
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, z);
+  m.castShadow = cast;
+  m.receiveShadow = true;
+  g.add(m);
+}
+
+/** Prédio do centro: térreo de lojas com marquise, andares com janelas, platibanda, caixa d'água e ar-condicionado. */
+function predio(b: { hw: number; hd: number; h: number; color: string }, rnd: () => number): THREE.Group {
+  const g = new THREE.Group();
+  const w = b.hw * 2;
+  const d = b.hd * 2;
+  const shopH = 3.2;
+  const upper = Math.max(1, b.h - shopH);
+  const floors = Math.max(1, Math.round(upper / 3));
+  addPart(g, tiledBox(w, shopH, d, 18, shopH), lojaMat(), 0, shopH / 2, 0);
+  addPart(g, painted(tiledBox(w, upper, d, 16, (upper / floors) * 4), b.color), predioMat(), 0, shopH + upper / 2, 0);
+  addPart(g, painted(new THREE.BoxGeometry(w + 1.2, 0.22, d + 1.2), MARQUISE[Math.floor(rnd() * MARQUISE.length)]!), plain(), 0, shopH, 0);
+  addPart(g, painted(new THREE.BoxGeometry(w + 0.3, 0.8, d + 0.3), darker(b.color)), plain(), 0, b.h + 0.3, 0);
+  addPart(g, painted(new THREE.BoxGeometry(w - 0.5, 0.1, d - 0.5), '#5f6266'), plain(), 0, b.h + 0.72, 0, false);
+  const top = b.h + 0.77;
+  const spot = (m: number) => [(rnd() - 0.5) * Math.max(0, w - m), (rnd() - 0.5) * Math.max(0, d - m)] as const;
+  if (rnd() < 0.65 && w > 4 && d > 4) {
+    const [x, z] = spot(3);
+    addPart(g, painted(new THREE.BoxGeometry(1.6, 0.6, 1.6), '#8d8f93'), plain(), x, top + 0.3, z);
+    addPart(g, painted(new THREE.CylinderGeometry(0.75, 0.65, 1.1, 10), '#2f6fb3'), plain(), x, top + 1.15, z);
+  }
+  for (let i = Math.floor(rnd() * 3); i > 0; i--) {
+    const [x, z] = spot(2);
+    addPart(g, painted(new THREE.BoxGeometry(0.9, 0.6, 0.6), '#cfd4da'), plain(), x, top + 0.3, z, false);
+  }
+  return g;
+}
+
+/** Casa de bairro: parede com porta e janela de grade; telhado de telha (ou laje com caixa d'água). */
+function casa(b: { hw: number; hd: number; h: number; color: string }, rnd: () => number): THREE.Group {
+  const g = new THREE.Group();
+  const w = b.hw * 2;
+  const d = b.hd * 2;
+  const floors = b.h >= 4.8 ? 2 : 1;
+  addPart(g, painted(tiledBox(w, b.h, d, 18, b.h / floors), b.color), casaMat(), 0, b.h / 2, 0);
+  if (rnd() < 0.75) {
+    addPart(g, painted(hipRoof(w + 0.7, 1.1 + rnd() * 0.9, d + 0.7), TELHA[Math.floor(rnd() * TELHA.length)]!), plain(), 0, b.h, 0);
+  } else {
+    addPart(g, painted(new THREE.BoxGeometry(w + 0.2, 0.5, d + 0.2), darker(b.color, 0.8)), plain(), 0, b.h + 0.2, 0);
+    addPart(g, painted(new THREE.CylinderGeometry(0.6, 0.5, 0.9, 10), '#2f6fb3'), plain(), (rnd() - 0.5) * (w - 2), b.h + 0.9, (rnd() - 0.5) * (d - 2));
+  }
   return g;
 }

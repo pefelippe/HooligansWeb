@@ -110,6 +110,7 @@ export function toonifyScene(root: THREE.Object3D): void {
         side: src.side,
         depthWrite: src.depthWrite,
         alphaTest: src.alphaTest,
+        vertexColors: src.vertexColors,
       });
       done.set(src, m);
       src.dispose();
