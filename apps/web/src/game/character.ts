@@ -298,6 +298,7 @@ export class CharacterView {
   private readonly handR = new THREE.Group();
   private readonly weapon = new THREE.Group();
   private readonly shirtMat: THREE.MeshToonMaterial;
+  private wardrobeMat: THREE.MeshToonMaterial | null = null;
   /** Tronco com número e nick (textura própria; o resto da camisa usa `shirtMat`). */
   private readonly jerseyMat: THREE.MeshToonMaterial;
   private readonly jerseyTex: THREE.CanvasTexture;
@@ -961,22 +962,14 @@ export class CharacterView {
     }
   }
 
-  /** Materiais do guarda-roupa: um por cor neste lutador (entram no descarte e na transparência). */
-  private wardrobeCtx(trimMat: THREE.Material): WardrobeCtx {
-    const cache = new Map<string, THREE.MeshToonMaterial>();
-    return {
-      mat: (hex) => {
-        let m = cache.get(hex);
-        if (!m) {
-          m = mat(hex);
-          this.allMats.push(m);
-          cache.set(hex, m);
-        }
-        return m;
-      },
-      primary: this.shirtMat,
-      trim: trimMat,
-    };
+  /** Guarda-roupa: um material de cor por vértice por lutador (entra no descarte e na transparência). */
+  private wardrobeCtx(trimMat: THREE.MeshToonMaterial): WardrobeCtx {
+    if (!this.wardrobeMat) {
+      this.wardrobeMat = mat(0xffffff);
+      this.wardrobeMat.vertexColors = true;
+      this.allMats.push(this.wardrobeMat);
+    }
+    return { material: this.wardrobeMat, primary: this.shirtColor, trim: trimMat.color };
   }
 
   /** Chapéu e óculos no grupo da cabeça (servem aos dois bonecos). */
