@@ -114,7 +114,7 @@ export function mapSizeFor(teamSize: number): MapSize {
   return teamSize <= 5 ? 'pequeno' : teamSize <= 10 ? 'medio' : 'grande';
 }
 /** Raio da praça de um ponto de controle (m). */
-export const CONTROL_POINT_RADIUS = 6;
+export const CONTROL_POINT_RADIUS = 9;
 
 /** Galpão: 24 m (x) × 20 m (z), portão grande virado para o centro e um portão em cada lateral. */
 export const GALPAO = { hw: 12, hd: 10, wall: 0.3, height: 6, frontDoor: 7, sideDoor: 4 };
@@ -191,7 +191,7 @@ export function generateMap(seed: number, size: MapSize = 'medio'): GameMap {
   // as ruas e os quiosques das laterais ficam só nos mapas maiores.
   const small = size === 'pequeno';
   const PX = small ? 16 : Math.round((28 * W) / 75);
-  const radius = small ? 5 : CONTROL_POINT_RADIUS;
+  const radius = small ? 7 : CONTROL_POINT_RADIUS;
   const sides = small ? [] : [-PX, PX];
   const controlPoints: ControlPointDef[] = [
     { id: 'A', pos: { x: -PX, z: 0 }, radius },
@@ -213,7 +213,7 @@ export function generateMap(seed: number, size: MapSize = 'medio'): GameMap {
     boxes.push({ x: x + (rand() - 0.5) * 0.3, z: z + (rand() - 0.5) * 0.4, hw: 0.95, hd: 2.2, h: 1.45, kind: 'carro', color: pick(CAR_COLORS) });
   };
   const carRow = (x0: number, x1: number, z: number) => {
-    for (let x = x0; x <= x1; x += 2.7) if (!onStreet(x)) addCar(x, z);
+    for (let x = x0; x <= x1; x += 2.7) if (!onStreet(x) && !inPlaza(x, z, 3)) addCar(x, z);
   };
   // A (oeste) e o sul inteiro: estacionamento.
   for (const z of [-11, -16]) carRow(-rowEnd, -14, z);

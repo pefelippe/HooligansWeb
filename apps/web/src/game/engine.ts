@@ -1,6 +1,7 @@
 import {
   angleDiff,
   Buttons,
+  CONTROL,
   DEFAULT_COMBAT_DATA,
   DEFAULT_CONSTANTS,
   findTraverse,
@@ -414,6 +415,10 @@ export class GameEngine {
           if (mine) this.fireworks(3);
           break;
         }
+        case 'pointMoved':
+          feed(`Praça quente mudou: agora é a ${e.point}`, true);
+          playSound('uiOk', { volume: 0.9 });
+          break;
         case 'pointLost':
           feed(`${e.team === this.welcome?.team ? 'Seu time perdeu' : 'O rival perdeu'} o ponto ${e.point}`, e.team === this.welcome?.team);
           break;
@@ -567,10 +572,11 @@ export class GameEngine {
     const c = DEFAULT_CONSTANTS;
     if (!me || me.state === 'ko' || me.state === 'dead') return { prompts, warnings };
     if (me.state === 'downed') return { prompts, warnings };
-    // Dentro de um ponto de controle: o que está acontecendo com a captura.
+    // Dentro de uma praça: o que está acontecendo com a captura (só a quente vale).
     const cp = this.map?.controlPoints.find((p) => Math.hypot(p.pos.x - me.pos.x, p.pos.z - me.pos.z) <= p.radius);
     const st = cp && points.find((p) => p.id === cp.id);
-    if (cp && st) {
+    if (cp && st && !st.active) prompts.push(`Praça ${cp.id} está fria: vá para a ${points.find((p) => p.active)?.id ?? '?'}`);
+    else if (cp && st) {
       if (st.contested) warnings.push(`Ponto ${cp.id} disputado: tire o rival da praça`);
       else if (st.owner === me.team && st.progress >= 1) prompts.push(`Ponto ${cp.id} é do seu time`);
       else if (st.capTeam === me.team) prompts.push(`Capturando o ponto ${cp.id}: ${Math.round(st.progress * 100)}%`);
@@ -621,7 +627,7 @@ export class GameEngine {
 
 
   /** Minimapa redondo centrado em você (norte = estádio). Aliados sempre; inimigos só perto de você ou de um aliado. */
-  private drawMinimap(me: FighterSnapshot | null, fighters: FighterSnapshot[], points: MatchSnapshotInfo['points']): void {
+  private drawMinimap(me: FighterSnapshot | null, fighters: FighterSnapshot[], points: MatchSnapshotInfo['points'], next: string | null = null): void {
     const c = this.minimap;
     const map = this.map;
     if (!c || !map || !this.welcome) return;
@@ -685,7 +691,17 @@ export class GameEngine {
     for (const p of points) {
       const cp = map.controlPoints.find((x) => x.id === p.id);
       if (!cp) continue;
-      const color = p.owner === null ? POINT_COLORS.neutral : p.owner === this.welcome.team ? POINT_COLORS.ally : POINT_COLORS.enemy;
+      // Praça fria: só um anel apagado; a próxima pisca no aviso.
+      const soon = !p.active && p.id === next && Math.floor(performance.now() / 300) % 2 === 0;
+      if (!p.active && !soon) {
+        g.beginPath();
+        g.arc(px(cp.pos.x), pz(cp.pos.z), 5, 0, Math.PI * 2);
+        g.strokeStyle = 'rgba(201,206,214,0.35)';
+        g.lineWidth = 1;
+        g.stroke();
+        continue;
+      }
+      const color = soon ? '#ffffff' : p.owner === null ? POINT_COLORS.neutral : p.owner === this.welcome.team ? POINT_COLORS.ally : POINT_COLORS.enemy;
       let cx = px(cp.pos.x);
       let cy = pz(cp.pos.z);
       const dx = cx - W / 2;
@@ -1121,8 +1137,9 @@ export class GameEngine {
       this.camera.lookAt(pivot.x + fwd.x * 3, pivot.y - 0.2, pivot.z + fwd.z * 3);
     }
     this.renderer.render(this.scene, this.camera);
-    this.points?.update(sample.match.points, now);
-    this.drawMinimap(me, sample.fighters, sample.match.points);
+    const warnNext = sample.match.hotSwitchIn <= CONTROL.warnTicks ? sample.match.hotNext : null;
+    this.points?.update(sample.match.points, now, warnNext);
+    this.drawMinimap(me, sample.fighters, sample.match.points, warnNext);
 
     // HUD a ~10 Hz (React não precisa de 60 fps).
     this.hudAcc += dt;

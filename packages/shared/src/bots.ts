@@ -6,7 +6,7 @@ import { canRevive, downedAllyInRange, inSede } from './combat/sim';
 import type { TeamSide, Vec2 } from './combat/types';
 import { DEFAULT_COMBAT_DATA } from './combat/weapons';
 import { findTraverse, inRect } from './map';
-import { type ControlPointState, type MatchState, matchBuy } from './match';
+import { CONTROL, type ControlPointState, hotPoint, type MatchState, matchBuy } from './match';
 import { nextRandom } from './rng';
 
 // IA simples com máquina de estados: perseguir, atacar, bloquear ao ver um startup,
@@ -287,7 +287,7 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
   // Caçadores seguem caçando; o resto disputa os pontos: só para para brigar com quem encostar
   // ou com inimigo dentro da praça (que impede a captura).
   if (m.mode === 'briga' && m.points.length && brain.role !== 'cacador' && brain.mode !== 'recuar') {
-    const goal = pointGoal(m, self.team, mySede, brain.pointPref);
+    const goal = pointGoal(m, brain.pointPref);
     if (goal) {
       const justHit = s.tick - self.lastCombatTick < 45;
       const adjacent = standingEnemies.find((f) => dist(f.pos, self.pos) < (justHit ? 3.5 : 2));
@@ -427,14 +427,10 @@ export function slotsTaken(fighters: readonly Fighter[], self: Fighter, target: 
   return n;
 }
 
-function pointGoal(m: MatchState, team: TeamSide, home: Vec2, pref: number): ControlPointState | undefined {
-  // Do ponto mais perto da própria sede para o mais longe.
-  const pts = [...m.points].sort((a, b) => dist(a.pos, home) - dist(b.pos, home));
-  const preferred = pts[pref % pts.length];
-  const notOurs = (p: ControlPointState) => p.owner !== team || p.contested || p.progress < 1;
-  if (preferred && notOurs(preferred)) return preferred;
-  const open = pts.filter(notOurs).sort((a, b) => Math.abs(pts.indexOf(a) - pref) - Math.abs(pts.indexOf(b) - pref))[0];
-  return open ?? preferred;
+function pointGoal(m: MatchState, pref: number): ControlPointState | undefined {
+  // A praça quente; nos últimos segundos antes da troca, metade dos bots já vai para a próxima.
+  const h = hotPoint(m.seed, m.sim.tick, m.points.length);
+  return m.points[h.switchIn <= CONTROL.warnTicks && pref % 2 === 0 ? h.next : h.active];
 }
 
 function nearestEnemyPos(enemies: { pos: Vec2 }[], from: Vec2): Vec2 | undefined {

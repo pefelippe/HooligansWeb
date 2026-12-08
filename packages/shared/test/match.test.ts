@@ -7,6 +7,7 @@ import {
   bounty,
   DEFAULT_CONSTANTS,
   CONTROL,
+  hotPoint,
   ECONOMY,
   respawnTicksAt,
   enterState,
@@ -390,7 +391,7 @@ describe('pontos de controle (briga)', () => {
     expect(b.owner).toBe(1);
   });
 
-  it('ponto dominado soma 1 no placar a cada 10 s', () => {
+  it('praça quente dominada soma 1 no placar a cada 5 s', () => {
     const { m } = atB([{ id: 'a', team: 0 }]);
     run(m, CONTROL.captureTicks + 2);
     const before = m.score[0];
@@ -399,16 +400,39 @@ describe('pontos de controle (briga)', () => {
     expect(m.pointScore[0]).toBeGreaterThanOrEqual(3);
   });
 
-  it('dominar os 3 pontos ao mesmo tempo vence na hora, mesmo perdendo no placar', () => {
+  it('praça quente: começa no meio, troca a cada 90 s sem repetir e é a mesma para a mesma seed', () => {
+    expect(hotPoint(7, 0).active).toBe(1);
+    for (const seed of [1, 7, 99]) {
+      let prev = hotPoint(seed, 0).active;
+      for (let k = 1; k < 8; k++) {
+        const h = hotPoint(seed, k * CONTROL.rotateTicks);
+        expect(h.active).not.toBe(prev);
+        expect(hotPoint(seed, k * CONTROL.rotateTicks - 1).next).toBe(h.active);
+        expect(hotPoint(seed, k * CONTROL.rotateTicks + 5)).toEqual({ ...h, switchIn: h.switchIn - 5 });
+        prev = h.active;
+      }
+    }
+  });
+
+  it('na troca, a praça antiga zera e para de pontuar; só a quente captura', () => {
+    const { m, b } = atB([{ id: 'a', team: 0 }]);
+    run(m, CONTROL.captureTicks + 2);
+    expect(b.owner).toBe(0);
+    const ev = run(m, CONTROL.rotateTicks - m.sim.tick + 1);
+    const moved = ev.find((e) => e.type === 'pointMoved');
+    expect(moved).toMatchObject({ from: 'B' });
+    expect(b).toMatchObject({ active: false, owner: null, progress: 0 });
+    const before = m.score[0];
+    run(m, CONTROL.captureTicks + CONTROL.scoreEveryTicks * 2);
+    expect(b.owner).toBeNull(); // parado na praça fria: não captura
+    expect(m.score[0]).toBe(before);
+  });
+
+  it('sem vitória antecipada: a briga vai até o fim do tempo', () => {
     const { m } = atB([{ id: 'a', team: 0 }]);
     m.score[1] = 50;
-    expect(m.points).toHaveLength(3);
-    for (const p of m.points) if (p.id !== 'B') p.owner = 0;
-    run(m, CONTROL.captureTicks - 1);
+    run(m, CONTROL.captureTicks * 3);
     expect(m.phase).toBe('playing');
-    const ev = run(m, 2);
-    expect(m.phase).toBe('ended');
-    expect(ev.find((e) => e.type === 'matchEnd')).toMatchObject({ result: { winner: 0 } });
   });
 
   it('bots disputam os pontos (sem humanos, alguém captura em 1 min)', () => {

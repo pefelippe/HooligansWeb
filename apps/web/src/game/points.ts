@@ -1,8 +1,9 @@
 import type { GameMap, MatchSnapshotInfo, TeamSide } from '@torcidas/shared';
 import * as THREE from 'three';
 
-// Pontos de controle no mundo: piso tingido pelo dono, anel de progresso da captura,
-// letra flutuante e luz. Cores relativas a você: aliado azul, rival vermelho, neutro cinza.
+// Praças no mundo: piso tingido pelo dono, anel de progresso da captura, letra flutuante e luz.
+// Só a praça quente acende; as frias ficam apagadas e a próxima pisca no aviso.
+// Cores relativas a você: aliado azul, rival vermelho, neutro cinza.
 
 export const POINT_COLORS = { ally: '#4dabf7', enemy: '#ff4d5e', neutral: '#c9ced6' } as const;
 
@@ -71,10 +72,27 @@ export class ControlPoints {
     return team === null ? POINT_COLORS.neutral : team === this.myTeam ? POINT_COLORS.ally : POINT_COLORS.enemy;
   }
 
-  update(points: readonly PointInfo[], now: number): void {
+  update(points: readonly PointInfo[], now: number, next: string | null = null): void {
     for (const p of points) {
       const v = this.views.get(p.id);
       if (!v) continue;
+      if (!p.active) {
+        // Luz com intensidade 0 em vez de esconder: mudar o número de luzes recompila os materiais.
+        const soon = p.id === next;
+        const pulse = 0.5 + 0.5 * Math.sin(now / 120);
+        v.floor.material.color.set(POINT_COLORS.neutral);
+        v.floor.material.opacity = soon ? 0.05 + 0.1 * pulse : 0.03;
+        v.border.material.color.set(soon ? '#ffffff' : POINT_COLORS.neutral);
+        v.border.material.opacity = soon ? 0.4 + 0.5 * pulse : 0.18;
+        v.light.intensity = 0;
+        v.letter.visible = soon;
+        v.progress.visible = false;
+        v.drawn = 0;
+        continue;
+      }
+      v.light.intensity = 18;
+      v.letter.visible = true;
+      v.border.material.opacity = 0.9;
       const owner = this.colorOf(p.owner);
       v.floor.material.color.set(owner);
       v.border.material.color.set(owner);
