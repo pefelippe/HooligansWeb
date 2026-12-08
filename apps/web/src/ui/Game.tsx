@@ -1,9 +1,10 @@
-import { BANDAGEM, BOMBA, COLETE, CURATIVO, DEFAULT_COMBAT_DATA, GAS, type MatchResult, matchXp, type ShopCategory, shopItems, TORCIDAS, type WeaponDef } from '@torcidas/shared';
+import { BANDAGEM, BOMBA, COLETE, CURATIVO, DEFAULT_COMBAT_DATA, GAS, type MatchResult, type ShopCategory, shopItems, TORCIDAS, type WeaponDef } from '@torcidas/shared';
 import { useEffect, useRef, useState } from 'react';
 import { GameEngine, type HudState } from '../game/engine';
 import { CONTROLS, ControlsList } from './controls';
 import { Crest, inkOn, ItemIcon, Key, Meter, teamGlow } from './kit';
 import './hud.css';
+import { type MatchProgress, ResultProgress } from './ResultProgress';
 import './screens.css';
 
 const C = DEFAULT_COMBAT_DATA.constants;
@@ -54,6 +55,10 @@ interface Props {
   onExit: () => void;
   /** Partida rápida: pede a vaga de volta (o servidor devolve a mesma partida). */
   onReconnect?: () => void;
+  /** Partida rápida: XP e desafios de antes, para a tela de progresso no fim. */
+  progress?: MatchProgress;
+  /** Partida rápida: botão "Jogar de novo" no resultado. */
+  onPlayAgain?: () => void;
 }
 
 const MATCHES_KEY = 'torcidas.partidas';
@@ -63,7 +68,7 @@ function firstMatches(): boolean {
   return n < 3;
 }
 
-export function Game({ serverUrl, ticket, onExit, onReconnect }: Props) {
+export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayAgain }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const minimapRef = useRef<HTMLCanvasElement>(null);
   const engineRef = useRef<GameEngine | null>(null);
@@ -815,8 +820,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect }: Props) {
             {(() => {
               const p = result.players.find((x) => x.id === hud?.you);
               if (!p || p.bot) return null;
-              const xp = matchXp({ ...p, won: result.winner === p.team, mvp: result.mvp === p.id });
-              return <p className="result-xp">+{xp} XP</p>;
+              return <ResultProgress r={{ ...p, won: result.winner === p.team, mvp: result.mvp === p.id }} {...(progress ? { progress } : {})} />;
             })()}
             {result.mvp && (
               <div className="mvp">
@@ -838,7 +842,12 @@ export function Game({ serverUrl, ticket, onExit, onReconnect }: Props) {
               you={hud?.you ?? null}
             />
             <footer>
-              <button className="primary" onClick={onExit}>
+              {onPlayAgain && (
+                <button className="primary" onClick={onPlayAgain} autoFocus>
+                  Jogar de novo <Key>Enter</Key>
+                </button>
+              )}
+              <button className={onPlayAgain ? '' : 'primary'} onClick={onExit}>
                 Voltar ao início
               </button>
             </footer>

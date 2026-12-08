@@ -160,6 +160,12 @@ export function App() {
           setMatch(null);
           void play();
         }}
+        {...(me ? { progress: { xp: me.stats?.xp ?? 0, daily: me.daily } } : {})}
+        onPlayAgain={() => {
+          setMatch(null);
+          void load();
+          void play();
+        }}
         onExit={() => {
           setMatch(null);
           void load();

@@ -108,3 +108,19 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(245, 197, 
 .mvp b { font-family: var(--display); font-size: 24px; }
 .result footer { justify-content: center; }
 
+
+/* Progresso no fim da partida */
+.rp { display: flex; flex-direction: column; gap: 12px; }
+.rp-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.rp-lines li { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; font-weight: 600; opacity: 0; animation: rp-in 0.3s ease-out forwards; }
+.rp-lines b { color: #a86f00; }
+@keyframes rp-in { from { opacity: 0; transform: translateX(-10px); } to { opacity: 1; transform: none; } }
+.rp-bar > div { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
+.rp-bar b { font-family: var(--display); font-size: 22px; text-transform: uppercase; }
+.rp-bar small { color: var(--muted); font-size: 12px; font-weight: 700; }
+.rp-bar i { display: block; height: 12px; background: rgba(128, 128, 128, 0.2); border: 2px solid currentColor; }
+.rp-bar em { display: block; height: 100%; background: var(--accent); transition: width 1s cubic-bezier(0.3, 0.7, 0.2, 1); }
+.rp-up { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px; background: var(--accent); color: #16181d; transform: skewX(-8deg); animation: rp-pop 0.35s ease-out; }
+.rp-up b { font-family: var(--display); font-size: 28px; text-transform: uppercase; }
+.rp-up span { font-size: 14px; font-weight: 700; }
+@keyframes rp-pop { from { transform: skewX(-8deg) scale(0.6); opacity: 0; } to { transform: skewX(-8deg) scale(1); opacity: 1; } }
