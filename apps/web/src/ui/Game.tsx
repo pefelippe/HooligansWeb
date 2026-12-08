@@ -238,6 +238,14 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
   };
 
   const me = hud?.me ?? null;
+  const money = me?.money ?? null;
+  const lastMoney = useRef<number | null>(null);
+  const [gain, setGain] = useState<{ id: number; v: number } | null>(null);
+  useEffect(() => {
+    const prev = lastMoney.current;
+    lastMoney.current = money;
+    if (prev !== null && money !== null && money > prev) setGain({ id: Date.now(), v: money - prev });
+  }, [money]);
   const team = hud?.team ?? 0;
   /** null na cidade sem fim (sem relógio). */
   const secs = hud?.match?.ticksLeft == null ? null : Math.ceil(hud.match.ticksLeft / 60);
@@ -361,7 +369,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
 
       {/* Dominação: marcadores na tela (o engine move a cada quadro) e o aviso grande */}
       <div className="h-markers" ref={markerRef} />
-      {notice && !result && (
+      {notice && !result && !shopOpen && !menuOpen && (
         <div key={notice.id} className={`h-notice ${notice.kind}`}>
           {notice.text}
         </div>
@@ -441,6 +449,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
           <div className="h-vitals">
             <b className={`h-hpnum ${lowHp ? 'low' : ''}`}>{me.state === 'downed' ? 'CAÍDO' : Math.ceil(me.hp)}</b>
             <div className="h-bars">
+              {me.colete > 0 && <Meter kind="armor" value={me.colete} max={C.colete.hp} />}
               <Meter kind="hp" value={me.state === 'downed' ? 0 : me.hp} max={C.maxHp} />
               <Meter kind="st" value={me.stamina} max={C.maxStamina} />
             </div>
@@ -468,6 +477,15 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
       {/* Itens: curativo, bandagem, colete, arma */}
       {me && (
         <div className="h-items">
+          <div className="h-cash" title="Dinheiro: nocautes, dominações e renda dos locais do seu time">
+            <i className="h-coin">$</i>
+            <b>{me.money}</b>
+          </div>
+          {gain && (
+            <em key={gain.id} className="h-gain">
+              +${gain.v}
+            </em>
+          )}
           <div className="h-row-items">
           <div className={`h-slot use ${me.curativos > 0 ? '' : 'off'}`}>
             <div className="h-slot-top">
