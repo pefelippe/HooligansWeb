@@ -1,0 +1,83 @@
+# Plano: de estacionamento para cidade
+
+Objetivo: o mapa deixa de ser só o estacionamento do Castelão e vira **um pedaço de cidade**, com cerca de **5× a área atual** e vários bairros com cara própria. Nele brigam **várias torcidas**, cada uma com a sua sede no seu bairro.
+
+Esta é uma virada em relação à decisão de nov/2026 ("mapa menor, ~150 × 80 m, para os 10 × 10 se encontrarem rápido"). O risco principal é o mesmo de antes: **mapa grande com pouca gente fica vazio**. Por isso tamanho, número de jogadores, carros e objetivos precisam crescer juntos. Fazer só o mapa maior deixaria o jogo pior.
+
+---
+
+## Números
+
+| | Hoje | Cidade |
+|---|---|---|
+| Área | 150 × 80 m (12 mil m²) | ~350 × 175 m (60 mil m²) |
+| Torcidas por partida | 2 | 3 ou 4 |
+| Jogadores | 10 × 2 = 20 | 8 × 4 = 32 (bots completam) |
+| m² por jogador | 600 | ~1.900 |
+| Atravessar o mapa correndo | ~25 s | ~60 s a pé, ~15 s de carro |
+
+Mesmo com 32 jogadores, cada um tem 3× mais espaço. O que compensa é:
+- **carros com carona**, que viram o jeito de atravessar a cidade;
+- **objetivos que juntam todo mundo**: a praça quente roda pelos bairros, e o assalto acontece entre as sedes;
+- **spawn na sede**, com a sede perto da ação do próprio bairro.
+
+## Bairros
+
+Cada bairro tem um papel na briga, não só um visual:
+
+1. **Castelão e estacionamento**: o mapa de hoje vira um bairro. Tem carros como cobertura e a esplanada aberta.
+2. **Centro comercial**: avenida larga, camelôs, bancas, ponto de ônibus e viaduto com passagem por baixo. Fica a céu aberto, com briga em linha reta.
+3. **Orla (Beira-Mar)**: calçadão, barracas de praia, feirinha e areia (onde se anda mais devagar, e daí também a decisão sobre isso no fim). Corredor longo com coqueiros.
+4. **Bairro residencial**: casas baixas, becos estreitos, lajes para subir (parkour vertical) e um campinho de terra que serve de praça.
+5. **Terminal de ônibus**: plataformas cobertas, ônibus parados e passarela. Muitas quinas, briga de perto.
+6. **Posto e ferro-velho**: carros batidos empilhados e oficina. Labirinto de sucata.
+
+Cada torcida tem a sede num bairro diferente. As praças da praça quente ficam espalhadas, uma ou duas por bairro.
+
+**Recomendação: layout fixo, desenhado à mão no nível de quarteirões.** A seed só varia os detalhes (carros, barracas, adereços). O jogador aprende a cidade, os atalhos e os "points", e isso é parte da graça. Uma cidade inteira sorteada a cada partida não deixa isso acontecer.
+
+## Torcidas
+
+- O código já está preparado para N facções: `TeamSide`, `PerTeam` e `TEAM_COUNT` em `combat/types.ts`. O compilador aponta o que falta.
+- Hoje existem 2 torcidas (fictícias). Para 4 por partida, precisamos de pelo menos mais 2. Elas devem ser **fictícias**, com cores e nomes próprios, sem copiar torcida real.
+- Rivalidades entre pares (já existe o campo `rivais`) podem dar bônus de XP ao derrubar o rival principal.
+- HUD com placar para N times, cor por torcida no minimapa e sem cores relativas "aliado/rival" fixas.
+
+## Trabalho técnico (o que não aparece, mas sem ele não roda)
+
+1. **Colisão com grade espacial.** Hoje cada passo testa todas as caixas do mapa. Com 5× mais peças, a simulação no servidor e a predição no cliente pesam. Uma grade de 8 m resolve.
+2. **Render em pedaços (chunks de ~50 m).** Fundir o cenário por pedaço, não o mundo inteiro, para o culling descartar o que está fora da tela. Prédios longe viram caixa simples (LOD). A névoa esconde o fim.
+3. **Sombra que segue a câmera.** Hoje a sombra cobre ±50 m fixos no centro. Numa cidade, ela precisa acompanhar o jogador.
+4. **Navegação dos bots por grafo de ruas.** Os bots de hoje andam por corredores fixos (`lanes`) e portões. Numa cidade, eles precisam de um grafo de cruzamentos com A*.
+5. **Rede só com o que está perto.** O snapshot passa a mandar os lutadores a até ~80 m, mais os aliados. Com 32 jogadores numa cidade, a maioria está longe.
+6. **Minimapa com zoom e mapa grande na tecla M.**
+7. **Carregamento.** A cidade não pode demorar a abrir: as geometrias são geradas por código e os modelos (carros, adereços) ficam compartilhados.
+
+## Fases
+
+| # | Fase | Esforço | Entrega |
+|---|------|---------|---------|
+| 1 | Fundação | 1–1,5 sem | Grade de colisão, render por pedaços, sombra que segue, rede por proximidade, minimapa com zoom. **Nada muda para o jogador ainda**, mas o mapa grande passa a caber. |
+| 2 | Cidade em blocos (greybox) | 1,5–2 sem | Ruas, quarteirões e os 6 bairros em caixas simples, sedes, praças espalhadas, grafo de ruas para os bots. Jogável e feio, para testar distâncias e diversão antes de enfeitar. |
+| 3 | Várias torcidas | 1 sem | 3–4 times por partida, placar N, fila e salas com tamanho novo, 2 torcidas novas. |
+| 4 | Carros com carona | 1,5–2 sem | Van da torcida (ou carros pela cidade), entrar e sair, atropelar sem nocautear, destruir. |
+| 5 | Objetivos da cidade | 1 sem | Praça quente rodando pelos bairros, assalto entre sedes, aviso de "a briga está no bairro X". |
+| 6 | Arte por bairro | contínuo | O `plano-mundo.md` aplicado a cada bairro, começando pelos que mais aparecem nas partidas. |
+
+A fase 2 é o ponto de decisão. Se a cidade em blocos não estiver divertida com bots e alguns amigos, o tamanho ou os bairros são ajustados **antes** de gastar com arte.
+
+O assalto e a arte do estacionamento (`plano-mundo.md`) continuam valendo e entram nas fases 5 e 6.
+
+## Riscos
+
+- **Vazio**: mitigado por mais jogadores, carros e objetivos móveis. Medir na fase 2 quanto tempo cada jogador passa sem brigar.
+- **Desempenho em GPU integrada**: mitigado na fase 1. A meta de 60 FPS no nível 2 de qualidade continua.
+- **Servidor**: 32 lutadores com bots e colisão em grade cabem num tick de 60 Hz, mas isso precisa ser medido na fase 1.
+- **Escopo**: é o maior bloco de trabalho até agora (6–9 semanas até a arte). Cortar bairros (começar com 4) é a alavanca mais fácil.
+
+## Decisões em aberto
+
+1. Quantas torcidas e quantos jogadores por partida (proposta: 4 × 8)?
+2. Cidade fixa desenhada ou sorteada a cada partida (proposta: fixa)?
+3. Bairros inspirados em lugares reais de Fortaleza (Beira-Mar, Centro, Parangaba...) ou fictícios?
+4. Areia da orla deixa mais lento?
