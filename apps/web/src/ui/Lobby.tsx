@@ -102,7 +102,7 @@ export function Lobby({ ticket, serverUrl, onLeave }: Props) {
     }
   }
 
-  const team = (t: TeamSide) => {
+  const team = (t: 0 | 1) => {
     const torcida = TORCIDAS[t];
     const players = room.players.filter((p) => p.team === t);
     const bots = room.bots[t];

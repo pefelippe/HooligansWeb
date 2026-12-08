@@ -1,4 +1,4 @@
-import { type Torcida, TORCIDAS } from '@torcidas/shared';
+import { type TeamSide, type Torcida, torcidaOfTeam, TORCIDAS } from '@torcidas/shared';
 import type { ReactNode } from 'react';
 
 // Peças visuais reutilizadas pela home e pelo HUD.
@@ -56,8 +56,8 @@ function luma(hex: string): number {
   return (0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255;
 }
 
-export function teamOf(team: 0 | 1): Torcida {
-  return TORCIDAS[team];
+export function teamOf(team: TeamSide): Torcida {
+  return torcidaOfTeam(team);
 }
 
 /** Barra com valor e rótulo. */

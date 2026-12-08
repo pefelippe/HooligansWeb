@@ -14,6 +14,7 @@ const ERRORS: Record<string, string> = {
   sala_cheia: 'A sala está cheia',
   tamanho_invalido: 'Escolha 1×1, 5×5, 10×10 ou 20×20',
   time_cheio: 'A sala está cheia para a sua torcida',
+  torcida_fora_da_sala: 'Salas por enquanto são Cearalove × Lions. Sua torcida joga a fila, na cidade.',
   nome_invalido: `O nome da sala precisa ter de ${ROOM.nameMin} a ${ROOM.nameMax} caracteres`,
   codigo_invalido: 'Digite o código da sala',
   servidor_de_jogo_indisponivel: 'Servidor de jogo fora do ar (porta 4000)',

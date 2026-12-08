@@ -29,7 +29,7 @@ export interface RoomMember {
   close(code: number, reason: string): void;
 }
 
-export type RoomError = 'sala_inexistente' | 'expulso' | 'sala_cheia' | 'time_cheio' | 'so_o_lider' | 'ja_em_partida' | 'sem_jogadores' | 'invalido';
+export type RoomError = 'sala_inexistente' | 'expulso' | 'sala_cheia' | 'time_cheio' | 'torcida_fora_da_sala' | 'so_o_lider' | 'ja_em_partida' | 'sem_jogadores' | 'invalido';
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // sem 0/O, 1/I
 
@@ -84,6 +84,8 @@ export class Room {
   canJoin(userId: string, team: TeamSide): RoomError | null {
     if (this.banned.has(userId)) return 'expulso';
     if (this.members.has(userId)) return null; // reconectando
+    // shortcut: sala é Cearalove × Lions (mapas de 2 sedes); as outras torcidas jogam a fila na cidade. Abrir quando a sala tiver 4 times.
+    if (team !== 0 && team !== 1) return 'torcida_fora_da_sala';
     if (this.humans(team) >= this.tamanho) return 'time_cheio';
     // Bots cedem a vaga para humanos; só humanos contam para "sala cheia".
     if (this.members.size >= this.tamanho * 2) return 'sala_cheia';
@@ -99,7 +101,8 @@ export class Room {
     this.members.set(m.userId, { ...m, joinedAt: prev?.joinedAt ?? this.joinSeq++ });
     this.emptySince = null;
     // Humano tira um bot se o time estourar o máximo.
-    if (this.humans(m.team) + this.bots[m.team] > this.tamanho) this.bots[m.team] = this.tamanho - this.humans(m.team);
+    const side = m.team as 0 | 1; // canJoin garante
+    if (this.humans(side) + this.bots[side] > this.tamanho) this.bots[side] = this.tamanho - this.humans(side);
     if (!this.members.has(this.leaderId)) this.leaderId = this.oldest() ?? m.userId;
     this.broadcast();
     // Partida rolando: já manda o ticket para entrar nela.
@@ -131,7 +134,7 @@ export class Room {
 
   setBots(by: string, team: TeamSide, count: number): RoomError | null {
     if (by !== this.leaderId) return 'so_o_lider';
-    if (!isTeam(team) || !Number.isInteger(count)) return 'invalido';
+    if ((team !== 0 && team !== 1) || !Number.isInteger(count)) return 'invalido';
     this.bots[team] = Math.max(0, Math.min(count, this.tamanho - this.humans(team)));
     if (this.match?.playing) this.match.setBots(team, this.bots[team]);
     this.broadcast();

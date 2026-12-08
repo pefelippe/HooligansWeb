@@ -126,7 +126,8 @@ export interface GameMap {
   stadium: { x: number; z: number; rx: number; rz: number; h: number };
   boxes: Box[];
   circles: Circle[];
-  sedes: [SedeDef, SedeDef];
+  /** Uma sede por time presente no mapa; o índice é o time. */
+  sedes: SedeDef[];
   controlPoints: ControlPointDef[];
   /** Vagas pintadas no chão (só renderização). */
   spots: Vec2[];
@@ -166,6 +167,8 @@ const CAR_COLORS = ['#c0c4cc', '#1d1f24', '#f2f2f2', '#8b1e2d', '#1f3f7a', '#5d6
 const TEAM_COLORS: [string, string][] = [
   ['#151515', '#f5f5f5'],
   ['#0033a0', '#e30613'],
+  ['#1b7f3b', '#ffd60a'],
+  ['#f77f00', '#5a189a'],
 ];
 
 /** Jogadores por torcida que o líder escolhe ao criar a sala. */

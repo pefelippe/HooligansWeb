@@ -66,7 +66,7 @@ export const CITY_SEDES: { x: number; z: number; side: -1 | 1; bairro: string }[
   { x: 270, z: -96, side: 1, bairro: 'Messejana' },
 ];
 
-export function generateCity(seed: number, sedeCount = 2): GameMap {
+export function generateCity(seed: number, sedeCount = CITY_SEDES.length): GameMap {
   const rng = { seed };
   const rand = () => nextRandom(rng);
   const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)] as T;
@@ -310,7 +310,7 @@ export function generateCity(seed: number, sedeCount = 2): GameMap {
     stadium: { x: 120, z: -D - 70, rx: 60, rz: 48, h: 26 },
     boxes,
     circles,
-    sedes: sedes as [SedeDef, SedeDef],
+    sedes,
     controlPoints: dominacoes,
     spots: [],
     ground,

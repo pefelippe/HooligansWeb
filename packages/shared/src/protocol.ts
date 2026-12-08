@@ -8,7 +8,7 @@ import type { MapSize, MatchSize } from './map';
 import type { CharacterVisual } from './visual';
 
 // Protocolo cliente <-> game server (JSON por enquanto; binário depois do marco de netcode).
-export const PROTOCOL_VERSION = 13;
+export const PROTOCOL_VERSION = 14;
 
 /** Claims do ticket JWT emitido pela API ao entrar na fila. */
 export interface MatchTicketClaims {
@@ -53,8 +53,8 @@ export interface RoomInfo {
   liderId: string;
   fase: 'lobby' | 'playing';
   players: RoomPlayer[];
-  /** Bots configurados por time. */
-  bots: PerTeam;
+  /** Bots configurados por time (sala: Cearalove × Lions). */
+  bots: [number, number];
   /** Lutadores por torcida (humanos + bots). */
   tamanho: MatchSize;
 }

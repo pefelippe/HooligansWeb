@@ -1,4 +1,4 @@
-import { BANDAGEM, BOMBA, COLETE, CURATIVO, DEFAULT_COMBAT_DATA, GAS, type MatchResult, type ShopCategory, shopItems, TORCIDAS, type WeaponDef } from '@torcidas/shared';
+import { BANDAGEM, BOMBA, COLETE, CURATIVO, DEFAULT_COMBAT_DATA, GAS, type MatchResult, type ShopCategory, shopItems, type TeamSide, torcidaOfTeam, TORCIDAS, type WeaponDef } from '@torcidas/shared';
 import { useEffect, useRef, useState } from 'react';
 import { GameEngine, type HudState } from '../game/engine';
 import { CONTROLS, ControlsList } from './controls';
@@ -264,6 +264,8 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
   const selWeapon = sel ? DEFAULT_COMBAT_DATA.weapons[sel.id] : undefined;
   const selState = itemState(sel?.id ?? '');
   const dominacoes = engineRef.current?.dominacoes ?? [];
+  const teams: TeamSide[] = engineRef.current?.teams ?? [0, 1];
+  const rival = teams.find((t) => t !== team) ?? 1;
 
   return (
     <div className="game">
@@ -277,17 +279,18 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
           style={{
             ['--ally' as string]: teamGlow(TORCIDAS[team]),
             ['--ally-ink' as string]: inkOn(teamGlow(TORCIDAS[team])),
-            ['--enemy' as string]: teamGlow(TORCIDAS[team === 0 ? 1 : 0]),
-            ['--enemy-ink' as string]: inkOn(teamGlow(TORCIDAS[team === 0 ? 1 : 0])),
+            ['--enemy' as string]: teamGlow(torcidaOfTeam(rival)),
+            ['--enemy-ink' as string]: inkOn(teamGlow(torcidaOfTeam(rival))),
           }}
         >
-          <div className="h-score">
-            {([0, 1] as const).map((t) => (
-              <div key={t} className={`h-team ${t === 0 ? 'left' : 'right'} ${team === t ? 'mine' : ''}`} style={{ ['--tc' as string]: teamGlow(TORCIDAS[t]) }}>
-                <Crest torcida={TORCIDAS[t]} size={22} />
+          <div className={`h-score ${teams.length > 2 ? 'many' : ''}`}>
+            {/* Com 4 torcidas: duas de cada lado do relógio, uma em cima da outra. */}
+            {teams.map((t, k) => (
+              <div key={t} className={`h-team ${k % 2 === 0 ? 'left' : 'right'} ${team === t ? 'mine' : ''}`} style={{ ['--tc' as string]: teamGlow(torcidaOfTeam(t)), gridRow: Math.floor(k / 2) + 1 }}>
+                <Crest torcida={torcidaOfTeam(t)} size={22} />
                 <div className="h-team-mid">
                   <span>
-                    {TORCIDAS[t].nome}
+                    {torcidaOfTeam(t).nome}
                     {team === t && <small> · você</small>}
                   </span>
                   <div className="h-pips" title="De pé / no chão">
@@ -306,7 +309,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
               <small>{secs <= 60 ? 'Último minuto' : 'Tempo'}</small>
             </div>
           </div>
-          {(() => {
+          {teams.length === 2 && (() => {
             const [a, b] = hud.match.score;
             const share = a + b > 0 ? a / (a + b) : 0.5;
             return (
@@ -318,7 +321,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
           {hud.match.points.length > 0 && (
             <div className="h-points" title="Dominação: fique no lugar sem rival de pé. Cada uma vale +1 no placar a cada 10 s.">
               {hud.match.points.map((p) => {
-                const rel = (t: 0 | 1 | null) => (t === null ? 'neutral' : t === team ? 'ally' : 'enemy');
+                const rel = (t: TeamSide | null) => (t === null ? 'neutral' : t === team ? 'ally' : 'enemy');
                 const filling = p.capTeam !== null && !(p.owner === p.capTeam && p.progress >= 1);
                 const def = dominacoes.find((d) => d.id === p.id);
                 return (
@@ -795,12 +798,13 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
         <div className="overlay soft">
           <div className="panel wide">
             <Scoreboard
-              rows={[0, 1].map((t) =>
+              teams={teams}
+              rows={teams.map((t) =>
                 hud.fighters
                   .filter((f) => f.team === t)
                   .map((f) => ({ id: f.id, nick: nick(f.id), bot: !!hud.roster[f.id]?.bot, kos: f.kos, deaths: f.deaths, assists: f.assists, money: null, state: f.state, weapon: f.weapon })),
               )}
-              score={hud.match?.score ?? [0, 0]}
+              score={hud.match?.score ?? [0, 0, 0, 0]}
               you={hud.you}
             />
           </div>
@@ -814,11 +818,13 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
             <div className={`result-banner ${result.winner === null ? 'draw' : result.winner === team ? 'win' : 'loss'}`}>
               <span>{result.winner === null ? 'Empate' : result.winner === team ? 'Vitória' : 'Derrota'}</span>
               <div className="final">
-                <Crest torcida={TORCIDAS[0]} size={36} />
-                <b>
-                  {result.score[0]} <i>×</i> {result.score[1]}
-                </b>
-                <Crest torcida={TORCIDAS[1]} size={36} />
+                {teams.map((t, k) => (
+                  <span key={t} className="final-team">
+                    {k > 0 && <i>×</i>}
+                    <Crest torcida={torcidaOfTeam(t)} size={36} />
+                    <b>{result.score[t]}</b>
+                  </span>
+                ))}
               </div>
             </div>
             {(() => {
@@ -839,7 +845,8 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
               </div>
             )}
             <Scoreboard
-              rows={[0, 1].map((t) =>
+              teams={teams}
+              rows={teams.map((t) =>
                 result.players.filter((p) => p.team === t).map((p) => ({ id: p.id, nick: p.nick, bot: p.bot, kos: p.kos, deaths: p.deaths, assists: p.assists, money: null })),
               )}
               score={result.score}
@@ -904,13 +911,14 @@ function isDown(state: string): boolean {
 
 const STATE_LABEL: Record<string, string> = { downed: 'Caído', ko: 'Nocauteado', dead: 'Renascendo' };
 
-function Scoreboard({ rows, score, you }: { rows: Row[][]; score: [number, number]; you: string | null }) {
+function Scoreboard({ teams, rows, score, you }: { teams: TeamSide[]; rows: Row[][]; score: readonly number[]; you: string | null }) {
   return (
     <div className="scoreboard">
-      {rows.map((list, t) => {
-        const torcida = TORCIDAS[t as 0 | 1];
+      {rows.map((list, k) => {
+        const t = teams[k] ?? 0;
+        const torcida = torcidaOfTeam(t);
         const showMoney = list.some((r) => r.money !== null);
-        const winning = (score[t] ?? 0) > (score[1 - t] ?? 0);
+        const winning = teams.every((o) => o === t || (score[t] ?? 0) > (score[o] ?? 0));
         return (
           <table key={t} style={{ ['--tc' as string]: teamGlow(torcida) }}>
             <thead>

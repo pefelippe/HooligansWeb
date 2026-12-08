@@ -15,13 +15,13 @@ export interface Vec3 {
 }
 
 /**
- * Índice da facção. Hoje as 2 torcidas. Para a polícia: vira `0 | 1 | 2`, `PerTeam` ganha um T
- * e `TEAM_COUNT` = 3; o compilador aponta o resto.
+ * Índice da facção: as 4 torcidas (cada uma com a sede num canto da cidade). Uma partida usa só
+ * algumas (`MatchState.teams`): sala = 2, fila na cidade = 4. Placar e afins têm uma casa para cada.
  */
-export type TeamSide = 0 | 1;
-export type PerTeam<T = number> = [T, T];
-export const TEAM_COUNT = 2;
-export const TEAMS: readonly TeamSide[] = [0, 1];
+export type TeamSide = 0 | 1 | 2 | 3;
+export type PerTeam<T = number> = [T, T, T, T];
+export const TEAM_COUNT = 4;
+export const TEAMS: readonly TeamSide[] = [0, 1, 2, 3];
 
 /** Validação na borda (mensagens de cliente, HTTP interno). */
 export function isTeam(t: unknown): t is TeamSide {

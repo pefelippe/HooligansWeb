@@ -35,7 +35,7 @@ describe('galpões', () => {
     for (const team of [0, 1] as const) {
       const pts = Array.from({ length: 25 }, (_, i) => spawnPoint(s, team, i));
       for (const p of pts) {
-        expect(inRect(p, map.sedes[team].area)).toBe(true);
+        expect(inRect(p, map.sedes[team]!.area)).toBe(true);
         const moved = { ...p };
         resolveCircleCollision(moved, 0.4, map);
         expect(Math.hypot(moved.x - p.x, moved.z - p.z)).toBeLessThan(1e-6);

@@ -124,3 +124,4 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(245, 197, 
 .rp-up b { font-family: var(--display); font-size: 28px; text-transform: uppercase; }
 .rp-up span { font-size: 14px; font-weight: 700; }
 @keyframes rp-pop { from { transform: skewX(-8deg) scale(0.6); opacity: 0; } to { transform: skewX(-8deg) scale(1); opacity: 1; } }
+.result-banner .final-team { display: inline-flex; align-items: center; gap: 10px; }

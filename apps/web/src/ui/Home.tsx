@@ -1,4 +1,4 @@
-import { type CharacterVisual, FIRST_WIN_XP, levelFromXp, nextUnlocks, type Torcida, TORCIDAS } from '@torcidas/shared';
+import { type CharacterVisual, FIRST_WIN_XP, levelFromXp, nextUnlocks, getTorcida, type Torcida, TORCIDAS } from '@torcidas/shared';
 import { type KeyboardEvent, useEffect, useState } from 'react';
 import type { Daily } from '../App';
 import { playSound } from '../game/sfx';
@@ -122,7 +122,7 @@ export function Home({ user, nick, torcida, visual, stats, daily, joining, error
     }
   }
 
-  const rival = TORCIDAS[torcida.team === 0 ? 1 : 0];
+  const rival = getTorcida(torcida.rivais[0] ?? '') ?? TORCIDAS[torcida.team === 0 ? 1 : 0];
   const s = stats ?? { matches: 0, wins: 0, kos: 0, deaths: 0, assists: 0, xp: 0 };
   const lv = levelFromXp(s.xp);
   const km = s.deaths > 0 ? (s.kos / s.deaths).toFixed(2) : String(s.kos);
@@ -295,7 +295,7 @@ export function Home({ user, nick, torcida, visual, stats, daily, joining, error
                 <Badge torcida={rival} size={64} />
               </span>
               <h2>Clássico</h2>
-              <small>10 contra 10 · domine os pontos do mapa</small>
+              <small>4 torcidas · 10 por torcida · domine a cidade</small>
             </div>
             <button className="slant on go" onClick={onPlay} disabled={joining}>
               {joining ? 'Procurando…' : 'Partida rápida'}

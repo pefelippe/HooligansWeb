@@ -1,4 +1,4 @@
-import { type Decor, GALPAO, type GameMap, type GroundKind, nextRandom, TORCIDAS } from '@torcidas/shared';
+import { type Decor, GALPAO, type GameMap, type GroundKind, nextRandom, type TeamSide, TORCIDAS } from '@torcidas/shared';
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { toonifyScene } from './toon';
@@ -104,7 +104,7 @@ export function buildScene(map: GameMap): { scene: THREE.Scene; sun: THREE.Direc
     const light = new THREE.PointLight(new THREE.Color(t.cores[1]), 18, 18);
     light.position.set(a.x, 4.5, a.z);
     world.add(light);
-    world.add(sedeDecor(a, team as 0 | 1, sd.side));
+    world.add(sedeDecor(a, team as TeamSide, sd.side));
   });
 
   // Obstáculos.
@@ -717,7 +717,7 @@ export function car(hw: number, hd: number, color: string, frontNorth: boolean, 
 const FONT = (px: number) => `900 ${px}px "Barlow Condensed", "Arial Narrow", Impact, sans-serif`;
 
 /** Chapa ondulada nas cores da torcida, com uma faixa da segunda cor. Repete a cada 3 m na horizontal. */
-function corrugatedMat(team: 0 | 1): THREE.MeshStandardMaterial {
+function corrugatedMat(team: TeamSide): THREE.MeshStandardMaterial {
   const key = `galpao|${team}`;
   let m = MATS.get(key);
   if (m) return m;
@@ -766,7 +766,7 @@ function wallBox(w: number, h: number, d: number, metersPerRepeat: number): THRE
   return geo;
 }
 
-function galpaoWall(b: { hw: number; hd: number; h: number; team?: 0 | 1 }): THREE.Mesh {
+function galpaoWall(b: { hw: number; hd: number; h: number; team?: TeamSide }): THREE.Mesh {
   const wall = new THREE.Mesh(wallBox(b.hw * 2, b.h, b.hd * 2, 3), corrugatedMat(b.team ?? 0));
   wall.position.y = b.h / 2;
   wall.castShadow = true;
@@ -789,7 +789,7 @@ function stripes(g: CanvasRenderingContext2D, W: number, H: number, a: string, b
 }
 
 /** Letreiro, faixas, bandeiras, bateria, treliças e o nome pintado no chão. */
-function sedeDecor(area: { x: number; z: number }, team: 0 | 1, side: -1 | 1): THREE.Group {
+function sedeDecor(area: { x: number; z: number }, team: TeamSide, side: -1 | 1): THREE.Group {
   const g = new THREE.Group();
   const t = TORCIDAS[team];
   if (!t) return g;
@@ -967,7 +967,7 @@ function sedeDecor(area: { x: number; z: number }, team: 0 | 1, side: -1 | 1): T
 const TUBE_MAT = new THREE.MeshBasicMaterial({ color: 0xfff6e0 });
 
 /** Móveis da sede (a colisão vem do mapa). Comprimento ao longo de Z. */
-function movel(b: { hw: number; hd: number; h: number; movel?: 'sofa' | 'mesa' | 'engradados'; team?: 0 | 1 }): THREE.Group {
+function movel(b: { hw: number; hd: number; h: number; movel?: 'sofa' | 'mesa' | 'engradados'; team?: TeamSide }): THREE.Group {
   const g = new THREE.Group();
   const c1 = TORCIDAS[b.team ?? 0]?.cores[1] ?? '#cccccc';
   if (b.movel === 'sofa') {
@@ -1030,7 +1030,7 @@ function movel(b: { hw: number; hd: number; h: number; movel?: 'sofa' | 'mesa' |
 }
 
 /** Balcão da loja: tampo, geladeira e prateleira atrás (substitui a barraca de cone). */
-function shopCounter(b: { hw: number; hd: number; h: number; team?: 0 | 1 }): THREE.Group {
+function shopCounter(b: { hw: number; hd: number; h: number; team?: TeamSide }): THREE.Group {
   const g = new THREE.Group();
   const c1 = TORCIDAS[b.team ?? 0]?.cores[1] ?? '#cccccc';
   const front = new THREE.Mesh(wallBox(b.hw * 2, b.h, b.hd * 2, 3), corrugatedMat(b.team ?? 0));

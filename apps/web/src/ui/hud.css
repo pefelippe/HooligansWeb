@@ -422,3 +422,10 @@
 .prompts { bottom: 16px; }
 .lock-hint { bottom: 64px; }
 .h-menu-row > span { display: inline-flex; align-items: center; gap: 8px; }
+
+/* 4 torcidas: duas de cada lado do relógio, menores. */
+.h-score.many { grid-template-rows: auto auto; row-gap: 4px; }
+.h-score.many .h-clock { grid-column: 2; grid-row: 1 / span 2; }
+.h-score.many .h-team { min-height: 38px; padding-top: 4px; padding-bottom: 4px; }
+.h-score.many .h-team b { font-size: 26px; min-width: 30px; }
+.h-score.many .h-team span { font-size: 13px; }

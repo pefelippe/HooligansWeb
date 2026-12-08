@@ -11,13 +11,16 @@ export interface Torcida {
   /** Nome da sede (cada time nasce na sua, em lados opostos do estacionamento). */
   sede: string;
   rivais: readonly string[];
-  /** Lado fixo no mapa: 0 = oeste, 1 = leste. */
+  /** Time (e sede) fixo: 0 e 1 jogam todos os mapas; 2 e 3 só a cidade, com as 4.  */
   team: TeamSide;
 }
 
 export const TORCIDAS = [
   { id: 'cearalove', nome: 'Cearalove', cidade: 'Fortaleza', uf: 'CE', cores: ['#111111', '#f5f5f5'], sede: 'Barraca da Cearalove', rivais: ['lions-do-pici'], team: 0 },
   { id: 'lions-do-pici', nome: 'Lions do Pici', cidade: 'Fortaleza', uf: 'CE', cores: ['#0033a0', '#e30613'], sede: 'Ônibus dos Lions', rivais: ['cearalove'], team: 1 },
+  // Fictícias, uma por bairro da cidade (sedes nos outros dois cantos).
+  { id: 'bonde-da-jacarecanga', nome: 'Bonde da Jacarecanga', cidade: 'Fortaleza', uf: 'CE', cores: ['#1b7f3b', '#ffd60a'], sede: 'Galpão do Bonde', rivais: ['galera-de-messejana'], team: 2 },
+  { id: 'galera-de-messejana', nome: 'Galera de Messejana', cidade: 'Fortaleza', uf: 'CE', cores: ['#f77f00', '#5a189a'], sede: 'Galpão da Galera', rivais: ['bonde-da-jacarecanga'], team: 3 },
 ] as const satisfies readonly Torcida[];
 
 export type TorcidaId = (typeof TORCIDAS)[number]['id'];

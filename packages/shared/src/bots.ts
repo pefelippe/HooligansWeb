@@ -213,8 +213,8 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
 
   // ------------------------------------------------------------ bandeirão
   if (m.mode === 'bandeirao') {
-    const myTeam = self.team;
-    const enemyTeam = myTeam === 0 ? 1 : 0; // bandeirão: só as 2 torcidas
+    const myTeam = self.team as 0 | 1; // bandeirão: só as torcidas 0 e 1
+    const enemyTeam = myTeam === 0 ? 1 : 0;
     const ownFlag = m.flags[myTeam];
     const enemyFlag = m.flags[enemyTeam];
     const go = (p: Vec2, run = true): PlayerInput => {
@@ -234,7 +234,7 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
         if (Math.abs(self.pos.z - lane) > 2.5) return go({ x: self.pos.x + towardHome * 2, z: lane });
         return go({ x: homeX, z: lane });
       }
-      return go(m.map.sedes[myTeam].flag);
+      return go(m.map.sedes[myTeam]!.flag);
     }
     // Bandeirão rival ao alcance: agarra mesmo com gente em cima.
     if (!self.carrying && enemyFlag.state !== 'carried' && dist(enemyFlag.pos, self.pos) < 5) return go(enemyFlag.pos);
@@ -278,7 +278,7 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
           target = intruder;
         } else {
           // Posição de guarda na entrada do galpão (não em cima do bandeirão, para não bloquear a passagem).
-          const door = m.map.sedes[myTeam].doors[0]?.inside ?? ownFlag.home;
+          const door = m.map.sedes[myTeam]!.doors[0]?.inside ?? ownFlag.home;
           const post = { x: door.x, z: door.z + (brain.aggression > 0.6 ? 2 : -2) };
           if (dist(self.pos, post) > 1.5) return go(post, false);
           return { ...idle, aim: yawTo(self.pos, { x: 0, z: 0 }) };

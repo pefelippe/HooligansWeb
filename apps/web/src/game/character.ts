@@ -7,7 +7,8 @@ import {
   findMove,
   type MoveDef,
   randomVisual,
-  TORCIDAS,
+  type TeamSide,
+  torcidaOfTeam,
   visualColor,
   visualSeed,
 } from '@torcidas/shared';
@@ -344,7 +345,7 @@ export class CharacterView {
    */
   constructor(
     readonly id: string,
-    team: 0 | 1,
+    team: TeamSide,
     nick: string,
     readonly isSelf: boolean,
     allied: boolean,
@@ -353,14 +354,16 @@ export class CharacterView {
     const h = hash(id);
     const v = visual ?? randomVisual(visualSeed(id));
     this.breath = (h % 100) / 10;
-    const t = TORCIDAS[team];
+    const t = torcidaOfTeam(team);
     this.shirtColor = new THREE.Color(t.cores[0]);
     const trim = new THREE.Color(t.cores[1]);
     const skin = mat(visualColor('pele', v.pele));
     this.shirtMat = mat(this.shirtColor);
     const trimMat = mat(trim);
-    const shorts = mat(team === 0 ? 0x111111 : 0xf5f5f5);
-    const socks = mat(team === 0 ? 0x111111 : 0xe30613);
+    // Calção e meião: os de sempre para as duas torcidas de origem; as outras usam o par de cores.
+    const [shortsColor, socksColor] = team === 0 ? ['#111111', '#111111'] : team === 1 ? ['#f5f5f5', '#e30613'] : [t.cores[1], t.cores[0]];
+    const shorts = mat(new THREE.Color(shortsColor));
+    const socks = mat(new THREE.Color(socksColor));
     const shoes = mat(visualColor('corTenis', v.corTenis));
     const hair = mat(visualColor('corCabelo', v.corCabelo));
     const beard = v.corBarba === 'igual' ? hair : mat(beardColor(v));

@@ -37,14 +37,14 @@ describe('cidade', () => {
         expect(p, d.id).toEqual(d.label);
         for (const sd of map.sedes) expect(nav.dist[at(sd.doors[0]!.outside)]![at(d.label)], d.id).toBeLessThan(1500);
       }
-      expect(nav.dist[at(map.sedes[0].doors[0]!.outside)]![at(map.sedes[1].doors[0]!.outside)]).toBeLessThan(1500);
+      expect(nav.dist[at(map.sedes[0]!.doors[0]!.outside)]![at(map.sedes[1]!.doors[0]!.outside)]).toBeLessThan(1500);
     }
   });
 
   it('seguindo navWaypoint, um lutador chega da sede a cada dominação', () => {
     const map = generateMap(42, 'cidade');
     for (const d of map.controlPoints) {
-      const p = { ...map.sedes[0].doors[0]!.outside };
+      const p = { ...map.sedes[0]!.doors[0]!.outside };
       for (let i = 0; i < 15000 && Math.hypot(p.x - d.label.x, p.z - d.label.z) > 1; i++) {
         const wp = navWaypoint(map, p, d.label);
         const dx = wp.x - p.x;
@@ -60,25 +60,30 @@ describe('cidade', () => {
     expect(navClear(map, { x: -340, z: -15 }, { x: 340, z: -15 })).toBe(true); // a avenida é reta e livre
   }, 60_000);
 
-  it('partida só de bots na cidade: saem da sede, dominam lugares e brigam', () => {
+  it('partida só de bots na cidade, 4 torcidas: saem da sede, dominam lugares e brigam', () => {
     const m = createMatch('t', 7, 60 * 120, 'briga', 'cidade');
     const brains = [];
-    for (const team of [0, 1] as const)
+    expect(m.teams).toEqual([0, 1, 2, 3]);
+    for (const team of m.teams)
       for (let i = 0; i < MATCH.teamSize; i++) {
         const id = `bot-${team}-${i}`;
         addPlayer(m, { id, nick: id, team, bot: true });
         brains.push(createBrain(id, 7 * 100 + team * 10 + i));
       }
     let worst = 0;
+    let total = 0;
     for (let t = 0; t < 60 * 120; t++) {
       const inputs: Record<string, PlayerInput> = {};
       for (const b of brains) inputs[b.id] = botInput(m, b);
       const t0 = performance.now();
       stepMatch(m, inputs);
       worst = Math.max(worst, performance.now() - t0);
+      total += performance.now() - t0;
     }
-    expect(m.points.filter((p) => p.owner !== null).length).toBeGreaterThanOrEqual(2);
-    expect(m.score[0] + m.score[1]).toBeGreaterThan(0);
+    expect(m.points.filter((p) => p.owner !== null).length).toBeGreaterThanOrEqual(3);
+    // As quatro torcidas saem de casa e pontuam.
+    for (const t of m.teams) expect(m.score[t], `time ${t}`).toBeGreaterThan(0);
     expect(worst).toBeLessThan(40);
-  });
+    expect(total / (60 * 120), 'ms por tick').toBeLessThan(2);
+  }, 120_000);
 });

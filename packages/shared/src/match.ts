@@ -110,6 +110,8 @@ export interface MatchState {
   phase: 'playing' | 'ended';
   roster: Record<string, RosterEntry>;
   result: MatchResult | null;
+  /** Times nesta partida (um por sede do mapa): sala = 2, cidade = 4. */
+  teams: TeamSide[];
   /** Carros dirigíveis (só na cidade). */
   cars: Car[];
   /** Botão do carro no tick anterior, por lutador (entra/sai na borda). */
@@ -142,8 +144,9 @@ export function createMatch(id: string, seed: number, durationTicks: number = MA
     // Na partida, HP 0 deixa caído: dá para ser levantado por um aliado.
     rules: { downed: true },
   });
-  const flag = (team: TeamSide): FlagState => {
-    const home = map.sedes[team].flag;
+  // Bandeirão: só entre as torcidas 0 e 1 (todo mapa tem as duas sedes).
+  const flag = (team: 0 | 1): FlagState => {
+    const home = map.sedes[team]!.flag;
     return { team, state: 'home', pos: { ...home }, home: { ...home }, carrier: null, droppedAt: 0 };
   };
   return {
@@ -162,6 +165,7 @@ export function createMatch(id: string, seed: number, durationTicks: number = MA
     phase: 'playing',
     roster: {},
     result: null,
+    teams: map.sedes.map((sd) => sd.team),
     cars: createCars(map),
     carHeld: {},
   };
@@ -243,7 +247,7 @@ function stepFlags(m: MatchState, events: MatchEvent[]): void {
   const c = DEFAULT_COMBAT_DATA.constants;
   const tick = m.sim.tick;
   for (const fl of m.flags) {
-    const enemyTeam: TeamSide = fl.team === 0 ? 1 : 0;
+    const enemyTeam: 0 | 1 = fl.team === 0 ? 1 : 0;
     if (fl.state === 'carried') {
       const carrier = fighter(m, fl.carrier);
       // Carregador derrubado (caído/KO) ou sumiu: o bandeirão cai.
@@ -254,7 +258,7 @@ function stepFlags(m: MatchState, events: MatchEvent[]): void {
       fl.pos = { ...carrier.pos };
       // Captura: chegou na própria sede com o próprio bandeirão em casa.
       const ownFlag = m.flags[enemyTeam];
-      if (inRect(carrier.pos, m.map.sedes[enemyTeam].area) && ownFlag.state === 'home') {
+      if (inRect(carrier.pos, m.map.sedes[enemyTeam]!.area) && ownFlag.state === 'home') {
         m.captures[enemyTeam]++;
         m.playerCaptures[carrier.id] = (m.playerCaptures[carrier.id] ?? 0) + 1;
         carrier.money = addMoney(carrier.money, ECONOMY.ko * 2);
@@ -309,7 +313,7 @@ export function stepMatch(m: MatchState, inputs: Readonly<Record<string, PlayerI
     // Nocaute conta para o time de quem derrubou. Sem autor (sangramento, dano da sede) vai para o rival,
     // o que só tem dono certo com 2 facções.
     const killerTeam = m.sim.fighters.find((f) => f.id === e.killer)?.team;
-    const scorer = killerTeam !== undefined && killerTeam !== victim.team ? killerTeam : TEAM_COUNT === 2 ? TEAMS.find((t) => t !== victim.team) ?? null : null;
+    const scorer = killerTeam !== undefined && killerTeam !== victim.team ? killerTeam : m.teams.length === 2 ? m.teams.find((t) => t !== victim.team) ?? null : null;
     if (scorer === null) continue;
     m.score[scorer]++;
     // Virada: quem cai pelo time que está perdendo recebe um extra para se armar.

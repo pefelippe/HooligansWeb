@@ -150,7 +150,7 @@ export function EscolhaTorcida({ user, initialNick, initialTorcida, initialVisua
                 </button>
               ))}
             </div>
-            <p className="hint">Você só enfrenta a torcida rival.</p>
+            <p className="hint">Na fila, as quatro torcidas brigam pela cidade. Nas salas, é Cearalove × Lions.</p>
           </section>
 
           <section className="stage" aria-label="Prévia do lutador">

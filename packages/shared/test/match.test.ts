@@ -57,7 +57,7 @@ describe('mapa: estacionamento do estádio', () => {
 
   it('dá para entrar no galpão pelos portões, mas não atravessar a parede', () => {
     const map = generateMap(5);
-    const sede = map.sedes[0];
+    const sede = map.sedes[0]!;
     for (const door of sede.doors) {
       const p = { ...door.outside };
       for (let i = 0; i < 120; i++) {
@@ -102,13 +102,13 @@ describe('economia de virada', () => {
     b.pos = { x: 0, z: 0.9 };
     b.facing = Math.PI;
     a.protectedUntil = b.protectedUntil = 0;
-    m.score = [5, 0];
+    m.score = [5, 0, 0, 0];
     b.hp = 1;
     b.streak = 4; // b estava numa série
     const moneyA = a.money;
     const moneyB = b.money;
     for (let t = 1; t <= 10; t++) stepMatch(m, { a: { moveX: 0, moveZ: 0, aim: 0, buttons: t === 1 ? 1 : 0 }, b: { moveX: 0, moveZ: 0, aim: Math.PI, buttons: 0 } });
-    expect(m.score).toEqual([6, 0]);
+    expect(m.score).toEqual([6, 0, 0, 0]);
     expect(b.money - moneyB).toBe(ECONOMY.deathConsolation + Math.min(ECONOMY.comebackMax, 6 * ECONOMY.comebackPerScore));
     expect(a.money - moneyA).toBe(ECONOMY.hit + ECONOMY.ko + bounty(4));
   });
@@ -173,7 +173,7 @@ describe('partida 10×10', () => {
     f.pos = { x: 0, z: 0 };
     f.money = 10_000;
     expect(matchBuy(m, 'p', 'faca').ok).toBe(true);
-    expect(m.sim.sedes[0]?.pos).toEqual(m.map.sedes[0].spawn);
+    expect(m.sim.sedes[0]?.pos).toEqual(m.map.sedes[0]!.spawn);
   });
 
   it('roda de itens: pega o que não tem e troca direto para o que tem', () => {
@@ -225,10 +225,10 @@ describe('bandeirão', () => {
     const { m, a } = setup();
     a.pos = { ...m.flags[1].home };
     tickN(m, 1);
-    a.pos = { ...m.map.sedes[0].flag };
+    a.pos = { ...m.map.sedes[0]!.flag };
     const ev = tickN(m, 1);
     expect(ev.find((e) => e.type === 'flagCaptured')).toMatchObject({ team: 0, by: 'a' });
-    expect(m.captures).toEqual([1, 0]);
+    expect(m.captures).toEqual([1, 0, 0, 0]);
     expect(m.flags[1].state).toBe('home');
     expect(a.carrying).toBe(false);
   });
@@ -239,9 +239,9 @@ describe('bandeirão', () => {
     b.pos = { ...m.flags[0].home };
     tickN(m, 1);
     expect(m.flags[0].state).toBe('carried');
-    a.pos = { ...m.map.sedes[0].area, x: m.map.sedes[0].area.x };
+    a.pos = { ...m.map.sedes[0]!.area, x: m.map.sedes[0]!.area.x };
     tickN(m, 5);
-    expect(m.captures).toEqual([0, 0]);
+    expect(m.captures).toEqual([0, 0, 0, 0]);
   });
 
   it('carregador derrubado larga o bandeirão; aliado do dono encosta e devolve', () => {
@@ -279,11 +279,11 @@ describe('bandeirão', () => {
       a.protectedUntil = 0; // a proteção ao pegar o bandeirão não deixa pegar de novo no mesmo instante
       a.pos = { ...m.flags[1].home };
       tickN(m, 1);
-      a.pos = { ...m.map.sedes[0].flag };
+      a.pos = { ...m.map.sedes[0]!.flag };
       ended = tickN(m, 1).some((e) => e.type === 'matchEnd');
     }
     expect(ended).toBe(true);
-    expect(m.result).toMatchObject({ mode: 'bandeirao', winner: 0, captures: [3, 0] });
+    expect(m.result).toMatchObject({ mode: 'bandeirao', winner: 0, captures: [3, 0, 0, 0] });
     expect(m.result?.mvp).toBe('a');
     void idle;
   });
@@ -437,15 +437,17 @@ describe('dominações (briga)', () => {
 
 describe('facções', () => {
   it('leader: maior valor vence, empate no topo é null', () => {
-    expect(leader([3, 1])).toBe(0);
-    expect(leader([1, 3])).toBe(1);
-    expect(leader([2, 2])).toBeNull();
+    expect(leader([3, 1, 0, 0])).toBe(0);
+    expect(leader([1, 3, 0, 0])).toBe(1);
+    expect(leader([2, 2, 0, 0])).toBeNull();
+    expect(leader([0, 1, 4, 2])).toBe(2);
   });
 
   it('isTeam só aceita índices de facção válidos', () => {
     expect(isTeam(0)).toBe(true);
     expect(isTeam(1)).toBe(true);
-    for (const bad of [-1, 2, 0.5, '0', null, undefined]) expect(isTeam(bad)).toBe(false);
+    expect(isTeam(3)).toBe(true);
+    for (const bad of [-1, 4, 0.5, '0', null, undefined]) expect(isTeam(bad)).toBe(false);
   });
 });
 

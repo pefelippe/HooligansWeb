@@ -349,6 +349,11 @@ export class GameEngine {
     return this.map?.controlPoints ?? [];
   }
 
+  /** Times desta partida (um por sede do mapa). */
+  get teams(): TeamSide[] {
+    return this.map?.sedes.map((s) => s.team) ?? [0, 1];
+  }
+
   /** Nome da dominação para o feed. */
   private dominacao(id: string): string {
     return this.map?.controlPoints.find((d) => d.id === id)?.nome ?? id;

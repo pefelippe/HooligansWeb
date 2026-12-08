@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { getTorcida, isClassico, torcidaOfTeam, TORCIDAS } from '../src';
 
 describe('torcidas', () => {
-  it('são duas, uma por lado do mapa', () => {
-    expect(TORCIDAS.map((t) => t.id)).toEqual(['cearalove', 'lions-do-pici']);
-    expect(torcidaOfTeam(0).id).toBe('cearalove');
-    expect(torcidaOfTeam(1).id).toBe('lions-do-pici');
+  it('são quatro, uma por time (e sede) e na ordem do time', () => {
+    expect(TORCIDAS.map((t) => t.id)).toEqual(['cearalove', 'lions-do-pici', 'bonde-da-jacarecanga', 'galera-de-messejana']);
+    TORCIDAS.forEach((t, i) => {
+      expect(t.team).toBe(i);
+      expect(torcidaOfTeam(t.team).id).toBe(t.id);
+    });
   });
 
   it('rivalidade é simétrica', () => {

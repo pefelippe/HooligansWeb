@@ -11,6 +11,7 @@ import {
   type MatchResult,
   type MatchState,
   mapSizeFor,
+  perTeam,
   type PlayerInput,
   removePlayer,
   type RosterEntry,
@@ -46,8 +47,8 @@ export interface MatchClient {
 
 export interface MatchOptions {
   durationTicks?: number;
-  /** Bots iniciais por time. Padrão: completa o time da fila rápida (10). */
-  bots?: [number, number];
+  /** Bots iniciais por time presente (na ordem de `state.teams`). Padrão: completa cada time da fila (10). */
+  bots?: number[];
   /** Máximo de lutadores por time (humanos + bots). Também escolhe o tamanho do mapa. */
   maxPerTeam?: number;
   /** Fila rápida: quem sai vira bot e quem entra tira um bot. Sala: o líder decide os bots. */
@@ -87,7 +88,7 @@ export class GameMatch {
   };
   private botSeq = 0;
   /** Vaga de bot por time: o bot N tem a mesma "personalidade" nos dois times (partida justa). */
-  private readonly botSlot: [number, number] = [0, 0];
+  private readonly botSlot = perTeam();
   endedAt: number | null = null;
   private readonly maxPerTeam: number;
   private readonly autoBots: boolean;
@@ -106,8 +107,10 @@ export class GameMatch {
     this.state = createMatch(id, seed, opts.durationTicks, 'briga', opts.roomId ? mapSizeFor(this.maxPerTeam) : 'cidade');
     this.autoBots = opts.autoBots ?? true;
     this.roomId = opts.roomId ?? null;
-    const bots = opts.bots ?? [MATCH.teamSize, MATCH.teamSize];
-    for (const team of [0, 1] as const) for (let i = 0; i < Math.min(bots[team], this.maxPerTeam); i++) this.addBot(team);
+    this.state.teams.forEach((team, k) => {
+      const n = opts.bots?.[k] ?? MATCH.teamSize;
+      for (let i = 0; i < Math.min(n, this.maxPerTeam); i++) this.addBot(team);
+    });
   }
 
   get playing(): boolean {
@@ -175,6 +178,7 @@ export class GameMatch {
     if (this.kicked.has(c.userId)) return false;
     if (this.away.delete(c.userId)) this.brains.delete(c.userId); // voltou: devolve o controle
     if (!this.state.roster[c.userId]) {
+      if (!this.state.teams.includes(c.team)) return false; // torcida sem sede neste mapa
       if (this.humans(c.team) >= this.maxPerTeam) return false;
       // Fila rápida: o humano sempre tira um bot. Sala: só se o time estiver cheio.
       if (this.autoBots || this.humans(c.team) + this.bots(c.team) >= this.maxPerTeam) this.removeOneBot(c.team);
