@@ -30,7 +30,7 @@ const faixa = (n: number, nomes: string[]) => nomes[Math.min(nomes.length - 1, M
 
 const RANGES: Record<VisualRangeKey, { nome: string; valor: (n: number) => string; ends: [string, string] }> = {
   altura: { nome: 'Altura', valor: metros, ends: ['Anão', 'Gigante'] },
-  peso: { nome: 'Peso', valor: (n) => faixa(n, ['Magro', 'Normal', 'Fortinho', 'Gordo', 'Muito gordo']), ends: ['Magro', 'Gordo'] },
+  peso: { nome: 'Peso', valor: (n) => faixa(n, ['Magro', 'Normal', 'Fortinho', 'Gordo', 'Obeso']), ends: ['Magro', 'Obeso'] },
   musculo: { nome: 'Músculos', valor: (n) => faixa(n, ['Pouco', 'Médio', 'Forte', 'Marombado']), ends: ['Nenhum', 'Marombado'] },
 };
 const ALTURA_PRESETS = [115, 150, 170, 185, 200];

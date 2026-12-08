@@ -130,6 +130,8 @@ export interface BodyColors {
   girth: number;
   legs: number;
   belly: number;
+  /** Obesidade (0 a 1, do "gordo" ao "obeso"): barriga caída, pneus, peito, pescoço e braços gordos. */
+  fat: number;
 }
 
 /**
@@ -141,13 +143,43 @@ const SHAPE_GLSL = `{
   float ax = abs(b.x), sx = sign(b.x);
   vec3 d = vec3(0.0);
   if (!(ax > 0.2 && b.y > 1.2)) {
-    float t = smoothstep(0.9, 1.02, b.y) * (1.0 - smoothstep(1.4, 1.52, b.y));
+    // Tronco: no obeso desce até o quadril.
+    float t = smoothstep(0.9 - 0.1 * uFat, 1.02, b.y) * (1.0 - smoothstep(1.4, 1.52, b.y));
     d.xz += vec2(b.x, b.z + 0.02) * (uGirth - 1.0) * t;
-    float bel = smoothstep(0.9, 1.04, b.y) * (1.0 - smoothstep(1.14, 1.32, b.y)) * smoothstep(-0.04, 0.08, b.z) * (1.0 - smoothstep(0.05, 0.2, ax));
-    d.z += uBelly * 0.13 * bel;
+    float front = smoothstep(-0.04, 0.08, b.z);
+    float bel = smoothstep(0.86, 1.04, b.y) * (1.0 - smoothstep(1.14, 1.32, b.y)) * front * (1.0 - smoothstep(0.05, 0.2, ax));
+    d.z += uBelly * 0.13 * bel * (1.0 - 0.6 * uFat); // no obeso quem manda é a barriga redonda abaixo
+    // Obeso: barriga redonda (gaussiana, sem platô) caindo por cima do cós.
+    // Gaussiana assimétrica: sobe devagar até o peito, fecha mais rápido embaixo e volta para as coxas.
+    float by = (b.y - 1.06) / (b.y > 1.06 ? 0.2 : 0.13);
+    float bx = b.x / 0.19;
+    float pot = exp(-by * by - bx * bx) * smoothstep(-0.08, 0.12, b.z);
+    d.z += uFat * 0.14 * pot;
+    d.y -= uFat * 0.035 * pot;
     d.x += sx * uBelly * 0.035 * smoothstep(0.9, 1.0, b.y) * (1.0 - smoothstep(1.15, 1.3, b.y));
+    // Pneuzinho dos lados e nas costas, na altura da cintura.
+    float waist = smoothstep(0.9, 0.98, b.y) * (1.0 - smoothstep(1.06, 1.16, b.y));
+    // Só para trás e de leve nos lados: o antebraço em repouso fica ao lado da cintura.
+    d.x += sx * uFat * 0.03 * waist * smoothstep(0.06, 0.13, ax) * smoothstep(0.04, -0.06, b.z);
+    d.z -= uFat * 0.05 * waist * smoothstep(0.0, -0.08, b.z);
+    // Peito caído.
+    float chest = smoothstep(1.2, 1.28, b.y) * (1.0 - smoothstep(1.36, 1.44, b.y)) * front * smoothstep(0.02, 0.07, ax) * (1.0 - smoothstep(0.13, 0.19, ax));
+    d.z += uFat * 0.05 * chest;
+    d.y -= uFat * 0.035 * chest;
+    // Pescoço grosso (a cabeça não muda).
+    float neck = smoothstep(1.44, 1.5, b.y) * (1.0 - smoothstep(1.55, 1.6, b.y));
+    d.xz += vec2(b.x, b.z + 0.045) * uFat * 0.55 * neck;
+    // Pernas em volta do próprio eixo; no obeso as coxas abrem um pouco para não se cruzarem.
     float l = 1.0 - smoothstep(0.9, 1.0, b.y);
     d.xz += vec2(b.x - sx * 0.095, b.z) * (uLegs - 1.0) * l;
+    d.x += sx * uFat * 0.05 * l * smoothstep(0.3, 0.75, b.y);
+  } else {
+    // Ombro: continua o empurrão do tronco e some ao longo do braço (sem costura no corte da máscara).
+    float t = smoothstep(0.9, 1.02, b.y) * (1.0 - smoothstep(1.4, 1.52, b.y));
+    d.xz += vec2(sx * 0.2, b.z + 0.02) * (uGirth - 1.0) * t * (1.0 - smoothstep(0.2, 0.32, ax));
+    // Braço gordo em volta do próprio eixo (em x a pose T é o comprimento do braço: empurrar ali estica).
+    float upper = smoothstep(0.22, 0.32, ax) * (1.0 - smoothstep(0.45, 0.62, ax));
+    d.yz += (b.yz - uArm) * uFat * 0.7 * upper;
   }
   transformed += (uBindInv * vec4(d, 0.0)).xyz;
 }`;
@@ -156,7 +188,7 @@ const SHAPE_GLSL = `{
 function shapeVertex(s: THREE.WebGLProgramParametersWithUniforms, u: Record<string, THREE.IUniform>): void {
   Object.assign(s.uniforms, u);
   s.vertexShader = s.vertexShader
-    .replace('#include <common>', '#include <common>\nuniform mat4 uBind, uBindInv;\nuniform float uGirth, uLegs, uBelly;')
+    .replace('#include <common>', '#include <common>\nuniform mat4 uBind, uBindInv;\nuniform float uGirth, uLegs, uBelly, uFat;\nuniform vec2 uArm;')
     .replace('#include <begin_vertex>', `#include <begin_vertex>\n${SHAPE_GLSL}`);
 }
 
@@ -209,6 +241,8 @@ export function bodyMaterial(c: BodyColors): THREE.MeshToonMaterial {
     uGirth: { value: c.girth },
     uLegs: { value: c.legs },
     uBelly: { value: c.belly },
+    uFat: { value: c.fat },
+    uArm: { value: new THREE.Vector2(1.38, -0.03) },
     uSkin: { value: c.skin },
     uShorts: { value: c.shorts },
     uSocks: { value: c.socks },
@@ -311,6 +345,29 @@ function headAnchor(m: THREE.SkinnedMesh, bind: THREE.Matrix4): THREE.Vector3 {
   return a;
 }
 
+const arms = new WeakMap<THREE.BufferGeometry, THREE.Vector2>();
+/** Eixo do braço na pose T (y, z), pela média dos vértices do braço: o obeso engorda em volta dele. */
+function armAxis(m: THREE.SkinnedMesh, bind: THREE.Matrix4): THREE.Vector2 {
+  let a = arms.get(m.geometry);
+  if (a) return a;
+  const pos = m.geometry.attributes.position!;
+  const p = new THREE.Vector3();
+  let n = 0;
+  let y = 0;
+  let z = 0;
+  for (let i = 0; i < pos.count; i++) {
+    p.fromBufferAttribute(pos, i).applyMatrix4(bind);
+    if (Math.abs(p.x) > 0.3 && Math.abs(p.x) < 0.42 && p.y > 1.2) {
+      y += p.y;
+      z += p.z;
+      n++;
+    }
+  }
+  a = n ? new THREE.Vector2(y / n, z / n) : new THREE.Vector2(1.38, -0.03);
+  arms.set(m.geometry, a);
+  return a;
+}
+
 /** Folga (m) em volta do boneco para o culling: deitado ou rolando ele se estende ~1 m para o lado. */
 const CULL_PAD = 1.3;
 /** Esfera do boneco em pé, no espaço local da malha, aumentada por CULL_PAD. */
@@ -378,10 +435,11 @@ export class SkinnedFighter {
         this.object.updateMatrixWorld(true);
         const b0 = m.skeleton.bones[0];
         const ib0 = m.skeleton.boneInverses[0];
-        const u = body.userData.uniforms as { uBind: { value: THREE.Matrix4 }; uBindInv: { value: THREE.Matrix4 }; uHead: { value: THREE.Vector3 } };
+        const u = body.userData.uniforms as { uBind: { value: THREE.Matrix4 }; uBindInv: { value: THREE.Matrix4 }; uHead: { value: THREE.Vector3 }; uArm: { value: THREE.Vector2 } };
         if (b0 && ib0) u.uBind.value.copy(b0.matrixWorld).multiply(ib0).multiply(m.bindMatrix);
         u.uBindInv.value.copy(u.uBind.value).invert();
         u.uHead.value.copy(headAnchor(m, u.uBind.value));
+        u.uArm.value.copy(armAxis(m, u.uBind.value));
         smoothOutlineNormals(m.geometry);
         // Pele em modo "attached": a escala real vem dos ossos; a do nó da malha (que o shader do contorno lê) não conta.
         outline.userData.geoScale = u.uBind.value.getMaxScaleOnAxis() / m.matrixWorld.getMaxScaleOnAxis();

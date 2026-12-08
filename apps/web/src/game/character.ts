@@ -33,12 +33,15 @@ function bodyShape(v: CharacterVisual) {
   const peso = v.peso / 100;
   const musculo = v.musculo / 100;
   const width = 0.84 + peso * 0.5 + musculo * 0.12;
+  // Obesidade: 0 até peso 60, cresce em curva até 1 no peso 100.
+  const fat = Math.max(0, (peso - 0.6) / 0.4) ** 1.3;
   return {
     scale: v.altura / 175,
     width,
-    /** Tronco e pernas moldados no shader do glTF (1 = modelo original). */
-    girth: 0.92 + peso * 0.28 + musculo * 0.1,
-    legs: 0.92 + peso * 0.22 + musculo * 0.12,
+    /** Tronco e pernas moldados no shader do glTF (1 = modelo original). Acima de "gordo" dispara até obeso. */
+    girth: 0.92 + peso * 0.28 + musculo * 0.1 + fat * 0.3,
+    legs: 0.92 + peso * 0.22 + musculo * 0.12 + fat * 0.3,
+    fat,
     arms: 0.86 + musculo * 0.36 + peso * 0.1,
     head: 1 + Math.max(0, (170 - v.altura) / 200),
     /** Barriga a partir de "fortinho" (0 a 1). */
@@ -373,7 +376,7 @@ export class CharacterView {
     this.jerseyTex = jerseyTexture(t.cores[0], t.cores[1], (h % 98) + 1, nick);
     this.jerseyMat = asset
       ? bodyMaterial(
-          { skin: skin.color, shorts: shorts.color, socks: socks.color, shoes: shoes.color, trim, jersey: this.jerseyTex, sleeve: v.camisa === 'regata' ? 0.21 : v.camisa === 'mangaLonga' ? 0.6 : 0.36, stripes: v.camisa === 'listrada', shirtless: v.camisa === 'semCamisa', paint: v.pintura, paintA: this.shirtColor, paintB: trim, hair: hair.color, beardColor: beard.color, beard: v.barba, scalp: v.cabelo === 'careca' ? 'nenhum' : v.cabelo === 'calvo' ? 'coroa' : 'todo', girth: shape.girth, legs: shape.legs, belly: shape.belly },
+          { skin: skin.color, shorts: shorts.color, socks: socks.color, shoes: shoes.color, trim, jersey: this.jerseyTex, sleeve: v.camisa === 'regata' ? 0.21 : v.camisa === 'mangaLonga' ? 0.6 : 0.36, stripes: v.camisa === 'listrada', shirtless: v.camisa === 'semCamisa', paint: v.pintura, paintA: this.shirtColor, paintB: trim, hair: hair.color, beardColor: beard.color, beard: v.barba, scalp: v.cabelo === 'careca' ? 'nenhum' : v.cabelo === 'calvo' ? 'coroa' : 'todo', girth: shape.girth, legs: shape.legs, belly: shape.belly, fat: shape.fat },
         )
       : Object.assign(mat(0xffffff), { map: this.jerseyTex });
     this.allMats.push(skin, this.shirtMat, this.jerseyMat, trimMat, shorts, socks, shoes, hair, eyeMat);
@@ -392,7 +395,8 @@ export class CharacterView {
       const vestMat = mat(0x3d4630);
       this.allMats.push(vestMat);
       const vest = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.18, 0.4, 14), vestMat);
-      vest.scale.z = 0.72;
+      // Acompanha o corpo: mais largo com o tronco e mais fundo com a barriga.
+      vest.scale.set(shape.girth, 1, 0.72 * shape.girth + 0.35 * shape.belly * (0.4 + shape.fat));
       vest.castShadow = true;
       this.vest.add(vest);
       this.vest.visible = false;
@@ -459,7 +463,7 @@ export class CharacterView {
       if (v.pescoco === 'corrente') {
         const gold = mat(0xd4a017);
         this.allMats.push(gold);
-        const chain = new THREE.Mesh(new THREE.TorusGeometry(0.085 * build.torso, 0.009, 6, 24), gold);
+        const chain = new THREE.Mesh(new THREE.TorusGeometry(0.09 * (1 + 0.55 * shape.fat), 0.009, 6, 24), gold); // pescoço engrossa no obeso
         chain.rotation.x = Math.PI / 2 + 0.35;
         sk.mount('neck_01', chain, sk.restPos('neck_01').add(new THREE.Vector3(0, -0.03, 0.02)), chain.quaternion.clone());
       }
