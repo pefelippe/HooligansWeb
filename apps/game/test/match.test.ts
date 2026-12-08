@@ -1,6 +1,6 @@
 import { Buttons, DEFAULT_VISUAL, type ServerMessage } from '@torcidas/shared';
 import { describe, expect, it } from 'vitest';
-import { GameMatch, RECONNECT_TICKS } from '../src/match';
+import { GameMatch, RECONNECT_TICKS, SESSION_MIN_TICKS, SESSION_WIN_TICKS, type SessionReport } from '../src/match';
 
 const client = (userId: string, inbox: ServerMessage[] = [], closed: number[] = []) => ({
   userId,
@@ -36,7 +36,8 @@ describe('reconexão', () => {
     // Cai de novo e não volta: sai e o time fica completo com bot.
     m.leave('ana');
     const before = m.state.sim.fighters.length;
-    for (let i = 0; i <= RECONNECT_TICKS; i++) m.tick();
+    m.state.sim.tick += RECONNECT_TICKS; // pula o prazo (simular 60 s da cidade é lento)
+    m.tick();
     expect(fighter()).toBeUndefined();
     expect(m.isAway('ana')).toBe(false);
     expect(m.state.sim.fighters.length).toBe(before);
@@ -85,5 +86,52 @@ describe('compensação de lag no servidor', () => {
     for (let i = 0; i < 12; i++) m.tick();
     if (hits) expect(b!.hp).toBeLessThan(hp);
     else expect(b!.hp).toBe(hp);
+  });
+});
+
+describe('cidade sem fim: sessões', () => {
+  it('sair manda o resultado da sessão (só a diferença) e relata uma vez; a vaga vira bot', () => {
+    const reports: SessionReport[] = [];
+    const m = new GameMatch('c', 1, () => {}, { onSession: (_m, r) => void reports.push(r) });
+    expect(m.endless).toBe(true);
+    const fighter = () => m.state.sim.fighters.find((f) => f.id === 'ana')!;
+    const inbox: ServerMessage[] = [];
+    m.join(client('ana', inbox));
+    fighter().kos = 0;
+    m.state.sim.tick += SESSION_WIN_TICKS; // pular o tempo (simular 3 min de cidade é lento)
+    fighter().kos += 3;
+    m.state.score[0] = 50;
+    m.state.score[1] = 10;
+    m.quit('ana');
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({ userId: 'ana', won: true, sessionId: expect.stringMatching(/^c:ana:\d+$/) });
+    expect(reports[0]!.kos).toBeGreaterThanOrEqual(3);
+    const end = inbox.find((x) => x.t === 'matchEnd');
+    expect(end && end.t === 'matchEnd' && end.result.session).toBe(true);
+    expect(m.state.roster.ana).toBeUndefined();
+    expect(m.bots(0)).toBe(10);
+    m.quit('ana');
+    expect(reports).toHaveLength(1);
+  });
+
+  it('sessão curta não conta partida; cair e não voltar fecha a sessão no fim do prazo', () => {
+    const reports: SessionReport[] = [];
+    const m = new GameMatch('c', 1, () => {}, { onSession: (_m, r) => void reports.push(r) });
+    m.join(client('bia'));
+    m.quit('bia');
+    expect(reports).toHaveLength(0);
+    m.join(client('caio'));
+    m.state.sim.tick += SESSION_MIN_TICKS;
+    m.leave('caio');
+    m.state.sim.tick += RECONNECT_TICKS;
+    m.tick();
+    expect(reports.map((r) => r.userId)).toEqual(['caio']);
+    expect(reports[0]!.won).toBe(false); // menos de 3 min
+  });
+
+  it('sala continua com tempo', () => {
+    const m = new GameMatch('s', 1, () => {}, { roomId: 'r' });
+    expect(m.endless).toBe(false);
+    expect(m.ticksLeft()).toBeGreaterThan(0);
   });
 });

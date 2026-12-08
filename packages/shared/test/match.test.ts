@@ -21,6 +21,7 @@ import {
   leader,
   type MatchState,
   stepMatch,
+  ticksLeft,
 } from '../src';
 
 function fullBotMatch(seed: number, durationTicks?: number) {
@@ -188,6 +189,19 @@ describe('partida 10×10', () => {
     expect(f.weapon).toBe('punhos');
     expect(f.inHand).toBeNull();
     expect(f.bag.map((w) => w.id)).toEqual(['faca']);
+  });
+});
+
+describe('cidade sem fim', () => {
+  it('não acaba por tempo, não manda tempo restante e o respawn fica no meio da rampa', () => {
+    const m = createMatch('sem-fim', 7, null);
+    for (let i = 0; i < 200; i++) stepMatch(m, {});
+    m.sim.tick = 10 * 60 * 60 * 3; // bem depois dos 10 min de uma partida normal
+    stepMatch(m, {});
+    expect(m.phase).toBe('playing');
+    expect(ticksLeft(m)).toBeNull();
+    const c = DEFAULT_CONSTANTS;
+    expect(respawnTicksAt(m)).toBe(Math.round((c.respawnTicks + c.respawnTicksEnd) / 2));
   });
 });
 

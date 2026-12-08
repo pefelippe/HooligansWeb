@@ -93,6 +93,8 @@ export type ClientMessage =
   | { t: 'buy'; item: string }
   /** Roda de itens: equipa (ou pega na loja e equipa). */
   | { t: 'equip'; item: string }
+  /** Sai da cidade sem fim: o servidor responde `matchEnd` com o resultado da sessão. */
+  | { t: 'leave' }
   | { t: 'ping'; at: number };
 
 export interface FighterSnapshot {
@@ -155,7 +157,8 @@ export interface FighterSnapshot {
 
 export interface MatchSnapshotInfo {
   score: PerTeam;
-  ticksLeft: number;
+  /** null = sem fim. */
+  ticksLeft: number | null;
   phase: MatchState['phase'];
   /** Respawn atual (ticks): cresce ao longo da partida. */
   respawnTicks: number;
@@ -169,7 +172,7 @@ export interface MatchSnapshotInfo {
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
-export function toMatchInfo(m: MatchState, ticksLeft: number): MatchSnapshotInfo {
+export function toMatchInfo(m: MatchState, ticksLeft: number | null): MatchSnapshotInfo {
   return {
     score: m.score,
     ticksLeft,

@@ -88,10 +88,18 @@ const summary = {
   points: last?.t === 'snapshot' ? last.match.points.map((p) => p.id).join(',') : '',
   respawnTicks: last?.t === 'snapshot' ? last.match.respawnTicks : 0,
 };
-console.log(summary);
+// Cidade sem fim: "Sair" devolve o resultado da sessão (curta: não conta partida).
+let sessionOk: boolean | null = null;
+if (summary.ticksLeft === null) {
+  b.ws.send(JSON.stringify({ t: 'leave' }));
+  await new Promise((r) => setTimeout(r, 500));
+  const end = b.got.find((m) => m.t === 'matchEnd');
+  sessionOk = end?.t === 'matchEnd' && end.result.session === true && end.result.counted === false;
+}
+console.log({ ...summary, sessionOk });
 a.ws.close();
 b.ws.close();
 const ok =
-  summary.sameMatch && summary.welcome === 'welcome' && summary.rosterSize === 20 && summary.humans >= 2 && summary.snapshots > 60 && summary.buy === true && summary.weapon === 'soqueira' && Number(summary.movedX) > 3 && endedOk !== false && summary.hasSelf && summary.ackSeq > 100 && summary.points.split(',').length >= 3 && summary.respawnTicks >= 300;
+  summary.sameMatch && summary.welcome === 'welcome' && summary.rosterSize >= 20 && summary.humans >= 2 && summary.snapshots > 60 && summary.buy === true && summary.weapon === 'soqueira' && Number(summary.movedX) > 3 && endedOk !== false && summary.hasSelf && summary.ackSeq > 100 && summary.points.split(',').length >= 3 && summary.respawnTicks >= 300 && sessionOk !== false;
 console.log(ok ? 'SMOKE OK' : 'SMOKE FALHOU');
 process.exit(ok ? 0 : 1);

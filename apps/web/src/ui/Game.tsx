@@ -228,7 +228,17 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
 
   const me = hud?.me ?? null;
   const team = hud?.team ?? 0;
-  const secs = Math.ceil((hud?.match?.ticksLeft ?? 0) / 60);
+  /** null na cidade sem fim (sem relógio). */
+  const secs = hud?.match?.ticksLeft == null ? null : Math.ceil(hud.match.ticksLeft / 60);
+  // Sair da cidade sem fim: pede o resultado da sessão; se não chegar logo, sai assim mesmo.
+  const exit = () => {
+    const engine = engineRef.current;
+    if (!engine || result || hud?.match?.ticksLeft !== null) return onExit();
+    engine.leave();
+    setTimeout(() => {
+      if (!resultRef.current) onExit();
+    }, 1500);
+  };
   const nick = (id: string) => hud?.roster[id]?.nick ?? id;
   const weapon = me ? DEFAULT_COMBAT_DATA.weapons[me.weapon] : undefined;
   const lowHp = !!me && me.hp < C.maxHp * 0.3 && me.state !== 'ko' && me.state !== 'dead';
@@ -291,7 +301,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
           <div className={`h-score ${teams.length > 2 ? 'many' : ''}`}>
             {/* Com 4 torcidas: duas de cada lado do relógio, uma em cima da outra. */}
             {teams.map((t, k) => (
-              <div key={t} className={`h-team ${k % 2 === 0 ? 'left' : 'right'} ${team === t ? 'mine' : ''}`} style={{ ['--tc' as string]: teamGlow(torcidaOfTeam(t)), gridRow: Math.floor(k / 2) + 1 }}>
+              <div key={t} title={torcidaOfTeam(t).nome} className={`h-team ${k % 2 === 0 ? 'left' : 'right'} ${team === t ? 'mine' : ''}`} style={{ ['--tc' as string]: teamGlow(torcidaOfTeam(t)), gridRow: Math.floor(k / 2) + 1 }}>
                 <Crest torcida={torcidaOfTeam(t)} size={22} />
                 <div className="h-team-mid">
                   <span>
@@ -309,10 +319,12 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
                 <b>{hud.match!.score[t]}</b>
               </div>
             ))}
-            <div className={`h-clock ${secs <= 60 ? 'urgent' : ''}`}>
-              <b>{fmtClock(secs)}</b>
-              <small>{secs <= 60 ? 'Último minuto' : 'Tempo'}</small>
-            </div>
+            {secs !== null && (
+              <div className={`h-clock ${secs <= 60 ? 'urgent' : ''}`}>
+                <b>{fmtClock(secs)}</b>
+                <small>{secs <= 60 ? 'Último minuto' : 'Tempo'}</small>
+              </div>
+            )}
           </div>
           {teams.length === 2 && (() => {
             const [a, b] = hud.match.score;
@@ -323,21 +335,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
               </div>
             );
           })()}
-          {hud.match.points.length > 0 && (
-            <div className={`h-points ${hud.match.points.length > 6 ? 'many' : ''}`} title="Dominação: fique no lugar sem rival de pé. Cada uma vale +1 no placar a cada 10 s.">
-              {hud.match.points.map((p) => {
-                const rel = (t: TeamSide | null) => (t === null ? 'neutral' : t === team ? 'ally' : 'enemy');
-                const filling = p.capTeam !== null && !(p.owner === p.capTeam && p.progress >= 1);
-                const def = dominacoes.find((d) => d.id === p.id);
-                return (
-                  <div key={p.id} className={`h-pt ${rel(p.owner)} ${p.contested ? 'contested' : ''}`} title={def?.nome}>
-                    <b>{def?.curto ?? p.id}</b>
-                    {filling && <i className={rel(p.capTeam)} style={{ width: `${p.progress * 100}%` }} />}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          {/* Dominações ficam no minimapa; aqui só as que estão em disputa. */}
           {hud.match.points.some((p) => p.contested) && (
             <small className="h-contested">
               {hud.match.points
@@ -352,7 +350,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
 
       {/* Rede e desempenho: canto de cima à esquerda, discreto */}
       <div className="h-net">
-        <button onClick={onExit}>Sair</button>
+        <button onClick={exit}>Sair</button>
         <span>{hud ? `${Math.round(hud.rtt)} ms` : '—'}</span>
         {hud?.perf && (
           <span title={`${hud.perf.ms.toFixed(1)} ms · ${hud.perf.calls} draw calls · ${Math.round(hud.perf.tris / 1000)}k triângulos · qualidade ${hud.perf.quality}`}>
@@ -364,7 +362,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
 
       {/* Minimapa e, logo abaixo, o feed de nocautes */}
       <div className={`h-map${bigMap ? ' big' : ''}`}>
-        <canvas ref={minimapRef} width={170} height={170} />
+        <canvas ref={minimapRef} width={200} height={200} />
         <div className="h-feed">
           {feed.map((f) => (
             <div key={f.id} className={f.mine ? 'mine' : ''}>
@@ -376,6 +374,26 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
 
       {/* Mira e indicadores */}
       {hud?.pointerLocked && <div className={`crosshair${hud.aiming ? ' aim' : ''}`} />}
+      {/* Dentro de uma dominação: anel de captura em volta da mira. */}
+      {(() => {
+        if (!me || !hud?.match) return null;
+        const def = dominacoes.find((d) => d.area.some((r) => Math.abs(me.pos.x - r.x) <= r.hw && Math.abs(me.pos.z - r.z) <= r.hd));
+        const p = def && hud.match.points.find((x) => x.id === def.id);
+        if (!def || !p) return null;
+        const capColor = p.capTeam === null ? 'transparent' : p.capTeam === team ? 'var(--hud-acc)' : teamGlow(torcidaOfTeam(p.capTeam));
+        const pct = Math.round(p.progress * 100);
+        const mine = p.owner === team && (p.capTeam === null || p.capTeam === team) && p.progress >= 1;
+        const label = p.contested ? 'Em disputa' : mine ? 'Dominado' : p.capTeam === team ? `Capturando ${pct}%` : p.capTeam !== null ? `Rival capturando ${pct}%` : 'Fique no ponto';
+        return (
+          <>
+            <div className={`h-ring${p.contested ? ' contested' : ''}`} style={{ background: `conic-gradient(${capColor} 0 ${pct}%, rgba(255,255,255,0.16) ${pct}% 100%)` }} />
+            <div className="h-capture">
+              <b>{def.curto}</b>
+              <small className={p.contested || (p.capTeam !== null && p.capTeam !== team) ? 'enemy' : ''}>{label}</small>
+            </div>
+          </>
+        );
+      })()}
       {hud?.lockTargetNick && <div className="lock-tag">Alvo · {hud.lockTargetNick}</div>}
       {hitDirs.map((h) => (
         <div key={h.id} className="hitdir" style={{ transform: `translate(-50%, -50%) rotate(${-h.angle}rad) scale(${0.8 + h.power * 0.5})` }}>
@@ -672,7 +690,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
                   <button className="h-menu-btn" onClick={() => setMenuKeys(true)}>
                     Controles
                   </button>
-                  <button className="h-menu-btn exit" onClick={onExit}>
+                  <button className="h-menu-btn exit" onClick={exit}>
                     Sair da partida
                   </button>
                 </div>
@@ -821,7 +839,11 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
         <div className="overlay">
           <div className="panel wide result">
             <div className={`result-banner ${result.winner === null ? 'draw' : result.winner === team ? 'win' : 'loss'}`}>
-              <span>{result.winner === null ? 'Empate' : result.winner === team ? 'Vitória' : 'Derrota'}</span>
+              <span>
+                {result.session
+                  ? result.winner === null ? 'Saiu no empate' : result.winner === team ? 'Saiu na frente' : 'Saiu atrás'
+                  : result.winner === null ? 'Empate' : result.winner === team ? 'Vitória' : 'Derrota'}
+              </span>
               <div className="final">
                 {teams.map((t, k) => (
                   <span key={t} className="final-team">
@@ -835,7 +857,8 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
             {(() => {
               const p = result.players.find((x) => x.id === hud?.you);
               if (!p || p.bot) return null;
-              return <ResultProgress r={{ ...p, won: result.winner === p.team, mvp: result.mvp === p.id }} {...(progress ? { progress } : {})} />;
+              if (result.session && !result.counted) return <p className="muted">Menos de 1 minuto na cidade não conta partida.</p>;
+              return <ResultProgress r={{ ...p, won: result.session ? !!result.won : result.winner === p.team, mvp: result.mvp === p.id }} {...(progress ? { progress } : {})} />;
             })()}
             {result.mvp && (
               <div className="mvp">
@@ -849,14 +872,20 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
                 </span>
               </div>
             )}
-            <Scoreboard
-              teams={teams}
-              rows={teams.map((t) =>
-                result.players.filter((p) => p.team === t).map((p) => ({ id: p.id, nick: p.nick, bot: p.bot, kos: p.kos, deaths: p.deaths, assists: p.assists, money: null })),
-              )}
-              score={result.score}
-              you={hud?.you ?? null}
-            />
+            {result.session ? (
+              <div className="final muted">
+                Na sessão: {result.players[0]?.kos ?? 0} nocautes · {result.players[0]?.assists ?? 0} assistências · {result.players[0]?.captures ?? 0} dominações
+              </div>
+            ) : (
+              <Scoreboard
+                teams={teams}
+                rows={teams.map((t) =>
+                  result.players.filter((p) => p.team === t).map((p) => ({ id: p.id, nick: p.nick, bot: p.bot, kos: p.kos, deaths: p.deaths, assists: p.assists, money: null })),
+                )}
+                score={result.score}
+                you={hud?.you ?? null}
+              />
+            )}
             <footer>
               {onPlayAgain && (
                 <button className="primary" onClick={onPlayAgain} autoFocus>

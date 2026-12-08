@@ -216,6 +216,10 @@ export class GameEngine {
     if (document.pointerLockElement === this.canvas) document.exitPointerLock();
   }
 
+  leave(): void {
+    this.conn.leave();
+  }
+
   buy(item: string): void {
     this.conn.buy(item);
   }
@@ -661,7 +665,7 @@ export class GameEngine {
     const map = this.map;
     if (!c || !map || !this.welcome) return;
     // Mostra MINIMAP_VIEW metros em volta de você; com B, o mapa inteiro. O mapa todo é pré-desenhado na escala.
-    const size = this.bigMap ? 640 : 170;
+    const size = this.bigMap ? 640 : 200;
     if (c.width !== size) c.width = c.height = size;
     const view = this.bigMap ? Math.max(map.halfW, map.halfD) + 4 : MINIMAP_VIEW;
     const W = c.width;
@@ -758,7 +762,7 @@ export class GameEngine {
         continue;
       }
       g.fillStyle = '#fff';
-      g.font = '700 9px Inter, sans-serif';
+      g.font = "700 10px 'Space Grotesk', sans-serif";
       g.textAlign = 'center';
       g.textBaseline = 'middle';
       g.fillText(cp.curto, cx, cy);
@@ -1244,7 +1248,7 @@ export class GameEngine {
       });
       // Música: mais intensa com briga perto e no último minuto.
       const near = me ? sample.fighters.filter((f) => f.team !== me.team && Math.hypot(f.pos.x - me.pos.x, f.pos.z - me.pos.z) < 8).length : 0;
-      const lastMinute = sample.match.ticksLeft < 60 * 60;
+      const lastMinute = sample.match.ticksLeft !== null && sample.match.ticksLeft < 60 * 60;
       setMusicIntensity(Math.min(1, near * 0.25 + (lastMinute ? 0.5 : 0)));
     }
   };

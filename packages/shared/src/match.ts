@@ -77,6 +77,11 @@ export interface MatchResult {
   captures: PerTeam;
   mvp: string | null;
   players: PlayerResult[];
+  /** Saída da cidade sem fim: `players` só tem quem saiu, com os números da sessão; `winner` é quem liderava. */
+  session?: boolean;
+  /** Sessão: contou como partida (≥ 1 min) e valeu vitória (time na frente e ≥ 3 min). */
+  counted?: boolean;
+  won?: boolean;
 }
 
 /** Bandeirão de um time. */
@@ -106,7 +111,8 @@ export interface MatchState {
   points: ControlPointState[];
   /** Capturas por jogador. */
   playerCaptures: Record<string, number>;
-  endsAtTick: number;
+  /** null = sem fim (cidade da fila rápida: gente entra e sai, o placar segue). */
+  endsAtTick: number | null;
   phase: 'playing' | 'ended';
   roster: Record<string, RosterEntry>;
   result: MatchResult | null;
@@ -135,7 +141,7 @@ export function simSedes(map: GameMap): SimState['sedes'] {
   return map.sedes.map((sd) => ({ team: sd.team, pos: sd.spawn, area: sd.area }));
 }
 
-export function createMatch(id: string, seed: number, durationTicks: number = MATCH.durationTicks, mode: MatchMode = 'briga', mapSize: MapSize = 'medio'): MatchState {
+export function createMatch(id: string, seed: number, durationTicks: number | null = MATCH.durationTicks, mode: MatchMode = 'briga', mapSize: MapSize = 'medio'): MatchState {
   const map = generateMap(seed, mapSize);
   const sim = createSim([], {
     sedes: simSedes(map),
@@ -220,8 +226,9 @@ export function matchEquip(m: MatchState, id: string, itemId: string): ReturnTyp
   return r;
 }
 
-export function ticksLeft(m: MatchState): number {
-  return Math.max(0, m.endsAtTick - m.sim.tick);
+/** null na partida sem fim. */
+export function ticksLeft(m: MatchState): number | null {
+  return m.endsAtTick === null ? null : Math.max(0, m.endsAtTick - m.sim.tick);
 }
 
 function fighter(m: MatchState, id: string | null): Fighter | undefined {
@@ -302,7 +309,8 @@ function stepFlags(m: MatchState, events: MatchEvent[]): void {
 /** Respawn atual: sobe linearmente do começo ao fim da partida. */
 export function respawnTicksAt(m: MatchState): number {
   const c = DEFAULT_COMBAT_DATA.constants;
-  const t = Math.max(0, Math.min(1, m.sim.tick / Math.max(1, m.endsAtTick)));
+  // Sem fim: fica no meio da rampa.
+  const t = m.endsAtTick === null ? 0.5 : Math.max(0, Math.min(1, m.sim.tick / Math.max(1, m.endsAtTick)));
   return Math.round(c.respawnTicks + (c.respawnTicksEnd - c.respawnTicks) * t);
 }
 
@@ -329,7 +337,7 @@ export function stepMatch(m: MatchState, inputs: Readonly<Record<string, PlayerI
   if (m.mode === 'bandeirao') stepFlags(m, events);
   else stepPoints(m, events);
   const won = m.mode === 'bandeirao' && m.captures.some((n) => n >= DEFAULT_COMBAT_DATA.constants.flag.capturesToWin);
-  if (won || m.sim.tick >= m.endsAtTick) {
+  if (won || (m.endsAtTick !== null && m.sim.tick >= m.endsAtTick)) {
     m.phase = 'ended';
     for (const fl of m.flags) {
       const carrier = fighter(m, fl.carrier);

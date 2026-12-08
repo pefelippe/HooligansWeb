@@ -3,8 +3,10 @@ import {
   type BotBrain,
   botInput,
   createBrain,
+  computeResult,
   createMatch,
   InputQueue,
+  leader,
   MATCH,
   matchBuy,
   matchEquip,
@@ -45,8 +47,30 @@ export interface MatchClient {
   close(code: number, reason: string): void;
 }
 
+/** Fim de sessão na cidade sem fim: números da diferença entre a entrada e a saída. */
+export interface SessionReport {
+  /** Único por sessão (a API não conta duas vezes o mesmo). */
+  sessionId: string;
+  userId: string;
+  team: TeamSide;
+  kos: number;
+  deaths: number;
+  assists: number;
+  captures: number;
+  won: boolean;
+  mvp: boolean;
+  ticks: number;
+}
+
+/** Sessão curta (entrou e saiu) não vale partida; vitória e MVP pedem 3 min de jogo. */
+export const SESSION_MIN_TICKS = 60 * 60;
+export const SESSION_WIN_TICKS = 3 * 60 * 60;
+
 export interface MatchOptions {
-  durationTicks?: number;
+  /** null = sem fim (padrão da fila rápida). */
+  durationTicks?: number | null;
+  /** Cidade sem fim: cada humano que sai de vez gera um relatório. */
+  onSession?: (m: GameMatch, report: SessionReport) => void;
   /** Bots iniciais por time presente (na ordem de `state.teams`). Padrão: completa cada time da fila (10). */
   bots?: number[];
   /** Máximo de lutadores por time (humanos + bots). Também escolhe o tamanho do mapa. */
@@ -95,6 +119,11 @@ export class GameMatch {
   readonly roomId: string | null;
   /** Expulsos: o ticket de partida ainda vale por 2 min, então a partida também recusa. */
   private readonly kicked = new Set<string>();
+  /** Sessões da cidade sem fim: contadores na entrada (o relatório vale a diferença). */
+  private readonly sessions = new Map<string, { joinTick: number; kos: number; deaths: number; assists: number; captures: number }>();
+  private readonly onSession: MatchOptions['onSession'];
+  /** Desde quando a cidade está sem humanos (ms), para apagar. */
+  emptySince: number | null = null;
 
   constructor(
     readonly id: string,
@@ -104,7 +133,8 @@ export class GameMatch {
   ) {
     this.maxPerTeam = opts.maxPerTeam ?? MATCH.teamSize;
     // Fila: a cidade. Sala: o mapa do tamanho da sala.
-    this.state = createMatch(id, seed, opts.durationTicks, 'briga', opts.roomId ? mapSizeFor(this.maxPerTeam) : 'cidade');
+    this.onSession = opts.onSession;
+    this.state = createMatch(id, seed, opts.durationTicks === undefined ? (opts.roomId ? MATCH.durationTicks : null) : opts.durationTicks, 'briga', opts.roomId ? mapSizeFor(this.maxPerTeam) : 'cidade');
     this.autoBots = opts.autoBots ?? true;
     this.roomId = opts.roomId ?? null;
     this.state.teams.forEach((team, k) => {
@@ -121,11 +151,20 @@ export class GameMatch {
     return this.clients.size;
   }
 
+  get endless(): boolean {
+    return this.state.endsAtTick === null;
+  }
+
+  /** Humanos no roster (conectados ou com a vaga reservada). */
+  get humanCount(): number {
+    return Object.values(this.state.roster).filter((r) => !r.bot).length;
+  }
+
   humans(team: TeamSide): number {
     return Object.values(this.state.roster).filter((r) => r.team === team && !r.bot).length;
   }
 
-  ticksLeft(): number {
+  ticksLeft(): number | null {
     return ticksLeft(this.state);
   }
 
@@ -188,6 +227,10 @@ export class GameMatch {
       const { visual: _old, ...entry } = this.state.roster[c.userId]!;
       this.state.roster[c.userId] = { ...entry, nick: c.nick, ...(c.visual ? { visual: c.visual } : {}) };
     }
+    if (this.endless && !this.sessions.has(c.userId)) {
+      const f = this.state.sim.fighters.find((x) => x.id === c.userId);
+      if (f) this.sessions.set(c.userId, { joinTick: this.state.sim.tick, kos: f.kos, deaths: f.deaths, assists: f.assists, captures: this.state.playerCaptures[c.userId] ?? 0 });
+    }
     // Mesma conta conectando de novo (outra aba, ou voltou antes do servidor notar a queda): a nova vale.
     const prev = this.clients.get(c.userId);
     if (prev && prev !== c) prev.close(4010, 'conectado em outro lugar');
@@ -212,6 +255,67 @@ export class GameMatch {
     }
   }
 
+  /** Diferença da sessão até agora (null se não há sessão). */
+  private sessionStats(userId: string) {
+    const s = this.sessions.get(userId);
+    const f = this.state.sim.fighters.find((x) => x.id === userId);
+    if (!s || !f) return null;
+    return {
+      kos: f.kos - s.kos,
+      deaths: f.deaths - s.deaths,
+      assists: f.assists - s.assists,
+      captures: (this.state.playerCaptures[userId] ?? 0) - s.captures,
+      ticks: this.state.sim.tick - s.joinTick,
+      joinTick: s.joinTick,
+    };
+  }
+
+  /** Fecha a sessão de quem sai de vez: relata e devolve o resultado para a tela dele. */
+  private endSession(userId: string): MatchResult | null {
+    const st = this.sessionStats(userId);
+    const r = this.state.roster[userId];
+    this.sessions.delete(userId);
+    if (!st || !r) return null;
+    const lead = leader(this.state.score);
+    const long = st.ticks >= SESSION_WIN_TICKS;
+    const rank = (x: { kos: number; assists: number; captures: number }) => x.captures * 3 + x.kos * 2 + x.assists;
+    // MVP: a melhor sessão entre os humanos que estão na cidade agora.
+    const others = [...this.sessions.keys()].flatMap((id) => this.sessionStats(id) ?? []);
+    const mvp = long && rank(st) > 0 && others.every((o) => rank(o) <= rank(st));
+    const won = long && lead === r.team;
+    if (st.ticks >= SESSION_MIN_TICKS) {
+      this.onSession?.(this, { sessionId: `${this.id}:${userId}:${st.joinTick}`, userId, team: r.team, kos: st.kos, deaths: st.deaths, assists: st.assists, captures: st.captures, won, mvp, ticks: st.ticks });
+    }
+    const all = computeResult(this.state);
+    return {
+      ...all,
+      winner: lead,
+      mvp: mvp ? userId : null,
+      players: [{ id: userId, nick: r.nick, team: r.team, bot: false, kos: st.kos, deaths: st.deaths, assists: st.assists, captures: st.captures }],
+      session: true,
+      counted: st.ticks >= SESSION_MIN_TICKS,
+      won,
+    };
+  }
+
+  /** "Sair" na cidade sem fim: fecha a sessão, manda o resultado e libera a vaga para um bot. */
+  quit(userId: string): void {
+    if (!this.endless) return;
+    const c = this.clients.get(userId);
+    const result = this.endSession(userId);
+    if (result) c?.send({ t: 'matchEnd', result });
+    this.clients.delete(userId);
+    this.visible.delete(userId);
+    this.inputs.delete(userId);
+    this.away.delete(userId);
+    this.brains.delete(userId);
+    const r = this.state.roster[userId];
+    if (!r || r.bot) return;
+    removePlayer(this.state, userId);
+    if (this.autoBots) this.addBot(r.team);
+    this.broadcastRoster();
+  }
+
   /** Prazo de volta acabou: sai de vez (na fila rápida, entra um bot no lugar). */
   private expireAway(): void {
     for (const [userId, until] of this.away) {
@@ -220,6 +324,7 @@ export class GameMatch {
       this.brains.delete(userId);
       const r = this.state.roster[userId];
       if (!r) continue;
+      if (this.endless) this.endSession(userId);
       removePlayer(this.state, userId);
       if (this.autoBots) this.addBot(r.team);
       this.broadcastRoster();

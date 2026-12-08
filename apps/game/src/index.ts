@@ -4,7 +4,7 @@ import { jwtVerify, SignJWT } from 'jose';
 import { randomInt, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
 import { WebSocketServer } from 'ws';
-import { GameMatch, type MatchClient } from './match';
+import { GameMatch, type MatchClient, type SessionReport } from './match';
 import { type Room, RoomManager } from './rooms';
 
 const isProd = process.env.NODE_ENV === 'production';
@@ -16,7 +16,7 @@ if (!ticketSecret || !internalSecret) throw new Error('MATCH_TICKET_SECRET/INTER
 const ticketKey = new TextEncoder().encode(ticketSecret);
 /** URL que o navegador usa para conectar aqui (vai nos tickets de partida das salas). */
 const PUBLIC_URL = process.env.GAME_PUBLIC_URL ?? `ws://localhost:${PORT}`;
-/** Só para testes/dev: partidas curtas. Padrão: 10 min. */
+/** Só para testes/dev: partidas curtas (vale também para a fila, que senão é sem fim). Padrão das salas: 10 min. */
 const durationTicks = !isProd && process.env.MATCH_DURATION_S ? Number(process.env.MATCH_DURATION_S) * TICK_RATE : undefined;
 
 const matches = new Map<string, GameMatch>();
@@ -27,12 +27,21 @@ async function reportResult(m: GameMatch, result: MatchResult): Promise<void> {
   const players = result.players
     .filter((p) => !p.bot)
     .map((p) => ({ userId: p.id, kos: p.kos, deaths: p.deaths, assists: p.assists, captures: p.captures, won: result.winner === p.team, mvp: result.mvp === p.id }));
+  await postResult(m.id, m.roomId === null, players);
+}
+
+/** Cidade sem fim: cada sessão é uma "partida" para a API (o id da sessão evita contar duas vezes). */
+function reportSession(_m: GameMatch, s: SessionReport): void {
+  void postResult(s.sessionId, true, [{ userId: s.userId, kos: s.kos, deaths: s.deaths, assists: s.assists, captures: s.captures, won: s.won, mvp: s.mvp }]);
+}
+
+async function postResult(matchId: string, ranked: boolean, players: { userId: string; kos: number; deaths: number; assists: number; captures: number; won: boolean; mvp: boolean }[]): Promise<void> {
   if (!players.length) return;
   try {
     const res = await fetch(`${API_URL}/internal/match-result`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-internal-secret': internalSecret! },
-      body: JSON.stringify({ matchId: m.id, ranked: m.roomId === null, players }),
+      body: JSON.stringify({ matchId, ranked, players }),
     });
     if (!res.ok) console.error(`[game] match-result HTTP ${res.status}`);
   } catch (e) {
@@ -46,16 +55,17 @@ function ticketLevel(level: unknown): number {
 }
 
 /**
- * Partida rápida: volta para a partida em que o jogador caiu (vaga reservada); senão uma aberta com
- * vaga no time e pelo menos 1 min de jogo; senão cria uma. Partidas de sala ficam de fora.
+ * Partida rápida: volta para a partida em que o jogador caiu (vaga reservada); senão uma cidade com
+ * vaga no time (com tempo: pelo menos 1 min de jogo); senão cria uma. Partidas de sala ficam de fora.
  */
 function allocate(team: TeamSide, userId: string | null): GameMatch {
   // Ainda no roster (caiu, ou o servidor nem notou a queda): volta para a mesma partida.
   if (userId) for (const m of matches.values()) if (m.roomId === null && m.playing && m.state.roster[userId]) return m;
   for (const m of matches.values()) {
-    if (m.roomId === null && m.playing && m.humans(team) < MATCH.teamSize && m.ticksLeft() > Math.min(60 * TICK_RATE, (durationTicks ?? MATCH.durationTicks) / 2)) return m;
+    const left = m.ticksLeft();
+    if (m.roomId === null && m.playing && m.humans(team) < MATCH.teamSize && (left === null || left > Math.min(60 * TICK_RATE, (durationTicks ?? MATCH.durationTicks) / 2))) return m;
   }
-  const m = new GameMatch(randomUUID(), randomInt(1, 2 ** 31 - 1), (mm, r) => void reportResult(mm, r), { ...(durationTicks ? { durationTicks } : {}) });
+  const m = new GameMatch(randomUUID(), randomInt(1, 2 ** 31 - 1), (mm, r) => void reportResult(mm, r), { onSession: reportSession, durationTicks: durationTicks ?? null });
   matches.set(m.id, m);
   console.info(`[game] nova partida ${m.id} (seed ${m.seed})`);
   return m;
@@ -96,6 +106,12 @@ function loop() {
     if (tickDurations.length > 6000) tickDurations.shift();
     // Partida encerrada some 2 min depois (ou quando todos saem).
     if (m.endedAt !== null && (m.clientCount === 0 || performance.now() - m.endedAt > 120_000)) matches.delete(m.id);
+    // Cidade sem fim: some depois de 5 min sem nenhum humano.
+    if (m.endless) {
+      if (m.humanCount > 0) m.emptySince = null;
+      else if (m.emptySince === null) m.emptySince = performance.now();
+      else if (performance.now() - m.emptySince > 5 * 60_000) matches.delete(m.id);
+    }
   }
   // Atraso grande (processo suspenso): não tenta "alcançar" rodando centenas de ticks.
   if (performance.now() - next > 250) next = performance.now();
@@ -248,6 +264,9 @@ wss.on('connection', (ws) => {
         break;
       case 'equip':
         joined.match.equip(joined.userId, String(msg.item));
+        break;
+      case 'leave':
+        joined.match.quit(joined.userId);
         break;
       case 'ping':
         send({ t: 'pong', at: msg.at });

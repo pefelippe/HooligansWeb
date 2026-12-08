@@ -99,6 +99,11 @@ export class GameConnection {
     return this.seq;
   }
 
+  /** Sai da cidade sem fim (o servidor responde com o resultado da sessão). */
+  leave(): void {
+    this.send({ t: 'leave' });
+  }
+
   buy(item: string): void {
     this.send({ t: 'buy', item });
   }
