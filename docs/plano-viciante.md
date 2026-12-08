@@ -11,7 +11,14 @@ Regras do projeto que valem aqui:
 
 ## Status (2026-12-08)
 
-Plano escrito. Fases 1 a 4 em andamento nesta ordem; 5 fica para depois.
+Implementado: fases 1 a 4.
+- 1: tabela de desbloqueio, cadeado "NV n" e selo NOVO no editor, API recusa opção bloqueada (menos a já salva), "Próximos desbloqueios" no Perfil.
+- 2 e 3: tabela `daily` (migração 0003), desafios e 1ª vitória contados no `match-result` só na partida rápida, uma vez por partida; painel na home.
+- 4: ganhos linha a linha, barra de XP enchendo, "subiu de nível" com o que liberou, botão Jogar de novo.
+
+Feito diferente do plano: sem desafio de "dominar praças" (o resultado da partida só conta capturas de bandeirão, não praças por jogador).
+
+Ainda não feito: fase 5; teste ponta a ponta de uma partida inteira no navegador (a parte do servidor foi testada mandando um resultado direto para a API).
 
 ---
 
