@@ -183,6 +183,10 @@ export class GameMatch {
       // Fila rápida: o humano sempre tira um bot. Sala: só se o time estiver cheio.
       if (this.autoBots || this.humans(c.team) + this.bots(c.team) >= this.maxPerTeam) this.removeOneBot(c.team);
       addPlayer(this.state, { id: c.userId, nick: c.nick, team: c.team, bot: false, ...(c.level ? { level: c.level } : {}), ...(c.visual ? { visual: c.visual } : {}) });
+    } else {
+      // Voltou para a mesma partida: vale o nick e o visual do ticket novo (pode ter salvo o personagem fora).
+      const { visual: _old, ...entry } = this.state.roster[c.userId]!;
+      this.state.roster[c.userId] = { ...entry, nick: c.nick, ...(c.visual ? { visual: c.visual } : {}) };
     }
     // Mesma conta conectando de novo (outra aba, ou voltou antes do servidor notar a queda): a nova vale.
     const prev = this.clients.get(c.userId);

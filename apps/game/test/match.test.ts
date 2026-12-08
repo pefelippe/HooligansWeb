@@ -1,4 +1,4 @@
-import { Buttons, type ServerMessage } from '@torcidas/shared';
+import { Buttons, DEFAULT_VISUAL, type ServerMessage } from '@torcidas/shared';
 import { describe, expect, it } from 'vitest';
 import { GameMatch, RECONNECT_TICKS } from '../src/match';
 
@@ -11,6 +11,14 @@ const client = (userId: string, inbox: ServerMessage[] = [], closed: number[] = 
 });
 
 describe('reconexão', () => {
+  it('voltando com visual novo (salvou o personagem fora), o roster usa o novo', () => {
+    const m = new GameMatch('m', 1, () => {});
+    m.join({ ...client('ana'), visual: { ...DEFAULT_VISUAL, peso: 10 } });
+    m.leave('ana');
+    m.join({ ...client('ana'), visual: { ...DEFAULT_VISUAL, peso: 100 } });
+    expect(m.state.roster.ana?.visual?.peso).toBe(100);
+  });
+
   it('quem cai fica com o lutador por um tempo e volta para ele; depois a vaga vai para um bot', () => {
     const m = new GameMatch('m', 1, () => {});
     expect(m.join(client('ana'))).toBe(true);
