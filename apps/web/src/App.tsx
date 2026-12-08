@@ -1,4 +1,4 @@
-import { type CharacterVisual, clampVisual, getTorcida, levelFromXp, randomVisual, sanitizeNick, validateVisual, visualSeed } from '@torcidas/shared';
+import { type CharacterVisual, clampVisual, type DailyDef, getTorcida, levelFromXp, randomVisual, sanitizeNick, validateVisual, visualSeed } from '@torcidas/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, authClient } from './api';
 import { joinQueue, retryable } from './queue';
@@ -10,7 +10,15 @@ import { Login } from './ui/Login';
 import { useMenuSounds } from './ui/menuSound';
 import { type RoomEntry, roomError } from './ui/Rooms';
 
+export interface Daily {
+  day: string;
+  renewInMs: number;
+  firstWinUsed: boolean;
+  list: (DailyDef & { progress: number })[];
+}
+
 interface Me {
+  daily: Daily;
   user: { id: string; name: string; image: string | null; anonymous: boolean };
   profile: { nick: string; torcidaId: string; visual: Partial<CharacterVisual> } | null;
   stats: { matches: number; wins: number; kos: number; deaths: number; assists: number; xp: number } | null;
@@ -204,6 +212,7 @@ export function App() {
       torcida={t}
       visual={visual}
       stats={me.stats}
+      daily={me.daily}
       joining={joining}
       error={error}
       onPlay={play}

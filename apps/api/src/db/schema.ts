@@ -1,5 +1,5 @@
 import type { CharacterVisual } from '@torcidas/shared';
-import { boolean, integer, jsonb, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
+import { boolean, integer, jsonb, pgTable, primaryKey, text, timestamp } from 'drizzle-orm/pg-core';
 
 // ---- Tabelas do Better Auth (formato padrão do adapter Drizzle/pg)
 
@@ -80,3 +80,21 @@ export const stats = pgTable('stats', {
   assists: integer('assists').notNull().default(0),
   xp: integer('xp').notNull().default(0),
 });
+
+/** Progresso do dia de jogo (desafios e primeira vitória). Os desafios saem de dailyChallenges(day, userId). */
+export const daily = pgTable(
+  'daily',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    /** Dia de jogo, "AAAA-MM-DD" (gameDay). */
+    day: text('day').notNull(),
+    /** Um número por desafio, na ordem de dailyChallenges. */
+    progress: jsonb('progress').$type<number[]>().notNull().default([]),
+    firstWin: boolean('first_win').notNull().default(false),
+    /** Partidas já contadas hoje (o game server não reenvia, mas um retry não pode contar duas vezes). */
+    matchIds: jsonb('match_ids').$type<string[]>().notNull().default([]),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.day] })],
+);

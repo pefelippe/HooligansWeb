@@ -32,7 +32,7 @@ async function reportResult(m: GameMatch, result: MatchResult): Promise<void> {
     const res = await fetch(`${API_URL}/internal/match-result`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-internal-secret': internalSecret! },
-      body: JSON.stringify({ matchId: m.id, players }),
+      body: JSON.stringify({ matchId: m.id, ranked: m.roomId === null, players }),
     });
     if (!res.ok) console.error(`[game] match-result HTTP ${res.status}`);
   } catch (e) {

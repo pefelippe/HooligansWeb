@@ -1,5 +1,5 @@
-import { getTorcida, levelFromXp, matchXp, nickVariants, validateNick, lockedKeys, validateVisual } from '@torcidas/shared';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { applyDaily, dailyChallenges, gameDay, getTorcida, levelFromXp, matchXp, msToNextDay, nickVariants, validateNick, lockedKeys, validateVisual } from '@torcidas/shared';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { auth } from '../auth';
@@ -18,7 +18,16 @@ export async function profileRoutes(app: FastifyInstance) {
     if (!user) return reply.code(401).send({ error: 'nao_autenticado' });
     const [p] = await db.select().from(schema.profile).where(eq(schema.profile.userId, user.id));
     const [st] = await db.select().from(schema.stats).where(eq(schema.stats.userId, user.id));
+    const day = gameDay();
+    const [d] = await db.select().from(schema.daily).where(and(eq(schema.daily.userId, user.id), eq(schema.daily.day, day)));
+    const daily = {
+      day,
+      renewInMs: msToNextDay(),
+      firstWinUsed: d?.firstWin ?? false,
+      list: dailyChallenges(day, user.id).map((c, i) => ({ ...c, progress: d?.progress[i] ?? 0 })),
+    };
     return {
+      daily,
       user: { id: user.id, name: user.name, image: user.image ?? null, anonymous: 'isAnonymous' in user && user.isAnonymous === true },
       profile: p ?? null,
       stats: st ?? null,
@@ -98,28 +107,51 @@ export async function profileRoutes(app: FastifyInstance) {
     return { ticket, serverUrl: env.GAME_PUBLIC_URL, matchId };
   });
 
-  app.post<{ Body: { players?: { userId: string; kos: number; deaths: number; assists: number; captures?: number; won: boolean; mvp?: boolean }[] } }>(
+  app.post<{ Body: { matchId?: string; ranked?: boolean; players?: { userId: string; kos: number; deaths: number; assists: number; captures?: number; won: boolean; mvp?: boolean }[] } }>(
     '/internal/match-result',
     async (req, reply) => {
       if (req.headers['x-internal-secret'] !== env.INTERNAL_SECRET) return reply.code(403).send({ error: 'proibido' });
       const n = (v: unknown) => (Number.isInteger(v) && (v as number) >= 0 && (v as number) < 10_000 ? (v as number) : 0);
+      const matchId = typeof req.body?.matchId === 'string' ? req.body.matchId : null;
+      // Desafios e 1ª vitória só na partida rápida: sala só com bots não vira fábrica de XP.
+      const ranked = req.body?.ranked === true;
+      const day = gameDay();
       for (const pl of req.body?.players ?? []) {
         if (typeof pl.userId !== 'string') continue;
-        const xp = matchXp({ kos: n(pl.kos), assists: n(pl.assists), captures: n(pl.captures), won: pl.won === true, mvp: pl.mvp === true });
-        await db
-          .insert(schema.stats)
-          .values({ userId: pl.userId, matches: 1, wins: pl.won ? 1 : 0, kos: n(pl.kos), deaths: n(pl.deaths), assists: n(pl.assists), xp })
-          .onConflictDoUpdate({
-            target: schema.stats.userId,
-            set: {
-              matches: sql`${schema.stats.matches} + 1`,
-              wins: sql`${schema.stats.wins} + ${pl.won ? 1 : 0}`,
-              kos: sql`${schema.stats.kos} + ${n(pl.kos)}`,
-              deaths: sql`${schema.stats.deaths} + ${n(pl.deaths)}`,
-              assists: sql`${schema.stats.assists} + ${n(pl.assists)}`,
-              xp: sql`${schema.stats.xp} + ${xp}`,
-            },
-          });
+        const r = { kos: n(pl.kos), deaths: n(pl.deaths), assists: n(pl.assists), captures: n(pl.captures), won: pl.won === true, mvp: pl.mvp === true };
+        await db.transaction(async (tx) => {
+          let bonus = 0;
+          if (ranked) {
+            await tx.insert(schema.daily).values({ userId: pl.userId, day }).onConflictDoNothing();
+            const [row] = await tx
+              .select()
+              .from(schema.daily)
+              .where(and(eq(schema.daily.userId, pl.userId), eq(schema.daily.day, day)))
+              .for('update');
+            if (!row || (matchId && row.matchIds.includes(matchId))) return; // partida já contada
+            const d = applyDaily(dailyChallenges(day, pl.userId), row.progress, r, row.firstWin);
+            bonus = d.xp;
+            await tx
+              .update(schema.daily)
+              .set({ progress: d.progress, firstWin: row.firstWin || d.firstWin, matchIds: matchId ? [...row.matchIds, matchId].slice(-50) : row.matchIds })
+              .where(and(eq(schema.daily.userId, pl.userId), eq(schema.daily.day, day)));
+          }
+          const xp = matchXp(r) + bonus;
+          await tx
+            .insert(schema.stats)
+            .values({ userId: pl.userId, matches: 1, wins: r.won ? 1 : 0, kos: r.kos, deaths: r.deaths, assists: r.assists, xp })
+            .onConflictDoUpdate({
+              target: schema.stats.userId,
+              set: {
+                matches: sql`${schema.stats.matches} + 1`,
+                wins: sql`${schema.stats.wins} + ${r.won ? 1 : 0}`,
+                kos: sql`${schema.stats.kos} + ${r.kos}`,
+                deaths: sql`${schema.stats.deaths} + ${r.deaths}`,
+                assists: sql`${schema.stats.assists} + ${r.assists}`,
+                xp: sql`${schema.stats.xp} + ${xp}`,
+              },
+            });
+        });
       }
       return { ok: true };
     },

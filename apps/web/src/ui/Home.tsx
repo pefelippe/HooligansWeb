@@ -1,5 +1,6 @@
-import { type CharacterVisual, levelFromXp, nextUnlocks, type Torcida, TORCIDAS } from '@torcidas/shared';
+import { type CharacterVisual, FIRST_WIN_XP, levelFromXp, nextUnlocks, type Torcida, TORCIDAS } from '@torcidas/shared';
 import { type KeyboardEvent, useEffect, useState } from 'react';
+import type { Daily } from '../App';
 import { playSound } from '../game/sfx';
 import { CharacterPreview } from './CharacterPreview';
 import { ControlsList } from './controls';
@@ -21,6 +22,7 @@ interface Props {
     assists: number;
     xp: number;
   } | null;
+  daily: Daily;
   joining: boolean;
   error: string | null;
   onPlay: () => void;
@@ -57,10 +59,13 @@ const TIPS: [string, string][] = [
   ['Corra e chute', 'Q correndo é carrinho; no ar é voadora; caindo do alto vira pisão.'],
 ];
 
+/** "14h" ou "35min" até os desafios renovarem. */
+const renewIn = (ms: number) => (ms >= 3_600_000 ? `${Math.floor(ms / 3_600_000)}h` : `${Math.max(1, Math.ceil(ms / 60_000))}min`);
+
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
 /** Início: seções no topo (Q/E), modos à esquerda, seu lutador no centro, carreira à direita. */
-export function Home({ user, nick, torcida, visual, stats, joining, error, onPlay, onCancelPlay, onEdit, onVisualSaved, onSignOut, onEnterRoom }: Props) {
+export function Home({ user, nick, torcida, visual, stats, daily, joining, error, onPlay, onCancelPlay, onEdit, onVisualSaved, onSignOut, onEnterRoom }: Props) {
   const [view, setView] = useState<HomeTab>('jogar');
   // Rascunho do visual: existe enquanto a aba Visual está aberta; a prévia mostra ele ao vivo.
   const [draft, setDraft] = useState<CharacterVisual | null>(null);
@@ -321,6 +326,30 @@ export function Home({ user, nick, torcida, visual, stats, joining, error, onPla
               </div>
             ) : (
               <>
+                <div className="hm-daily-head">
+                  <h3 className="panel-title">Desafios do dia</h3>
+                  <small className="hint">renova em {renewIn(daily.renewInMs)}</small>
+                </div>
+                <ul className="hm-daily">
+                  {daily.list.map((d) => {
+                    const done = d.progress >= d.meta;
+                    return (
+                      <li key={d.id} className={done ? 'done' : ''}>
+                        <div>
+                          <b>{d.texto}</b>
+                          <span>{done ? 'Feito' : `+${d.xp} XP`}</span>
+                        </div>
+                        <i role="progressbar" aria-label={d.texto} aria-valuemin={0} aria-valuemax={d.meta} aria-valuenow={d.progress}>
+                          <em style={{ width: `${(Math.min(d.progress, d.meta) / d.meta) * 100}%` }} />
+                        </i>
+                        <small>
+                          {Math.min(d.progress, d.meta)} de {d.meta}
+                        </small>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {!daily.firstWinUsed && <p className="hm-firstwin">1ª vitória do dia: +{FIRST_WIN_XP} XP</p>}
                 {xpCard}
                 <div className="panel">
                   <p className="hm-card-line">
