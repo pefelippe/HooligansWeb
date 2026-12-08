@@ -1,4 +1,4 @@
-import { GALPAO, type GameMap, nextRandom, TORCIDAS } from '@torcidas/shared';
+import { type Decor, GALPAO, type GameMap, type GroundKind, nextRandom, TORCIDAS } from '@torcidas/shared';
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { toonifyScene } from './toon';
@@ -31,51 +31,54 @@ export function buildScene(map: GameMap): { scene: THREE.Scene; sun: THREE.Direc
   sc.far = 120;
   scene.add(sun);
 
-  // Asfalto.
-  const asphalt = new THREE.Mesh(
-    // Vai até o Castelão, que fica atrás da grade norte.
-    new THREE.PlaneGeometry(map.halfW * 2 + 40, (STADIUM.z + STADIUM.rz + 10) * 2),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, map: asphaltTexture(map.halfW * 2 + 40, (STADIUM.z + STADIUM.rz + 10) * 2), roughness: 0.95 }),
-  );
-  asphalt.rotation.x = -Math.PI / 2;
-  asphalt.receiveShadow = true;
-  world.add(asphalt);
-
-  // Faixas das vagas (linhas brancas) e faixa amarela do corredor.
-  const lineMat = new THREE.MeshBasicMaterial({ color: 0xd9d9d9 });
-  const lineGeo = new THREE.PlaneGeometry(0.1, 4.8);
-  const lines = new THREE.InstancedMesh(lineGeo, lineMat, map.spots.length + 64);
   const m4 = new THREE.Matrix4();
-  const rot = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
-  let n = 0;
-  for (const s of map.spots) {
-    m4.compose(new THREE.Vector3(s.x - 1.35, 0.011, s.z), rot, new THREE.Vector3(1, 1, 1));
-    lines.setMatrixAt(n++, m4);
-  }
-  lines.count = n;
-  world.add(lines);
-  const lane = new THREE.Mesh(new THREE.PlaneGeometry(map.halfW * 2 - 56, 0.15), new THREE.MeshBasicMaterial({ color: 0xe0b23a }));
-  lane.rotation.x = -Math.PI / 2;
-  lane.position.y = 0.012;
-  for (const z of [-3.5, 3.5]) {
-    const l = lane.clone();
-    l.position.z = z;
-    world.add(l);
-  }
+  if (map.ground) cityGround(world, map);
+  else {
+    // Asfalto.
+    const asphalt = new THREE.Mesh(
+      // Vai até o Castelão, que fica atrás da grade norte.
+      new THREE.PlaneGeometry(map.halfW * 2 + 40, (STADIUM.z + STADIUM.rz + 10) * 2),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, map: asphaltTexture(map.halfW * 2 + 40, (STADIUM.z + STADIUM.rz + 10) * 2), roughness: 0.95 }),
+    );
+    asphalt.rotation.x = -Math.PI / 2;
+    asphalt.receiveShadow = true;
+    world.add(asphalt);
 
-  // Esplanada do Castelão (concreto mais claro) e canteiros de grama da avenida.
-  const espW = 30;
-  const esplanada = new THREE.Mesh(new THREE.PlaneGeometry(espW, STADIUM.z - 8.5), std(0x55585e, 0.95, 0));
-  esplanada.rotation.x = -Math.PI / 2;
-  esplanada.position.set(STADIUM.x, 0.006, (STADIUM.z + 8.5) / 2);
-  esplanada.receiveShadow = true;
-  world.add(esplanada);
-  for (const z of [-5, 5]) {
-    const grass = new THREE.Mesh(new THREE.PlaneGeometry(map.halfW * 2 - 56, 1.8), std(0x2d4a2b, 1, 0));
-    grass.rotation.x = -Math.PI / 2;
-    grass.position.set(0, 0.008, z);
-    grass.receiveShadow = true;
-    world.add(grass);
+    // Faixas das vagas (linhas brancas) e faixa amarela do corredor.
+    const lineMat = new THREE.MeshBasicMaterial({ color: 0xd9d9d9 });
+    const lineGeo = new THREE.PlaneGeometry(0.1, 4.8);
+    const lines = new THREE.InstancedMesh(lineGeo, lineMat, map.spots.length + 64);
+    const rot = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
+    let n = 0;
+    for (const s of map.spots) {
+      m4.compose(new THREE.Vector3(s.x - 1.35, 0.011, s.z), rot, new THREE.Vector3(1, 1, 1));
+      lines.setMatrixAt(n++, m4);
+    }
+    lines.count = n;
+    world.add(lines);
+    const lane = new THREE.Mesh(new THREE.PlaneGeometry(map.halfW * 2 - 56, 0.15), new THREE.MeshBasicMaterial({ color: 0xe0b23a }));
+    lane.rotation.x = -Math.PI / 2;
+    lane.position.y = 0.012;
+    for (const z of [-3.5, 3.5]) {
+      const l = lane.clone();
+      l.position.z = z;
+      world.add(l);
+    }
+
+    // Esplanada do Castelão (concreto mais claro) e canteiros de grama da avenida.
+    const espW = 30;
+    const esplanada = new THREE.Mesh(new THREE.PlaneGeometry(espW, STADIUM.z - 8.5), std(0x55585e, 0.95, 0));
+    esplanada.rotation.x = -Math.PI / 2;
+    esplanada.position.set(STADIUM.x, 0.006, (STADIUM.z + 8.5) / 2);
+    esplanada.receiveShadow = true;
+    world.add(esplanada);
+    for (const z of [-5, 5]) {
+      const grass = new THREE.Mesh(new THREE.PlaneGeometry(map.halfW * 2 - 56, 1.8), std(0x2d4a2b, 1, 0));
+      grass.rotation.x = -Math.PI / 2;
+      grass.position.set(0, 0.008, z);
+      grass.receiveShadow = true;
+      world.add(grass);
+    }
   }
   world.add(castelao(STADIUM));
 
@@ -101,7 +104,7 @@ export function buildScene(map: GameMap): { scene: THREE.Scene; sun: THREE.Direc
     const light = new THREE.PointLight(new THREE.Color(t.cores[1]), 18, 18);
     light.position.set(a.x, 4.5, a.z);
     world.add(light);
-    world.add(sedeDecor(a, team as 0 | 1));
+    world.add(sedeDecor(a, team as 0 | 1, sd.side));
   });
 
   // Obstáculos.
@@ -146,6 +149,7 @@ export function buildScene(map: GameMap): { scene: THREE.Scene; sun: THREE.Direc
     }
     world.add(g);
   }
+  for (const d of map.decor ?? []) world.add(decorPiece(d));
   for (const c of map.circles) {
     // Poucas luzes pontuais (custo por pixel): só os postes do miolo da avenida acendem de verdade.
     if (c.kind === 'poste') world.add(lightPole(c.x, c.z, c.z === 0 && Math.abs(c.x) <= 40));
@@ -197,6 +201,82 @@ export function buildScene(map: GameMap): { scene: THREE.Scene; sun: THREE.Direc
   return { scene, sun };
 }
 
+const GROUND_COLORS: Record<GroundKind, number> = {
+  asfalto: 0xffffff,
+  calcada: 0x8a8580,
+  areia: 0xcdb27c,
+  grama: 0x3d6b35,
+  agua: 0x1d4e6b,
+  praca: 0x9c8f7d,
+  terra: 0x6e5236,
+  concreto: 0x5b5e63,
+};
+let asphaltMat: THREE.MeshStandardMaterial | null = null;
+
+/** Chão da cidade: pisos em retângulos (UV em metros, então todos dividem a mesma textura) e o mar ao norte. */
+function cityGround(world: THREE.Group, map: GameMap): void {
+  asphaltMat ??= new THREE.MeshStandardMaterial({ color: 0xffffff, map: asphaltTexture(8, 8), roughness: 0.95 });
+  const plane = (x: number, z: number, hw: number, hd: number, y: number, mat: THREE.Material) => {
+    const geo = new THREE.PlaneGeometry(hw * 2, hd * 2);
+    geo.rotateX(-Math.PI / 2);
+    const pos = geo.attributes.position!;
+    const uv = geo.attributes.uv!;
+    for (let i = 0; i < pos.count; i++) uv.setXY(i, (pos.getX(i) + x) / 8, (pos.getZ(i) + z) / 8);
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    m.receiveShadow = true;
+    world.add(m);
+  };
+  // Mar e areia por baixo de tudo (até o horizonte).
+  plane(0, map.halfD + 150, map.halfW + 200, 150, -0.02, std(0x0b2236, 0.25, 0.3));
+  plane(0, -map.halfD - 60, map.halfW + 200, 60, -0.01, std(0x3a3d42, 0.95, 0));
+  // Cada piso um pouco acima do anterior: a ordem da lista resolve a sobreposição.
+  map.ground!.forEach((r, i) => plane(r.x, r.z, r.hw, r.hd, 0.002 + i * 0.0004, r.kind === 'asfalto' ? asphaltMat! : std(GROUND_COLORS[r.kind], r.kind === 'agua' ? 0.2 : 0.95, r.kind === 'agua' ? 0.3 : 0)));
+}
+
+const TRUNK = 0x5b4632;
+/** Peças só de cenário da cidade (sem colisão). */
+function decorPiece(d: Decor): THREE.Group {
+  const g = new THREE.Group();
+  g.position.set(d.x, 0, d.z);
+  if (d.rot) g.rotation.y = d.rot;
+  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, y: number, shadow = true) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.y = y;
+    m.castShadow = shadow;
+    m.receiveShadow = true;
+    g.add(m);
+    return m;
+  };
+  switch (d.kind) {
+    case 'arvore':
+      add(new THREE.CylinderGeometry(0.18, 0.25, d.h * 0.45, 8), std(TRUNK, 0.9, 0), d.h * 0.225);
+      add(mergeVertices(new THREE.IcosahedronGeometry(d.w * 0.55, 1)), std(0x2e5a2c, 0.9, 0), d.h * 0.65);
+      break;
+    case 'cobertura':
+    case 'toldo':
+      add(new THREE.BoxGeometry(d.w, 0.35, d.d), std(d.color ?? '#aaaaaa', 0.6, 0.2), d.h);
+      break;
+    case 'guarda-sol':
+      add(new THREE.CylinderGeometry(0.04, 0.04, d.h, 6), std(0xdddddd, 0.6, 0.2), d.h / 2, false);
+      add(new THREE.ConeGeometry(d.w / 2, 0.6, 10, 1, true), std(d.color ?? '#e94f37', 0.8, 0), d.h);
+      break;
+    case 'pier':
+      add(new THREE.BoxGeometry(d.w, 0.2, d.d), std(d.color ?? '#8d6e63', 0.9, 0), d.h - 0.1);
+      for (let z = -d.d / 2 + 1; z < d.d / 2; z += 3) for (const x of [-d.w / 2 + 0.3, d.w / 2 - 0.3]) add(new THREE.CylinderGeometry(0.15, 0.15, 1.6, 6), std(TRUNK, 0.9, 0), d.h - 0.9).position.set(x, d.h - 0.9, z);
+      break;
+    case 'faixa-pedestre':
+      for (let x = -d.w / 2 + 0.5; x < d.w / 2; x += 1) {
+        const s = add(new THREE.PlaneGeometry(0.5, d.d).rotateX(-Math.PI / 2), std(0xd9d9d9, 0.9, 0), 0.03, false);
+        s.position.x = x;
+      }
+      break;
+    default:
+      add(new THREE.BoxGeometry(d.w, d.h, d.d), std(d.color ?? '#888888', 0.8, 0), d.h / 2);
+  }
+  return g;
+}
+
 /** Lado (m) dos pedaços do cenário fundido: cada pedaço tem a própria esfera, e o culling descarta os de fora. */
 const CHUNK = 50;
 
@@ -232,7 +312,8 @@ function mergeStatic(world: THREE.Group, scene: THREE.Scene): void {
   }
   for (const b of buckets.values()) {
     // Todas as geometrias do three vêm indexadas e com position/normal/uv; uma que não vier fica de fora.
-    const merged = mergeGeometries(b.geos.filter((g) => g.index && g.attributes.uv && g.attributes.normal));
+    const ok = b.geos.filter((g) => g.index && g.attributes.uv && g.attributes.normal);
+    const merged = ok.length ? mergeGeometries(ok) : null;
     for (const g of b.geos) g.dispose();
     if (!merged) continue;
     const mesh = new THREE.Mesh(merged, b.mat);
@@ -708,12 +789,11 @@ function stripes(g: CanvasRenderingContext2D, W: number, H: number, a: string, b
 }
 
 /** Letreiro, faixas, bandeiras, bateria, treliças e o nome pintado no chão. */
-function sedeDecor(area: { x: number; z: number }, team: 0 | 1): THREE.Group {
+function sedeDecor(area: { x: number; z: number }, team: 0 | 1, side: -1 | 1): THREE.Group {
   const g = new THREE.Group();
   const t = TORCIDAS[team];
   if (!t) return g;
   const [c0, c1] = t.cores;
-  const side = team === 0 ? -1 : 1;
   const { hw, hd, height: H, frontDoor, wall } = GALPAO;
   const cx = area.x;
   const cz = area.z;

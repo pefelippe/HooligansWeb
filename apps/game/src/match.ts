@@ -102,7 +102,8 @@ export class GameMatch {
     opts: MatchOptions = {},
   ) {
     this.maxPerTeam = opts.maxPerTeam ?? MATCH.teamSize;
-    this.state = createMatch(id, seed, opts.durationTicks, 'briga', mapSizeFor(this.maxPerTeam));
+    // Fila: a cidade. Sala: o mapa do tamanho da sala.
+    this.state = createMatch(id, seed, opts.durationTicks, 'briga', opts.roomId ? mapSizeFor(this.maxPerTeam) : 'cidade');
     this.autoBots = opts.autoBots ?? true;
     this.roomId = opts.roomId ?? null;
     const bots = opts.bots ?? [MATCH.teamSize, MATCH.teamSize];

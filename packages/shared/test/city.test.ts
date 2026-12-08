@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import { addPlayer, botInput, createBrain, createMatch, generateMap, inDominacao, MATCH, navClear, navWaypoint, type PlayerInput, resolveCircleCollision, stepMatch, type Vec2 } from '../src';
+
+const SEEDS = [1, 42, 99991];
+
+describe('cidade', () => {
+  it('é determinística pela seed', () => {
+    expect(generateMap(42, 'cidade')).toEqual(generateMap(42, 'cidade'));
+  });
+
+  it('tudo dentro do mapa; sedes e portões livres', () => {
+    for (const seed of SEEDS) {
+      const map = generateMap(seed, 'cidade');
+      for (const b of map.boxes) {
+        expect(Math.abs(b.x) - b.hw).toBeLessThan(map.halfW);
+        expect(Math.abs(b.z) - b.hd).toBeLessThan(map.halfD);
+      }
+      for (const sd of map.sedes)
+        for (const pt of [sd.spawn, sd.flag, ...sd.doors.flatMap((d) => [d.outside, d.inside])]) {
+          const p = { ...pt };
+          resolveCircleCollision(p, 0.35, map);
+          expect(p).toEqual(pt);
+        }
+    }
+  });
+
+  it('dominações com nome, livres no rótulo e alcançáveis pelas ruas a partir das duas sedes', () => {
+    for (const seed of SEEDS) {
+      const map = generateMap(seed, 'cidade');
+      const nav = map.nav!;
+      const at = (p: Vec2) => nav.nodes.findIndex((n) => n.x === p.x && n.z === p.z);
+      expect(map.controlPoints.length).toBeGreaterThanOrEqual(6);
+      for (const d of map.controlPoints) {
+        expect(inDominacao(d.label, d)).toBe(true);
+        const p = { ...d.label };
+        resolveCircleCollision(p, 0.35, map);
+        expect(p, d.id).toEqual(d.label);
+        for (const sd of map.sedes) expect(nav.dist[at(sd.doors[0]!.outside)]![at(d.label)], d.id).toBeLessThan(400);
+      }
+      expect(nav.dist[at(map.sedes[0].doors[0]!.outside)]![at(map.sedes[1].doors[0]!.outside)]).toBeLessThan(400);
+    }
+  });
+
+  it('seguindo navWaypoint, um lutador chega da sede a cada dominação', () => {
+    const map = generateMap(42, 'cidade');
+    for (const d of map.controlPoints) {
+      const p = { ...map.sedes[0].doors[0]!.outside };
+      for (let i = 0; i < 4000 && Math.hypot(p.x - d.label.x, p.z - d.label.z) > 1; i++) {
+        const wp = navWaypoint(map, p, d.label);
+        const dx = wp.x - p.x;
+        const dz = wp.z - p.z;
+        const len = Math.hypot(dx, dz) || 1;
+        const step = Math.min(0.2, len);
+        p.x += (dx / len) * step;
+        p.z += (dz / len) * step;
+        resolveCircleCollision(p, 0.35, map);
+      }
+      expect(Math.hypot(p.x - d.label.x, p.z - d.label.z), d.id).toBeLessThan(1.5);
+    }
+    expect(navClear(map, { x: -170, z: 0 }, { x: 170, z: 0 })).toBe(true); // a avenida é reta e livre
+  });
+
+  it('partida só de bots na cidade: saem da sede, dominam lugares e brigam', () => {
+    const m = createMatch('t', 7, 60 * 120, 'briga', 'cidade');
+    const brains = [];
+    for (const team of [0, 1] as const)
+      for (let i = 0; i < MATCH.teamSize; i++) {
+        const id = `bot-${team}-${i}`;
+        addPlayer(m, { id, nick: id, team, bot: true });
+        brains.push(createBrain(id, 7 * 100 + team * 10 + i));
+      }
+    let worst = 0;
+    for (let t = 0; t < 60 * 120; t++) {
+      const inputs: Record<string, PlayerInput> = {};
+      for (const b of brains) inputs[b.id] = botInput(m, b);
+      const t0 = performance.now();
+      stepMatch(m, inputs);
+      worst = Math.max(worst, performance.now() - t0);
+    }
+    expect(m.points.filter((p) => p.owner !== null).length).toBeGreaterThanOrEqual(2);
+    expect(m.score[0] + m.score[1]).toBeGreaterThan(0);
+    expect(worst).toBeLessThan(40);
+  });
+});

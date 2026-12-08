@@ -1,5 +1,6 @@
 import type { TraverseKind } from './combat/fsm';
 import type { TeamSide, TraverseConstants, Vec2, Vec3 } from './combat/types';
+import { generateCity } from './city';
 import { nextRandom } from './rng';
 
 // Mapa: estacionamento do Castelão (o estádio fica ao norte, atrás da grade, só de cenário),
@@ -25,7 +26,9 @@ export interface Box {
   hd: number;
   /** Altura, só para renderização. */
   h: number;
-  kind: 'carro' | 'onibus' | 'barraca' | 'muro' | 'grade' | 'estadio' | 'galpao' | 'movel' | 'quiosque' | 'barreira';
+  kind: 'carro' | 'onibus' | 'barraca' | 'muro' | 'grade' | 'estadio' | 'galpao' | 'movel' | 'quiosque' | 'barreira' | 'predio' | 'casa' | 'marco' | 'sucata' | 'jangada' | 'agua' | 'banco';
+  /** Marco da cidade (kind 'marco'): qual peça o cliente desenha. */
+  marco?: 'coluna' | 'catedral' | 'mercado' | 'iracema' | 'dragao' | 'loja' | 'bomba' | 'trave';
   /** Só colide (o cliente desenha a peça de outro jeito, ex.: as fatias do estádio oval). */
   hidden?: boolean;
   /** Móvel da sede: qual peça (o cliente desenha; aqui só colide). */
@@ -53,6 +56,8 @@ export interface Rect {
 /** Sede = galpão entrável. */
 export interface SedeDef {
   team: TeamSide;
+  /** Lado do fundo do galpão em X (-1 = fundo a oeste, portão grande virado para leste). */
+  side: -1 | 1;
   /** Ponto de spawn (fundo do galpão). */
   spawn: Vec2;
   /** Onde fica o bandeirão. */
@@ -125,6 +130,34 @@ export interface GameMap {
   controlPoints: ControlPointDef[];
   /** Vagas pintadas no chão (só renderização). */
   spots: Vec2[];
+  /** Cidade: pisos (só renderização). */
+  ground?: { kind: GroundKind; x: number; z: number; hw: number; hd: number }[];
+  /** Cidade: peças só de cenário, sem colisão (coberturas, toldos, árvores, bancos...). */
+  decor?: Decor[];
+  /** Cidade: grafo de ruas para os bots (nós e próximo salto do menor caminho). */
+  nav?: NavGraph;
+}
+
+export type GroundKind = 'asfalto' | 'calcada' | 'areia' | 'grama' | 'agua' | 'praca' | 'terra' | 'concreto';
+
+export interface Decor {
+  kind: 'cobertura' | 'toldo' | 'arvore' | 'guarda-sol' | 'pier' | 'faixa-pedestre' | 'placa';
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+  h: number;
+  color?: string;
+  /** Giro em Y (rad). */
+  rot?: number;
+}
+
+export interface NavGraph {
+  nodes: Vec2[];
+  /** next[a][b]: próximo nó saindo de a para chegar em b (-1 = sem caminho). */
+  next: number[][];
+  /** dist[a][b]: comprimento do menor caminho (m). */
+  dist: number[][];
 }
 
 const CAR_COLORS = ['#c0c4cc', '#1d1f24', '#f2f2f2', '#8b1e2d', '#1f3f7a', '#5d6670', '#a8742a', '#2e5e3e', '#d9cfb6'];
@@ -141,12 +174,13 @@ export function isMatchSize(v: unknown): v is MatchSize {
   return MATCH_SIZES.includes(v as MatchSize);
 }
 
-/** Estacionamento em 3 tamanhos: o médio (150 × 80 m) é o 10×10 original. */
-export type MapSize = 'pequeno' | 'medio' | 'grande';
+/** Estacionamento em 3 tamanhos (o médio, 150 × 80 m, é o 10×10 original) e a cidade (350 × 180 m). */
+export type MapSize = 'pequeno' | 'medio' | 'grande' | 'cidade';
 export const MAP_SIZES: Record<MapSize, { halfW: number; halfD: number }> = {
   pequeno: { halfW: 56, halfD: 26 },
   medio: { halfW: 75, halfD: 40 },
   grande: { halfW: 110, halfD: 55 },
+  cidade: { halfW: 175, halfD: 90 },
 };
 
 /** 1×1 e 5×5 no pequeno, 10×10 no médio, 20×20 no grande. */
@@ -159,8 +193,11 @@ export const GALPAO = { hw: 12, hd: 10, wall: 0.3, height: 6, frontDoor: 7, side
 
 function galpao(team: TeamSide, boxes: Box[], halfW: number): SedeDef {
   const side = team === 0 ? -1 : 1;
-  const cx = side * (halfW - GALPAO.hw - 3); // ±60 no médio
-  const cz = 0;
+  return galpaoAt(team, boxes, side * (halfW - GALPAO.hw - 3), 0, side); // ±60 no médio
+}
+
+/** Galpão com centro em (cx, cz) e o fundo do lado `side` em X (portão grande virado para o outro lado). */
+export function galpaoAt(team: TeamSide, boxes: Box[], cx: number, cz: number, side: -1 | 1): SedeDef {
   const { hw, hd, wall: t, height: h } = GALPAO;
   const [wallColor] = TEAM_COLORS[team] ?? ['#777', '#999'];
   const add = (x: number, z: number, bhw: number, bhd: number) => boxes.push({ x, z, hw: bhw, hd: bhd, h, kind: 'galpao', color: wallColor, team });
@@ -189,6 +226,7 @@ function galpao(team: TeamSide, boxes: Box[], halfW: number): SedeDef {
   for (const sz of [-1, 1]) movel(front + side * 1.6, cz + sz * (hd - 1.4), 0.7, 0.7, 1.2, 'engradados');
   return {
     team,
+    side,
     // Spawn entre o centro e o fundo: a câmera (atrás do jogador, olhando para o portão) cabe lá dentro.
     spawn: { x: cx + side * 4, z: cz },
     flag: { x: cx - side * 1, z: cz },
@@ -202,6 +240,7 @@ function galpao(team: TeamSide, boxes: Box[], halfW: number): SedeDef {
 }
 
 export function generateMap(seed: number, size: MapSize = 'medio'): GameMap {
+  if (size === 'cidade') return generateCity(seed);
   const rng = { seed };
   const rand = () => nextRandom(rng);
   const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)] as T;

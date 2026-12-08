@@ -7,6 +7,7 @@ import type { TeamSide, Vec2 } from './combat/types';
 import { DEFAULT_COMBAT_DATA } from './combat/weapons';
 import { type ControlPointDef, findTraverse, inDominacao, inRect, type Rect } from './map';
 import { type ControlPointState, type MatchState, matchBuy } from './match';
+import { navWaypoint } from './city';
 import { nextRandom } from './rng';
 
 // IA simples com máquina de estados: perseguir, atacar, bloquear ao ver um startup,
@@ -41,6 +42,8 @@ export interface BotBrain {
   lane: number;
   /** Ponto de controle preferido (0 = A, 1 = B, 2 = C): espalha o time pelos três. */
   pointPref: number;
+  /** Cidade: rota cacheada (destino, próximo ponto e quando foi calculada). */
+  nav?: { to: Vec2; wp: Vec2; tick: number };
 }
 
 const WISHLISTS = [
@@ -188,7 +191,8 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
   }
   if (brain.strafe !== 0 && rand() < 0.02) brain.strafe = 0;
 
-  const moveTo = (p: Vec2, away = false): Pick<PlayerInput, 'moveX' | 'moveZ'> => {
+  const moveTo = (goal: Vec2, away = false): Pick<PlayerInput, 'moveX' | 'moveZ'> => {
+    const p = away ? goal : route(m, brain, self.pos, goal);
     let dx = p.x - self.pos.x;
     let dz = p.z - self.pos.z;
     if (away) {
@@ -444,6 +448,17 @@ function rectsDist(area: readonly Rect[], p: Vec2): number {
 
 function nearestEnemyPos(enemies: { pos: Vec2 }[], from: Vec2): Vec2 | undefined {
   return [...enemies].sort((a, b) => dist(a.pos, from) - dist(b.pos, from))[0]?.pos;
+}
+
+/** Cidade: segue as ruas (grafo de navegação), recalculando a cada ~20 ticks ou quando o destino muda. */
+function route(m: MatchState, brain: BotBrain, from: Vec2, to: Vec2): Vec2 {
+  if (!m.map.nav) return to;
+  const n = brain.nav;
+  const tick = m.sim.tick;
+  if (n && tick - n.tick < 20 && dist(n.to, to) < 3 && dist(from, n.wp) > 1.2) return n.to === n.wp ? to : n.wp;
+  const wp = navWaypoint(m.map, from, to);
+  brain.nav = { to, wp, tick };
+  return wp;
 }
 
 function waypoint(m: MatchState, from: Vec2, to: Vec2): Vec2 {

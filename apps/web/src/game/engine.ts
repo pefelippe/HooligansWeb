@@ -664,9 +664,14 @@ export class GameEngine {
       if (g) {
         g.fillStyle = '#1b1f26';
         g.fillRect(0, 0, BW, BH);
+        const GROUND: Record<string, string> = { asfalto: '#23272e', calcada: '#33363b', areia: '#5a5038', grama: '#2b3d2a', agua: '#1d3a52', praca: '#3c3a36', terra: '#3d3226', concreto: '#2a2d32' };
+        for (const r of map.ground ?? []) {
+          g.fillStyle = GROUND[r.kind] ?? '#222';
+          g.fillRect(bx(r.x - r.hw), bz(r.z + r.hd), r.hw * 2 * sx, r.hd * 2 * sz);
+        }
         for (const box of map.boxes) {
-          if (box.kind === 'estadio' || box.kind === 'muro' || box.kind === 'grade') continue;
-          g.fillStyle = box.kind === 'carro' ? '#3a404b' : box.kind === 'onibus' ? '#59606c' : '#6b5536';
+          if (box.kind === 'estadio' || box.kind === 'muro' || box.kind === 'grade' || box.kind === 'agua') continue;
+          g.fillStyle = box.kind === 'carro' ? '#3a404b' : box.kind === 'onibus' ? '#59606c' : box.kind === 'predio' || box.kind === 'casa' ? '#4d5260' : box.kind === 'marco' ? '#8a7a5a' : '#6b5536';
           g.fillRect(bx(box.x - box.hw), bz(box.z + box.hd), box.hw * 2 * sx, box.hd * 2 * sz);
         }
         g.fillStyle = '#2a2f38';
