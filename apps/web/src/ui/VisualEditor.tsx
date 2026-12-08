@@ -7,12 +7,22 @@ const LABELS: Record<VisualKey, string> = {
   corCabelo: 'Cor do cabelo',
   barba: 'Barba',
   corBarba: 'Cor da barba',
-  camisa: 'Camisa',
-  acessorio: 'Acessório',
+  camisa: 'Camisa (cor da torcida)',
+  chapeu: 'Chapéu',
+  corChapeu: 'Cor do chapéu',
+  oculos: 'Óculos',
+  pescoco: 'No pescoço',
   sobrancelha: 'Sobrancelha',
   pintura: 'Pintura de torcida',
-  corTenis: 'Tênis',
-  extra: 'Extra',
+  corTenis: 'Cor do calçado',
+  extra: 'Costas e cintura',
+  baixo: 'Parte de baixo',
+  corBaixo: 'Cor',
+  estampaBaixo: 'Estampa',
+  meia: 'Meia',
+  calcado: 'Calçado',
+  mao: 'Nas mãos',
+  corMao: 'Cor',
 };
 
 const metros = (cm: number) => `${(cm / 100).toFixed(2).replace('.', ',')} m`;
@@ -28,9 +38,12 @@ const ALTURA_PRESETS = [115, 150, 170, 185, 200];
 /** Abas do editor; a prévia aproxima no rosto fora da aba do corpo. */
 export const VISUAL_TABS = [
   { id: 'corpo', nome: 'Corpo', ranges: ['altura', 'peso', 'musculo'], keys: ['pele'], head: false },
-  { id: 'cabelo', nome: 'Cabelo', ranges: [], keys: ['cabelo', 'corCabelo', 'acessorio'], head: true },
-  { id: 'rosto', nome: 'Rosto', ranges: [], keys: ['barba', 'corBarba', 'sobrancelha', 'pintura'], head: true },
-  { id: 'roupa', nome: 'Roupa', ranges: [], keys: ['camisa', 'corTenis', 'extra'], head: false },
+  { id: 'cabelo', nome: 'Cabelo', ranges: [], keys: ['cabelo', 'corCabelo'], head: true },
+  { id: 'rosto', nome: 'Rosto', ranges: [], keys: ['barba', 'corBarba', 'sobrancelha', 'pintura', 'oculos'], head: true },
+  { id: 'cabeca', nome: 'Cabeça', ranges: [], keys: ['chapeu', 'corChapeu'], head: true },
+  { id: 'cima', nome: 'Cima', ranges: [], keys: ['camisa', 'pescoco', 'extra'], head: false },
+  { id: 'baixo', nome: 'Baixo', ranges: [], keys: ['baixo', 'corBaixo', 'estampaBaixo', 'meia', 'calcado', 'corTenis'], head: false },
+  { id: 'maos', nome: 'Mãos', ranges: [], keys: ['mao', 'corMao'], head: false },
 ] as const satisfies readonly { id: string; nome: string; ranges: readonly VisualRangeKey[]; keys: readonly VisualKey[]; head: boolean }[];
 export type VisualTab = (typeof VISUAL_TABS)[number]['id'];
 /** Enquadramento da prévia para a aba: rosto nas abas de cabeça, corpo inteiro nas outras. */
@@ -71,9 +84,14 @@ export function VisualEditor({ visual, onChange, tab, onTab, level }: Props) {
       <div className="ve-main">
         <div className="ve-head">
           <h2>{t.nome}</h2>
-          <button type="button" className="slant" onClick={() => onChange(clampVisual(randomVisual(Math.floor(Math.random() * 2 ** 31)), level))}>
-            Sortear
-          </button>
+          <div className="ve-rand">
+            <button type="button" className="slant" onClick={() => onChange(clampVisual(randomVisual(Math.floor(Math.random() * 2 ** 31)), level))}>
+              Sortear
+            </button>
+            <button type="button" className="slant" onClick={() => onChange(clampVisual(randomVisual(Math.floor(Math.random() * 2 ** 31), { zoeira: true }), level))}>
+              Sortear zoeira
+            </button>
+          </div>
         </div>
       <div className="ve-scroll">
         {t.ranges.map((k) => {

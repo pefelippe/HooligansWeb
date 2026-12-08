@@ -456,7 +456,7 @@ export class CharacterView {
       else if (v.barba === 'lenhador') this.buildBeardVolume(FACE_GLTF, beard, 1.45);
       else if (v.barba === 'bigodao') this.buildMustache(FACE_GLTF, beard, 1.8);
       this.buildHeadwear(v, FACE_GLTF, trimMat);
-      if (v.acessorio === 'corrente') {
+      if (v.pescoco === 'corrente') {
         const gold = mat(0xd4a017);
         this.allMats.push(gold);
         const chain = new THREE.Mesh(new THREE.TorusGeometry(0.085 * build.torso, 0.009, 6, 24), gold);
@@ -522,7 +522,7 @@ export class CharacterView {
       const neck = segment(0.09, 0.05, 0.055, skin);
       neck.position.y = 0.6;
       this.spine.add(torso, collar, neck);
-      if (v.acessorio === 'corrente') {
+      if (v.pescoco === 'corrente') {
         const gold = mat(0xd4a017);
         this.allMats.push(gold);
         const chain = new THREE.Mesh(new THREE.TorusGeometry(0.1 * build.torso, 0.012, 6, 20), gold);
@@ -958,7 +958,7 @@ export class CharacterView {
   private buildHeadwear(v: CharacterVisual, f: Face, trimMat: THREE.Material): void {
     const { c, r } = f;
     const add = (...o: THREE.Object3D[]) => this.head.add(...o);
-    if (v.acessorio === 'bone') {
+    if (v.chapeu === 'bone') {
       // Boné na cor da torcida, aba e botão na cor secundária.
       const crown = this.shell(f, this.shirtMat, 1.1, 0.5, 0.18);
       const brimG = new THREE.CylinderGeometry(0.085, 0.085, 0.01, 18, 1, false, -Math.PI / 2, Math.PI);
@@ -970,14 +970,14 @@ export class CharacterView {
       button.position.set(0, c.y + r.y * 1.1, c.z);
       brim.castShadow = true;
       add(crown, brim, button);
-    } else if (v.acessorio === 'touca') {
+    } else if (v.chapeu === 'touca') {
       const wool = this.shell(f, this.shirtMat, 1.1, 0.56, 0.12);
       const fold = new THREE.Mesh(new THREE.TorusGeometry(1, 0.13, 8, 24), trimMat);
       fold.rotation.x = Math.PI / 2 - 0.12;
       fold.scale.set(r.x * 1.03, r.z * 1.05, 0.12);
       fold.position.set(0, c.y + r.y * 0.12, c.z);
       add(wool, fold);
-    } else if (v.acessorio === 'bandana') {
+    } else if (v.chapeu === 'bandana') {
       const cloth = mat(0xc1121f);
       this.allMats.push(cloth);
       // Faixa na testa, mais alta na frente; nó atrás com as pontas.
@@ -995,7 +995,7 @@ export class CharacterView {
         end.rotation.z = side * 0.3;
         add(end);
       }
-    } else if (v.acessorio === 'oculos') {
+    } else if (v.oculos === 'escuro') {
       const frame = mat(0x0b0b0b);
       this.allMats.push(frame);
       const lensG = new THREE.BoxGeometry(0.038, 0.022, 0.008);

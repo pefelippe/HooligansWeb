@@ -338,3 +338,4 @@
 .screen .icon-btn.snd { font-size: 20px; font-weight: 900; position: relative; }
 .screen .icon-btn.snd.off { opacity: 0.55; }
 .screen .icon-btn.snd.off::after { content: ''; position: absolute; left: 10px; right: 10px; top: 50%; height: 2px; background: currentColor; transform: rotate(-45deg); }
+.ve-rand { display: flex; gap: 8px; }
