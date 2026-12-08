@@ -116,6 +116,7 @@ export class GameEngine {
   private readonly views = new Map<string, CharacterView>();
   /** Nick+visual com que cada boneco foi montado: muda no roster = monta de novo. */
   private readonly viewKeys = new Map<string, string>();
+  private modelsReady = false;
   private roster: Record<string, RosterEntry> = {};
   private welcome: Welcome | null = null;
   private raf = 0;
@@ -173,7 +174,8 @@ export class GameEngine {
     ticket: string,
     private readonly cb: EngineCallbacks,
   ) {
-    void loadVrmModel(); // carrega o fighter.glb também (os clipes vêm dele)
+    // Carrega o fighter.glb também (os clipes vêm dele). Bonecos só depois: sem trocar de modelo na frente do jogador.
+    void loadVrmModel().then(() => (this.modelsReady = true));
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.setPixelRatio(QUALITY_LEVELS[0].pixelRatio);
     this.renderer.shadowMap.enabled = true;
@@ -1103,6 +1105,11 @@ export class GameEngine {
         this.scene.remove(v.root);
         v.dispose();
         v = undefined;
+      }
+      // Sem modelo final ou sem roster (nick e visual), ainda não monta: evita o boneco trocar de cara na hora.
+      if (!v && (!this.modelsReady || !r)) {
+        if (f.id === you) me = f;
+        continue;
       }
       if (!v) {
         v = new CharacterView(f.id, f.team, r?.nick ?? '…', f.id === you, f.team === this.welcome.team, r?.visual);

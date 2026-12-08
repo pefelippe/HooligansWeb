@@ -2,7 +2,7 @@ import { type CharacterVisual, createSim, type FighterSnapshot, type TeamSide, t
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { CharacterView } from '../game/character';
-import { fighterAsset, loadFighterModel } from '../game/fighterModel';
+import { fighterAsset } from '../game/fighterModel';
 import { loadVrmModel, vrmAsset } from '../game/vrmFighter';
 
 interface Props {
@@ -36,16 +36,16 @@ export function CharacterPreview({ team, visual, facing, className, still, frami
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stage = useRef<Stage | null>(null);
   const yaw = useRef(facing ?? 0.5);
-  const spin = useRef(facing === undefined);
   const dragging = useRef<number | null>(null);
   const frame = useRef(BODY);
   frame.current = framing === 'head' ? headFrame(visual.altura) : BODY;
   const modelKey = () => (vrmAsset() ? 'vrm' : fighterAsset() ? 'glb' : '');
-  const [model, setModel] = useState(modelKey);
+  // null = modelos ainda carregando: não monta nada, senão o boneco provisório pisca antes do seu.
+  const [model, setModel] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
-    void loadFighterModel().then(() => live && setModel(modelKey()));
+    // loadVrmModel espera o fighter.glb e termina com o modelo final (VRM, glTF ou nenhum).
     void loadVrmModel().then(() => live && setModel(modelKey()));
     return () => {
       live = false;
@@ -90,7 +90,6 @@ export function CharacterPreview({ team, visual, facing, className, still, frami
       raf = requestAnimationFrame(tick);
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
-      if (dragging.current === null && spin.current) yaw.current += dt * 0.6;
       const k = 1 - Math.exp(-dt * 8);
       camera.position.lerp(frame.current.pos, k);
       camera.lookAt(look.lerp(frame.current.look, k));
@@ -114,7 +113,7 @@ export function CharacterPreview({ team, visual, facing, className, still, frami
   const visualKey = JSON.stringify(visual);
   useEffect(() => {
     const st = stage.current;
-    if (!st) return;
+    if (!st || model === null) return;
     const view = new CharacterView('preview', team, '', true, true, JSON.parse(visualKey) as CharacterVisual);
     st.scene.add(view.root);
     st.view = view;
