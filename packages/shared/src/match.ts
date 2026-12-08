@@ -28,6 +28,8 @@ export const CONTROL = {
   scoreEveryTicks: 600,
   /** Recompensa de quem estava na praça na captura. */
   captureMoney: 100,
+  /** Renda: a cada 10 s, cada dominação do time paga isto a todo mundo do time. */
+  incomePerPoint: 30,
   captureRaca: 10,
 } as const;
 
@@ -111,6 +113,8 @@ export interface MatchState {
   points: ControlPointState[];
   /** Capturas por jogador. */
   playerCaptures: Record<string, number>;
+  /** O local que cada time está dominando agora (um por vez); null = livre. */
+  capturing: PerTeam<ControlPointDef['id'] | null>;
   /** null = sem fim (cidade da fila rápida: gente entra e sai, o placar segue). */
   endsAtTick: number | null;
   phase: 'playing' | 'ended';
@@ -126,7 +130,9 @@ export interface MatchState {
 
 export type PointEvent =
   | { type: 'pointCaptured'; tick: number; point: ControlPointDef['id']; team: TeamSide; by: string[] }
-  | { type: 'pointLost'; tick: number; point: ControlPointDef['id']; team: TeamSide };
+  | { type: 'pointLost'; tick: number; point: ControlPointDef['id']; team: TeamSide }
+  /** Renda das dominações: `amount` por pessoa do time. */
+  | { type: 'income'; tick: number; team: TeamSide; amount: number; points: number };
 
 export type FlagEvent =
   | { type: 'flagTaken'; tick: number; team: TeamSide; by: string }
@@ -165,6 +171,7 @@ export function createMatch(id: string, seed: number, durationTicks: number | nu
     pointScore: perTeam(),
     captures: perTeam(),
     flags: [flag(0), flag(1)],
+    capturing: perTeam<ControlPointDef['id'] | null>(() => null),
     points: map.controlPoints.map((cp) => ({ id: cp.id, owner: null, capTeam: null, progress: 0, contested: false })),
     playerCaptures: {},
     endsAtTick: durationTicks,
@@ -349,19 +356,30 @@ export function stepMatch(m: MatchState, inputs: Readonly<Record<string, PlayerI
   return events;
 }
 
-/** Dominações: captura, disputa, neutralização e placar a cada 10 s. */
+/**
+ * Dominações: captura, disputa, neutralização, placar e renda a cada 10 s. Cada time domina um local
+ * por vez (`capturing`): o primeiro em que começou a encher; solta quando captura ou sai de lá.
+ */
 function stepPoints(m: MatchState, events: MatchEvent[]): void {
   const s = m.sim;
   const raca = DEFAULT_COMBAT_DATA.constants.raca.max;
+  const presentAt = perTeam<Set<string>>(() => new Set());
   m.points.forEach((p, i) => {
     const def = m.map.controlPoints[i];
     if (!def) return;
     const inside = perTeam<Fighter[]>(() => []);
     for (const f of s.fighters) if (!f.vehicle && isStanding(f) && inDominacao(f.pos, def)) inside[f.team].push(f);
     const present = TEAMS.filter((t) => inside[t].length > 0);
+    for (const t of present) presentAt[t].add(p.id);
     p.contested = present.length > 1;
     if (present.length !== 1) return;
     const team = present[0] as TeamSide;
+    // Tomar (ou neutralizar) local que não é seu: só um por vez.
+    if (p.owner !== team) {
+      const lock = m.capturing[team];
+      if (lock !== null && lock !== p.id) return;
+      m.capturing[team] = p.id;
+    }
     const rate = Math.min(CONTROL.maxSpeedup, 1 + 0.5 * (inside[team].length - 1)) / CONTROL.captureTicks;
     if (p.owner === team) {
       // Recupera a própria barra.
@@ -380,6 +398,7 @@ function stepPoints(m: MatchState, events: MatchEvent[]): void {
       p.progress = Math.min(1, p.progress + rate);
       if (p.progress >= 1) {
         p.owner = team;
+        m.capturing[team] = null;
         for (const f of inside[team]) {
           f.money = addMoney(f.money, CONTROL.captureMoney);
           f.raca = Math.min(raca, f.raca + CONTROL.captureRaca);
@@ -388,11 +407,24 @@ function stepPoints(m: MatchState, events: MatchEvent[]): void {
       }
     }
   });
+  // Saiu do local (ou perdeu todo mundo lá dentro): o time fica livre para dominar outro.
+  for (const t of TEAMS) {
+    const lock = m.capturing[t];
+    if (lock !== null && !presentAt[t].has(lock)) m.capturing[t] = null;
+  }
   if (s.tick % CONTROL.scoreEveryTicks === 0) {
+    const owned = perTeam();
     for (const p of m.points) {
       if (p.owner === null) continue;
       m.score[p.owner]++;
       m.pointScore[p.owner]++;
+      owned[p.owner]++;
+    }
+    for (const t of TEAMS) {
+      if (!owned[t]) continue;
+      const amount = owned[t] * CONTROL.incomePerPoint;
+      for (const f of s.fighters) if (f.team === t) f.money = addMoney(f.money, amount);
+      events.push({ type: 'income', tick: s.tick, team: t, amount, points: owned[t] });
     }
   }
 }

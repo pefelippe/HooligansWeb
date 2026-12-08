@@ -448,6 +448,12 @@ export class GameEngine {
           if (mine) this.fireworks(3);
           break;
         }
+        case 'income':
+          if (e.team === this.welcome?.team) {
+            feed(`+$${e.amount} de renda (${e.points} ${e.points === 1 ? 'dominação' : 'dominações'})`, true);
+            playSound('buy', { volume: 0.35 });
+          }
+          break;
         case 'pointLost':
           feed(`${e.team === this.welcome?.team ? 'Seu time perdeu' : 'O rival perdeu'} ${this.dominacao(e.point)}`, e.team === this.welcome?.team);
           break;
@@ -595,7 +601,7 @@ export class GameEngine {
     this.prev.set(f.id, { move: f.state === 'attack' ? f.move : null, stateTick: f.stateTick, y: f.y, air: f.airborne, step, state: f.state });
   }
 
-  private contextHints(me: FighterSnapshot | null, fighters: FighterSnapshot[], points: MatchSnapshotInfo['points'] = []): { prompts: string[]; warnings: string[] } {
+  private contextHints(me: FighterSnapshot | null, fighters: FighterSnapshot[], points: MatchSnapshotInfo['points'] = [], capturing?: MatchSnapshotInfo['capturing']): { prompts: string[]; warnings: string[] } {
     const prompts: string[] = [];
     const warnings: string[] = [];
     const c = DEFAULT_CONSTANTS;
@@ -610,8 +616,10 @@ export class GameEngine {
     const cp = this.map?.controlPoints.find((p) => inDominacao(me.pos, p));
     const st = cp && points.find((p) => p.id === cp.id);
     if (cp && st) {
+      const busy = capturing?.[me.team] ?? null;
       if (st.contested) warnings.push(`${cp.nome} em disputa: tire o rival daí`);
       else if (st.owner === me.team && st.progress >= 1) prompts.push(`${cp.nome} é do seu time`);
+      else if (st.owner !== me.team && busy !== null && busy !== cp.id) warnings.push(`Seu time já está dominando ${this.dominacao(busy)}: um local por vez`);
       else if (st.capTeam === me.team) prompts.push(`Dominando ${cp.nome}: ${Math.round(st.progress * 100)}%`);
       else prompts.push(`Neutralizando ${cp.nome}: ${Math.round((1 - st.progress) * 100)}%`);
     }
@@ -1242,7 +1250,7 @@ export class GameEngine {
               quality: this.quality.level,
             }
           : null,
-        ...this.contextHints(me, sample.fighters, sample.match.points),
+        ...this.contextHints(me, sample.fighters, sample.match.points, sample.match.capturing),
         muted: isMuted(),
         musicOn: isMusicOn(),
       });

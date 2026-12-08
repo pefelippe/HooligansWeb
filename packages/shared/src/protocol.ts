@@ -166,6 +166,8 @@ export interface MatchSnapshotInfo {
   points: Pick<ControlPointState, 'id' | 'owner' | 'capTeam' | 'progress' | 'contested'>[];
   /** Parte do placar que veio dos pontos. */
   pointScore: PerTeam;
+  /** O local que cada time está dominando agora (um por vez). */
+  capturing: MatchState['capturing'];
   /** Carros dirigíveis (cidade); destruídos vêm com `dead`. */
   cars?: { id: string; x: number; z: number; yaw: number; speed: number; hp: number; color: string; seats: (string | null)[]; dead: boolean }[];
 }
@@ -180,6 +182,7 @@ export function toMatchInfo(m: MatchState, ticksLeft: number | null): MatchSnaps
     respawnTicks: m.sim.respawnTicks,
     points: m.points.map((p) => ({ id: p.id, owner: p.owner, capTeam: p.capTeam, progress: Math.round(p.progress * 1000) / 1000, contested: p.contested })),
     pointScore: m.pointScore,
+    capturing: m.capturing,
     ...(m.cars.length ? { cars: m.cars.map((c) => ({ id: c.id, x: r2(c.pos.x), z: r2(c.pos.z), yaw: r2(c.yaw), speed: r2(c.speed), hp: Math.max(0, Math.round(c.hp)), color: c.color, seats: c.seats, dead: c.deadUntil > 0 })) } : {}),
   };
 }

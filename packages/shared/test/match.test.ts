@@ -414,6 +414,43 @@ describe('dominações (briga)', () => {
     expect(m.pointScore[0]).toBeGreaterThanOrEqual(3);
   });
 
+  it('o time domina um local por vez: o segundo não enche até soltar o primeiro', () => {
+    const { m, b } = atB([{ id: 'a', team: 0 }]);
+    const other = m.map.controlPoints.find((d) => d.id !== 'avenida')!;
+    run(m, 30); // a avenida começou primeiro
+    const c = addPlayer(m, { id: 'c', nick: 'c', team: 0, bot: false });
+    c.pos = { ...other.label };
+    c.protectedUntil = 0;
+    run(m, 60);
+    const second = m.points.find((p) => p.id === other.id)!;
+    expect(m.capturing[0]).toBe('avenida');
+    expect(b.progress).toBeGreaterThan(0);
+    expect(second.progress).toBe(0);
+    // Quem estava na avenida sai: a trava solta e o outro local começa a encher.
+    m.sim.fighters.find((f) => f.id === 'a')!.pos = { x: 300, z: 0 };
+    run(m, 60);
+    expect(m.capturing[0]).toBe(other.id);
+    expect(second.progress).toBeGreaterThan(0);
+    // Capturou: solta.
+    run(m, CONTROL.captureTicks + 2);
+    expect(second.owner).toBe(0);
+    expect(m.capturing[0]).toBeNull();
+  });
+
+  it('cada dominação paga renda ao time inteiro a cada 10 s', () => {
+    const { m } = atB([{ id: 'a', team: 0 }]);
+    const mate = addPlayer(m, { id: 'm', nick: 'm', team: 0, bot: true });
+    mate.pos = { x: 300, z: 0 };
+    const rival = addPlayer(m, { id: 'r', nick: 'r', team: 1, bot: true });
+    rival.pos = { x: -300, z: 0 };
+    run(m, CONTROL.captureTicks + 2);
+    const [mateBefore, rivalBefore] = [mate.money, rival.money];
+    const ev = run(m, CONTROL.scoreEveryTicks);
+    expect(mate.money - mateBefore).toBe(CONTROL.incomePerPoint);
+    expect(rival.money).toBe(rivalBefore);
+    expect(ev.find((e) => e.type === 'income')).toMatchObject({ team: 0, amount: CONTROL.incomePerPoint, points: 1 });
+  });
+
   it('fora da área não captura (dominação é o lugar, não um raio)', () => {
     const { m, b } = atB([{ id: 'a', team: 0 }]);
     const d = m.map.controlPoints.find((x) => x.id === 'avenida')!;

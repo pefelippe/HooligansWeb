@@ -436,6 +436,10 @@ function pointGoal(m: MatchState, team: TeamSide, home: Vec2, pref: number): { p
   const all = m.map.controlPoints.map((d, i) => ({ d, st: m.points[i] })).filter((x): x is { d: ControlPointDef; st: ControlPointState } => !!x.st);
   const pts = all.sort((a, b) => dist(a.d.label, home) - dist(b.d.label, home));
   const notOurs = (x: (typeof pts)[number]) => x.st.owner !== team || x.st.contested || x.st.progress < 1;
+  // O time só domina um local por vez: quem está livre vai ajudar no que já começou.
+  const busy = m.capturing[team];
+  const current = busy === null ? undefined : pts.find((x) => x.d.id === busy);
+  if (current) return { pos: current.d.label, area: current.d.area };
   const preferred = pts[pref % Math.max(1, pts.length)];
   const pick = preferred && notOurs(preferred) ? preferred : (pts.filter(notOurs).sort((a, b) => Math.abs(pts.indexOf(a) - pref) - Math.abs(pts.indexOf(b) - pref))[0] ?? preferred);
   return pick && { pos: pick.d.label, area: pick.d.area };
