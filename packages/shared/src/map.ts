@@ -304,6 +304,74 @@ export function inRect(p: Vec2, r: Rect): boolean {
   return Math.abs(p.x - r.x) <= r.hw && Math.abs(p.z - r.z) <= r.hd;
 }
 
+// ------------------------------------------------------------ grade espacial das caixas
+// Com o mapa grande, testar toda caixa a cada passo pesa. A grade devolve só as caixas perto de uma
+// região, **na ordem original do array**: empurrões em sequência e desempates dão o mesmo resultado
+// da busca linear (cliente e servidor precisam bater).
+
+const CELL = 8;
+const CELL_SPAN = 4096;
+interface BoxGrid {
+  n: number;
+  cells: Map<number, number[]>;
+  stamp: Uint32Array;
+  epoch: number;
+}
+const grids = new WeakMap<readonly Box[], BoxGrid>();
+/** Abaixo disso, a busca linear é mais barata que a grade. */
+let gridMin = 48;
+/** Só para testes: força (0) ou desliga (Infinity) a grade. */
+export function setBoxGridThreshold(n: number): void {
+  gridMin = n;
+}
+
+const cellOf = (v: number) => Math.floor(v / CELL);
+const key = (cx: number, cz: number) => (cx + CELL_SPAN / 2) * CELL_SPAN + (cz + CELL_SPAN / 2);
+
+function gridOf(boxes: readonly Box[]): BoxGrid {
+  let g = grids.get(boxes);
+  if (g && g.n === boxes.length) return g;
+  const cells = new Map<number, number[]>();
+  boxes.forEach((b, i) => {
+    for (let cx = cellOf(b.x - b.hw); cx <= cellOf(b.x + b.hw); cx++)
+      for (let cz = cellOf(b.z - b.hd); cz <= cellOf(b.z + b.hd); cz++) {
+        const k = key(cx, cz);
+        const list = cells.get(k);
+        if (list) list.push(i);
+        else cells.set(k, [i]);
+      }
+  });
+  g = { n: boxes.length, cells, stamp: new Uint32Array(boxes.length), epoch: 0 };
+  grids.set(boxes, g);
+  return g;
+}
+
+const ALL: number[] = [];
+/** Índices (em ordem crescente) das caixas que podem tocar o retângulo [x0, x1] × [z0, z1]. */
+function boxesNear(boxes: readonly Box[], x0: number, z0: number, x1: number, z1: number): readonly number[] {
+  if (boxes.length < gridMin) {
+    while (ALL.length < boxes.length) ALL.push(ALL.length);
+    return ALL.length === boxes.length ? ALL : ALL.slice(0, boxes.length);
+  }
+  const g = gridOf(boxes);
+  if (++g.epoch === 0xffffffff) {
+    g.stamp.fill(0);
+    g.epoch = 1;
+  }
+  const out: number[] = [];
+  for (let cx = cellOf(x0); cx <= cellOf(x1); cx++)
+    for (let cz = cellOf(z0); cz <= cellOf(z1); cz++) {
+      const list = g.cells.get(key(cx, cz));
+      if (!list) continue;
+      for (const i of list) {
+        if (g.stamp[i] === g.epoch) continue;
+        g.stamp[i] = g.epoch;
+        out.push(i);
+      }
+    }
+  return out.sort((a, b) => a - b);
+}
+
 /**
  * Fração [0, 1] do segmento a→b até o primeiro obstáculo (caixas do chão até `h`); 1 = livre.
  * Usado pela câmera para não atravessar paredes.
@@ -311,7 +379,8 @@ export function inRect(p: Vec2, r: Rect): boolean {
 export function segmentBoxHit(boxes: readonly Box[], a: Vec3, b: Vec3): number {
   const d = { x: b.x - a.x, y: b.y - a.y, z: b.z - a.z };
   let best = 1;
-  for (const box of boxes) {
+  for (const i of boxesNear(boxes, Math.min(a.x, b.x), Math.min(a.z, b.z), Math.max(a.x, b.x), Math.max(a.z, b.z))) {
+    const box = boxes[i]!;
     let t0 = 0;
     let t1 = best;
     const slabs: [number, number, number, number][] = [
@@ -353,7 +422,10 @@ type Solids = Pick<GameMap, 'boxes' | 'circles' | 'halfW' | 'halfD'>;
 /** Altura do chão debaixo do ponto: o topo mais alto alcançável (até `y + STEP_UP`) com o ponto em cima. */
 export function groundHeight(boxes: readonly Box[], p: Vec2, y: number): number {
   let g = 0;
-  for (const b of boxes) if (b.h > g && b.h <= y + STEP_UP && Math.abs(p.x - b.x) <= b.hw && Math.abs(p.z - b.z) <= b.hd) g = b.h;
+  for (const i of boxesNear(boxes, p.x, p.z, p.x, p.z)) {
+    const b = boxes[i]!;
+    if (b.h > g && b.h <= y + STEP_UP && Math.abs(p.x - b.x) <= b.hw && Math.abs(p.z - b.z) <= b.hd) g = b.h;
+  }
   return g;
 }
 
@@ -365,7 +437,11 @@ export function groundHeight(boxes: readonly Box[], p: Vec2, y: number): number 
 export function resolveCircleCollision(pos: Vec2, radius: number, map: Solids, y = 0): number {
   const x0 = pos.x;
   const z0 = pos.z;
-  for (const b of map.boxes) {
+  const near = () => boxesNear(map.boxes, pos.x - radius, pos.z - radius, pos.x + radius, pos.z + radius);
+  let cand: readonly number[] = near();
+  for (let k = 0; k < cand.length; k++) {
+    const i = cand[k]!;
+    const b = map.boxes[i]!;
     if (b.h <= y + STEP_UP) continue;
     // Descarte rápido: longe da caixa.
     if (Math.abs(pos.x - b.x) > b.hw + radius || Math.abs(pos.z - b.z) > b.hd + radius) continue;
@@ -390,6 +466,10 @@ export function resolveCircleCollision(pos: Vec2, radius: number, map: Solids, y
       const p = pushes[0];
       if (p) pos[p.ax] = p.v;
     }
+    // Empurrado: caixas que ficaram perto agora e ainda não foram vistas entram na fila, em ordem.
+    const seen = new Set(cand);
+    const more = near().filter((j) => j > i && !seen.has(j));
+    if (more.length) cand = [...cand.slice(0, k + 1), ...[...cand.slice(k + 1), ...more].sort((x, z) => x - z)];
   }
   for (const c of map.circles) {
     const dx = pos.x - c.x;
@@ -445,7 +525,9 @@ export function findTraverse(map: Solids, p: Vec2, level: number, dir: Vec2, r: 
   let hit: Box | undefined;
   let tIn = Infinity;
   let tOut = 0;
-  for (const b of map.boxes) {
+  const reach = t.probe + r;
+  for (const i of boxesNear(map.boxes, p.x - reach, p.z - reach, p.x + reach, p.z + reach)) {
+    const b = map.boxes[i]!;
     if (b.h <= level + STEP_UP) continue;
     const span = rayBox(p, dir, b, r);
     if (!span || span[0] > t.probe || span[1] < 0 || span[0] >= tIn) continue;

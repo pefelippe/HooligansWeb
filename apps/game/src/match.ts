@@ -26,6 +26,9 @@ import {
 } from '@torcidas/shared';
 
 const SNAPSHOT_EVERY = 2; // 60 Hz de simulação, 30 Hz de snapshot
+/** Interesse: cada cliente recebe aliados, o alvo travado e quem está a até 80 m (sai só a 95 m). */
+const SEE_ENTER = 80;
+const SEE_LEAVE = 95;
 /** Partida grande (sala com mais de 30 lutadores): 20 Hz, o snapshot de 50 passa de 24 KB. */
 const SNAPSHOT_EVERY_BIG = 3;
 const BIG_MATCH = 30;
@@ -66,6 +69,8 @@ export const RECONNECT_TICKS = 60 * 60;
 export class GameMatch {
   readonly state: MatchState;
   private readonly clients = new Map<string, MatchClient>();
+  /** Quem cada cliente está vendo (para a histerese do interesse). */
+  private readonly visible = new Map<string, Set<string>>();
   private readonly inputs = new Map<string, InputQueue>();
   private readonly brains = new Map<string, BotBrain>();
   /** Humanos que caíram: tick até quando a vaga fica reservada. */
@@ -153,6 +158,7 @@ export class GameMatch {
     this.brains.delete(userId);
     const c = this.clients.get(userId);
     this.clients.delete(userId);
+    this.visible.delete(userId);
     this.inputs.delete(userId);
     if (this.state.roster[userId]) removePlayer(this.state, userId);
     c?.close(4009, 'expulso');
@@ -187,6 +193,7 @@ export class GameMatch {
   leave(userId: string, client?: MatchClient): void {
     if (client && this.clients.get(userId) !== client) return;
     this.clients.delete(userId);
+    this.visible.delete(userId);
     this.inputs.delete(userId);
     const r = this.state.roster[userId];
     if (r && !r.bot && this.playing) {
@@ -227,6 +234,22 @@ export class GameMatch {
     this.clients.get(userId)?.send({ t: 'buyResult', ok: r.ok, item, ...(r.ok ? {} : { reason: r.reason }) });
   }
 
+  /** Lutadores que interessam a este cliente: aliados, o alvo travado e quem está perto (com histerese). */
+  private interest(userId: string, self: { team: number; pos: { x: number; z: number }; lockTarget: string | null }, all: ReturnType<typeof toSnapshot>[]): ReturnType<typeof toSnapshot>[] {
+    let seen = this.visible.get(userId);
+    if (!seen) this.visible.set(userId, (seen = new Set()));
+    const out: ReturnType<typeof toSnapshot>[] = [];
+    for (const f of all) {
+      const d = Math.hypot(f.pos.x - self.pos.x, f.pos.z - self.pos.z);
+      const keep = f.team === self.team || f.id === self.lockTarget || d <= SEE_ENTER || (seen.has(f.id) && d <= SEE_LEAVE);
+      if (keep) {
+        seen.add(f.id);
+        out.push(f);
+      } else seen.delete(f.id);
+    }
+    return out;
+  }
+
   private recordHistory(): void {
     const sim = this.state.sim;
     this.history.set(sim.tick, new Map(sim.fighters.map((f) => [f.id, { x: f.pos.x, z: f.pos.z }])));
@@ -249,10 +272,11 @@ export class GameMatch {
     const sim = this.state.sim;
     const every = sim.fighters.length > BIG_MATCH ? SNAPSHOT_EVERY_BIG : SNAPSHOT_EVERY;
     if (sim.tick % every === 0 || !this.playing) {
-      const fighters = sim.fighters.map((f) => toSnapshot(sim, f));
+      const all = sim.fighters.map((f) => toSnapshot(sim, f));
       const match = toMatchInfo(this.state, ticksLeft(this.state));
       for (const c of this.clients.values()) {
         const self = sim.fighters.find((f) => f.id === c.userId);
+        const fighters = self ? this.interest(c.userId, self, all) : all;
         c.send({ t: 'snapshot', tick: sim.tick, ackSeq: this.inputs.get(c.userId)?.ack ?? 0, match, fighters, throws: sim.throwables ?? [], clouds: sim.clouds ?? [], ...(self ? { self } : {}) });
       }
     }

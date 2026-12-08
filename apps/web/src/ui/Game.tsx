@@ -71,6 +71,7 @@ function firstMatches(): boolean {
 export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayAgain }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const minimapRef = useRef<HTMLCanvasElement>(null);
+  const [bigMap, setBigMap] = useState(false);
   const engineRef = useRef<GameEngine | null>(null);
   const [hud, setHud] = useState<HudState | null>(null);
   const [feed, setFeed] = useState<{ id: number; text: string; mine: boolean }[]>([]);
@@ -155,6 +156,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
         if (!open) engine.requestPointerLock();
       },
       onScoreboard: setScoreboard,
+      onBigMap: setBigMap,
       onMenu: () => openMenu(),
       onWheel: (v, commit) => {
         const last = wheelRef.current;
@@ -353,7 +355,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
       </div>
 
       {/* Minimapa e, logo abaixo, o feed de nocautes */}
-      <div className="h-map">
+      <div className={`h-map${bigMap ? ' big' : ''}`}>
         <canvas ref={minimapRef} width={170} height={170} />
         <div className="h-feed">
           {feed.map((f) => (

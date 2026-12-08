@@ -74,6 +74,8 @@ export interface EngineCallbacks {
   onMatchEnd(r: MatchResult): void;
   onToggleShop(): void;
   onScoreboard(show: boolean): void;
+  /** B segurado: mapa inteiro no meio da tela. */
+  onBigMap?(show: boolean): void;
   /** Roda de itens (Z segurado): direção do mouse acumulada; null = fechou (commit = soltou a tecla). */
   onWheel(v: { x: number; y: number } | null, commit: boolean): void;
   /** O jogador soltou o mouse (Esc com pointer lock): abre o menu. */
@@ -154,6 +156,8 @@ export class GameEngine {
   /** Lock-on: um puxão forte do mouse troca de alvo. */
   private flick = { acc: 0, at: 0 };
   private sun: THREE.DirectionalLight | null = null;
+  /** B segurado: minimapa vira o mapa inteiro. */
+  private bigMap = false;
   private quality: QualityState = { level: 0, lowFor: 0 };
   /** Tempo de frame suavizado (ms). */
   private frameMs = 16.7;
@@ -636,17 +640,20 @@ export class GameEngine {
     const c = this.minimap;
     const map = this.map;
     if (!c || !map || !this.welcome) return;
+    // Mostra MINIMAP_VIEW metros em volta de você; com B, o mapa inteiro. O mapa todo é pré-desenhado na escala.
+    const size = this.bigMap ? 640 : 170;
+    if (c.width !== size) c.width = c.height = size;
+    const view = this.bigMap ? Math.max(map.halfW, map.halfD) + 4 : MINIMAP_VIEW;
     const W = c.width;
     const H = c.height;
-    // Mostra MINIMAP_VIEW metros em volta de você; o mapa inteiro é pré-desenhado nessa escala.
-    const sx = W / (MINIMAP_VIEW * 2);
+    const sx = c.width / (view * 2);
     const sz = sx;
     const BW = Math.ceil(map.halfW * 2 * sx);
     const BH = Math.ceil(map.halfD * 2 * sz);
     const bx = (x: number) => (x + map.halfW) * sx;
     const bz = (z: number) => (map.halfD - z) * sz;
-    const ox = W / 2 - bx(me?.pos.x ?? 0);
-    const oz = H / 2 - bz(me?.pos.z ?? 0);
+    const ox = W / 2 - bx(this.bigMap ? 0 : (me?.pos.x ?? 0));
+    const oz = H / 2 - bz(this.bigMap ? 0 : (me?.pos.z ?? 0));
     const px = (x: number) => bx(x) + ox;
     const pz = (z: number) => bz(z) + oz;
     if (!this.minimapBase || this.minimapBase.width !== BW) {
@@ -819,6 +826,11 @@ export class GameEngine {
         this.tabDownAt = performance.now();
         return;
       }
+      if (e.code === 'KeyB') {
+        this.bigMap = true;
+        this.cb.onBigMap?.(true);
+        return;
+      }
       if (e.code === 'KeyZ' && this.inputEnabled) {
         this.wheel = { x: 0, y: 0 };
         this.cb.onWheel(this.wheel, false);
@@ -830,6 +842,10 @@ export class GameEngine {
     });
     on('keyup', (e) => {
       this.keys.delete(e.code);
+      if (e.code === 'KeyB' && this.bigMap) {
+        this.bigMap = false;
+        this.cb.onBigMap?.(false);
+      }
       if (e.code === 'KeyZ' && this.wheel) {
         this.wheel = null;
         this.cb.onWheel(null, true);
@@ -1081,7 +1097,10 @@ export class GameEngine {
     this.fx?.update(dt);
     this.throwFx?.update(dt, this.conn.latest, this.conn.serverTick(now));
     for (const [id, v] of this.views) {
-      if (!seen.has(id)) {
+      // Fora do snapshot: longe (o servidor só manda quem está perto) ou saiu da partida. Longe só
+      // esconde (remontar um boneco VRM a cada vez que alguém cruza a borda pesa); saiu, descarta.
+      v.root.visible = seen.has(id);
+      if (!seen.has(id) && !this.roster[id]) {
         this.scene.remove(v.root);
         v.dispose();
         this.views.delete(id);
@@ -1135,8 +1154,12 @@ export class GameEngine {
       this.camera.position.copy(cam);
       // Sombra: a câmera de sombra (±50 m) acompanha o jogador; o mapa é grande demais para cobrir inteiro.
       if (this.sun) {
-        this.sun.position.set(me.pos.x - 25, 40, me.pos.z - 20);
-        this.sun.target.position.set(me.pos.x, 0, me.pos.z);
+        // Preso à grade de texels da sombra: andando, a borda das sombras não tremula.
+        const texel = (this.sun.shadow.camera.right - this.sun.shadow.camera.left) / this.sun.shadow.mapSize.x;
+        const sx = Math.round(me.pos.x / texel) * texel;
+        const sz = Math.round(me.pos.z / texel) * texel;
+        this.sun.position.set(sx - 25, 40, sz - 20);
+        this.sun.target.position.set(sx, 0, sz);
         this.sun.target.updateMatrixWorld();
       }
       this.camera.lookAt(pivot.x + fwd.x * 3, pivot.y - 0.2, pivot.z + fwd.z * 3);

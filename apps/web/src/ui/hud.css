@@ -49,6 +49,7 @@
 .h-net button { height: 28px; padding: 0 10px; font-size: 11px; font-weight: 600; background: rgba(10, 12, 16, 0.85); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 4px; }
 .h-net button:hover { background: rgba(255, 77, 94, 0.25); }
 @media (max-width: 760px) { .h-map canvas { width: 110px; height: 110px; } }
+.h-map.big canvas { position: fixed; left: 50%; top: 50%; width: min(80vh, 80vw); height: min(80vh, 80vw); transform: translate(-50%, -50%); z-index: 6; }
 
 .h-feed { margin-top: 8px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; max-width: 320px; pointer-events: none; }
 .h-feed div { padding: 5px 10px; font-size: 12px; font-weight: 600; color: var(--text); background: rgba(10, 12, 16, 0.85); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 3px; animation: slidein 0.2s ease-out; }

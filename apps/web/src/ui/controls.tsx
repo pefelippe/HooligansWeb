@@ -22,6 +22,7 @@ export const CONTROLS: [string, string][] = [
   ['Puxão do mouse', 'Trocar alvo travado'],
   ['J', 'Loja'],
   ['V (segure)', 'Olhar para trás'],
+  ['B (segure)', 'Mapa inteiro'],
   ['M · N', 'Efeitos sonoros · música (liga/desliga)'],
   ['H', 'Esconder comandos'],
 ];
@@ -32,7 +33,7 @@ const CONTROL_GROUPS: [string, string[]][] = [
   ['Movimento', ['WASD', 'Shift', 'Espaço', 'C', 'V (segure)']],
   ['Combate', ['Mouse esq.', 'Mouse dir.', 'F', 'E', 'Q', 'R', 'G']],
   ['Itens', ['4', '5', 'Roda', 'Z (segure)', 'J']],
-  ['Time e câmera', ['X', 'Tab', 'Puxão do mouse', 'M · N']],
+  ['Time e câmera', ['X', 'Tab', 'B (segure)', 'Puxão do mouse', 'M · N']],
 ];
 
 /** Lista de atalhos em grupos (pausa da partida e ajuda da home). */

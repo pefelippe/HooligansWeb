@@ -197,9 +197,13 @@ export function buildScene(map: GameMap): { scene: THREE.Scene; sun: THREE.Direc
   return { scene, sun };
 }
 
+/** Lado (m) dos pedaços do cenário fundido: cada pedaço tem a própria esfera, e o culling descarta os de fora. */
+const CHUNK = 50;
+
 /**
- * Funde as malhas paradas de `world` por material (e por flags de sombra) e põe o resultado em `scene`.
- * Luzes, linhas e instâncias vão como estão. Troca culling por objeto por pouquíssimas draw calls.
+ * Funde as malhas paradas de `world` por material (e por flags de sombra), em pedaços de CHUNK m, e põe o
+ * resultado em `scene`. Luzes, linhas e instâncias vão como estão. Poucas draw calls, e o que está fora
+ * da tela (ou da sombra) não desenha.
  */
 function mergeStatic(world: THREE.Group, scene: THREE.Scene): void {
   world.updateMatrixWorld(true);
@@ -209,10 +213,12 @@ function mergeStatic(world: THREE.Group, scene: THREE.Scene): void {
     if (o === world) return;
     if (o instanceof THREE.Mesh && !(o instanceof THREE.InstancedMesh) && !Array.isArray(o.material)) {
       const mat = o.material as THREE.Material;
-      const key = `${mat.uuid}|${o.castShadow}|${o.receiveShadow}`;
+      const g = (o.geometry as THREE.BufferGeometry).clone().applyMatrix4(o.matrixWorld);
+      g.computeBoundingBox();
+      const c = g.boundingBox!.getCenter(new THREE.Vector3());
+      const key = `${mat.uuid}|${o.castShadow}|${o.receiveShadow}|${Math.floor(c.x / CHUNK)}|${Math.floor(c.z / CHUNK)}`;
       let b = buckets.get(key);
       if (!b) buckets.set(key, (b = { mat, cast: o.castShadow, recv: o.receiveShadow, geos: [] }));
-      const g = (o.geometry as THREE.BufferGeometry).clone().applyMatrix4(o.matrixWorld);
       b.geos.push(g);
     } else if (o instanceof THREE.Light || o instanceof THREE.LineSegments || o instanceof THREE.InstancedMesh) {
       keep.push(o);
