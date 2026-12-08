@@ -31,7 +31,8 @@ export type SoundName =
   | 'firework'
   | 'uiMove'
   | 'uiOk'
-  | 'uiBack';
+  | 'uiBack'
+  | 'uiWhoosh';
 
 export interface SoundOpts {
   volume?: number;
@@ -318,6 +319,26 @@ export function playSound(name: SoundName, o: SoundOpts = {}): void {
       tone(a, d, t, 0.08, 'triangle', 700, 380, 0.1);
       burst(a, d, t, 0.03, 'bandpass', 2000, 0.1, 2);
       break;
+    case 'uiWhoosh': {
+      // Painel abrindo: sopro de ar subindo (ruído com filtro varrendo e volume que cresce e some).
+      const dur = 0.3;
+      const src = a.createBufferSource();
+      src.buffer = noise(a);
+      const f = a.createBiquadFilter();
+      f.type = 'bandpass';
+      f.Q.value = 1.4;
+      f.frequency.setValueAtTime(420, t);
+      f.frequency.exponentialRampToValueAtTime(2600, t + dur * 0.7);
+      f.frequency.exponentialRampToValueAtTime(1600, t + dur);
+      const g = a.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.32, t + dur * 0.4);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      src.connect(f).connect(g).connect(d);
+      src.start(t, Math.random() * 1.5);
+      src.stop(t + dur + 0.02);
+      break;
+    }
     case 'deny':
       tone(a, d, t, 0.2, 'square', 200, 150, 0.08);
       break;

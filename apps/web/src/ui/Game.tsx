@@ -1,6 +1,7 @@
 import { BANDAGEM, BOMBA, COLETE, CURATIVO, DEFAULT_COMBAT_DATA, GAS, type MatchResult, type ShopCategory, shopItems, type TeamSide, torcidaOfTeam, TORCIDAS, type WeaponDef } from '@torcidas/shared';
 import { useEffect, useRef, useState } from 'react';
 import { GameEngine, type HudState } from '../game/engine';
+import { playSound } from '../game/sfx';
 import { CONTROLS, ControlsList } from './controls';
 import { Crest, inkOn, ItemIcon, Key, Meter, teamGlow } from './kit';
 import './hud.css';
@@ -96,6 +97,10 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
   const [cat, setCat] = useState<ShopCategory>('branca');
   const shopOpenRef = useRef(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  // Painel abrindo (loja ou menu): vush.
+  useEffect(() => {
+    if (shopOpen || menuOpen) playSound('uiWhoosh', { volume: 0.8 });
+  }, [shopOpen, menuOpen]);
   const [menuKeys, setMenuKeys] = useState(false);
   const menuOpenRef = useRef(false);
   const menuAt = useRef(0);

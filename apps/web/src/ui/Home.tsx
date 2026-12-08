@@ -74,6 +74,9 @@ export function Home({ user, nick, torcida, visual, stats, daily, joining, error
   const [saving, setSaving] = useState(false);
   const [visualError, setVisualError] = useState<string | null>(null);
   const [panel, setPanel] = useState<'amigos' | 'controles' | null>(null);
+  useEffect(() => {
+    if (panel) playSound('uiWhoosh');
+  }, [panel]);
   const [waited, setWaited] = useState(0);
 
   useEffect(() => {
