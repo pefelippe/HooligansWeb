@@ -34,7 +34,8 @@ import { fighterAsset } from './fighterModel';
 import { loadVrmModel, vrmAsset } from './vrmFighter';
 import { CombatFx, type ComicStyle } from './fx';
 import { ThrowFx } from './throwFx';
-import { ControlPoints, POINT_COLORS } from './points';
+import { ScreenMarkers } from './markers';
+import { CONTEST_COLOR, ControlPoints, POINT_COLORS } from './points';
 import { GameConnection, type Welcome } from './net';
 import { QUALITY_LEVELS, type QualityState, stepQuality } from './quality';
 import { buildScene } from './scene';
@@ -85,6 +86,8 @@ export interface EngineCallbacks {
   /** O jogador soltou o mouse (Esc com pointer lock): abre o menu. */
   onMenu(): void;
   onClose(reason: string, code: number): void;
+  /** Aviso grande no alto da tela (dominação, renda). */
+  onNotice?(text: string, kind: 'ally' | 'enemy' | 'cash'): void;
 }
 
 const SENS_KEY = 'torcidas.sens';
@@ -156,6 +159,12 @@ export class GameEngine {
   private cars: CarViews | null = null;
   private throwFx: ThrowFx | null = null;
   private points: ControlPoints | null = null;
+  private markers: ScreenMarkers | null = null;
+  /** Camada de DOM dos marcadores (o Game entrega). */
+  private markerLayer: HTMLElement | null = null;
+  /** Para os avisos: o que o seu time dominava e quais locais seus estavam sob ataque no snapshot anterior. */
+  private lastCapturing: string | null = null;
+  private lastAttacked = new Set<string>();
   private lastFighters: FighterSnapshot[] = [];
   /** Assistência de mira: segura a mira no inimigo enquanto o golpe sai. */
   private assist: { id: string; until: number } | null = null;
@@ -210,10 +219,28 @@ export class GameEngine {
     this.fx?.dispose();
     this.throwFx?.dispose();
     this.points?.dispose();
+    this.markers?.dispose();
     this.cars?.dispose();
     this.renderer.dispose();
     stopMusic();
     if (document.pointerLockElement === this.canvas) document.exitPointerLock();
+  }
+
+  /** Onde desenhar os marcadores de dominação (chamar antes do welcome). */
+  setMarkerLayer(el: HTMLElement | null): void {
+    this.markerLayer = el;
+  }
+
+  /** Avisos grandes: começou a dominar, local seu sob ataque. */
+  private dominationNotices(match: MatchSnapshotInfo): void {
+    if (!this.welcome || !this.map) return;
+    const team = this.welcome.team;
+    const cap = match.capturing?.[team] ?? null;
+    if (cap !== null && cap !== this.lastCapturing) this.cb.onNotice?.(`Dominando ${this.dominacao(cap)}`, 'ally');
+    this.lastCapturing = cap;
+    const attacked = new Set(ScreenMarkers.pick(match, team).filter((x) => x.kind === 'attack').map((x) => x.id));
+    for (const id of attacked) if (!this.lastAttacked.has(id)) this.cb.onNotice?.(`${this.dominacao(id)} sob ataque`, 'enemy');
+    this.lastAttacked = attacked;
   }
 
   leave(): void {
@@ -274,6 +301,8 @@ export class GameEngine {
     this.throwFx = new ThrowFx(scene);
     this.points?.dispose();
     this.points = new ControlPoints(scene, this.map, w.team);
+    this.markers?.dispose();
+    this.markers = this.markerLayer ? new ScreenMarkers(this.markerLayer, this.map, w.team) : null;
     this.yaw = sedeFacing(this.map, w.team);
     this.predictor = new Predictor(w.you, {
       sedes: simSedes(this.map),
@@ -444,13 +473,14 @@ export class GameEngine {
         case 'pointCaptured': {
           const mine = e.team === this.welcome?.team;
           feed(`${mine ? 'Seu time' : 'O rival'} dominou ${this.dominacao(e.point)}`, e.by.includes(you));
+          if (mine) this.cb.onNotice?.(`${this.dominacao(e.point)} é nosso!`, 'ally');
           if (e.by.includes(you)) playSound('buy', { volume: 0.8 });
           if (mine) this.fireworks(3);
           break;
         }
         case 'income':
           if (e.team === this.welcome?.team) {
-            feed(`+$${e.amount} de renda (${e.points} ${e.points === 1 ? 'dominação' : 'dominações'})`, true);
+            this.cb.onNotice?.(`+$${e.amount} de renda · ${e.points} ${e.points === 1 ? 'dominação' : 'dominações'}`, 'cash');
             playSound('buy', { volume: 0.35 });
           }
           break;
@@ -759,12 +789,28 @@ export class GameEngine {
       const dx = cx - W / 2;
       const dy = cy - H / 2;
       const edge = W / 2 - 10;
-      if (Math.hypot(dx, dy) > edge) {
+      const off = Math.hypot(dx, dy) > edge;
+      if (off) {
         const k = edge / Math.hypot(dx, dy);
         cx = W / 2 + dx * k;
         cy = H / 2 + dy * k;
+      }
+      // Dominação rolando (enchendo ou em disputa): anel pulsando, dentro ou na borda.
+      const active = p.contested || (p.capTeam !== null && p.progress > 0 && !(p.owner === p.capTeam && p.progress >= 1));
+      if (active) {
+        const ring = p.contested ? CONTEST_COLOR : p.capTeam === this.welcome.team ? POINT_COLORS.ally : POINT_COLORS.enemy;
+        const t = (performance.now() % 900) / 900;
         g.beginPath();
-        g.arc(cx, cy, 5, 0, Math.PI * 2);
+        g.arc(cx, cy, 6 + t * 10, 0, Math.PI * 2);
+        g.strokeStyle = ring;
+        g.globalAlpha = 1 - t;
+        g.lineWidth = 2.5;
+        g.stroke();
+        g.globalAlpha = 1;
+      }
+      if (off) {
+        g.beginPath();
+        g.arc(cx, cy, active ? 6 : 5, 0, Math.PI * 2);
         g.fillStyle = color;
         g.fill();
         continue;
@@ -1216,6 +1262,8 @@ export class GameEngine {
     }
     this.renderer.render(this.scene, this.camera);
     this.points?.update(sample.match.points, now);
+    this.markers?.update(this.camera, me?.pos ?? null, sample.match);
+    this.dominationNotices(sample.match);
     this.drawMinimap(me, sample.fighters, sample.match.points);
 
     // HUD a ~10 Hz (React não precisa de 60 fps).

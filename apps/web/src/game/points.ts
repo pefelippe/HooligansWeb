@@ -20,7 +20,34 @@ interface PointView {
   barMat: THREE.MeshBasicMaterial;
   perimeter: number;
   label: THREE.Sprite;
+  /** Feixe de luz alto: só onde está acontecendo (captura ou disputa), visível de longe. */
+  beam: THREE.Mesh;
+  beamMat: THREE.MeshBasicMaterial;
 }
+
+/** Altura do feixe: passa dos prédios do centro (até ~20 m) com folga. */
+const BEAM_H = 70;
+let beamTex: THREE.CanvasTexture | null = null;
+/** Gradiente vertical: forte no chão, some no alto. */
+function beamTexture(): THREE.CanvasTexture {
+  if (beamTex) return beamTex;
+  const c = document.createElement('canvas');
+  c.width = 4;
+  c.height = 128;
+  const g = c.getContext('2d');
+  if (g) {
+    const grad = g.createLinearGradient(0, 128, 0, 0);
+    grad.addColorStop(0, 'rgba(255,255,255,0.95)');
+    grad.addColorStop(0.25, 'rgba(255,255,255,0.55)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 4, 128);
+  }
+  beamTex = new THREE.CanvasTexture(c);
+  return beamTex;
+}
+
+export const CONTEST_COLOR = '#ffd166';
 
 function nameSprite(text: string): THREE.Sprite {
   const c = document.createElement('canvas');
@@ -91,8 +118,14 @@ export class ControlPoints {
     const label = nameSprite(d.nome);
     label.position.set(d.label.x, 4.2, d.label.z);
     group.add(label);
+    const beamMat = new THREE.MeshBasicMaterial({ map: beamTexture(), transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 2.8, BEAM_H, 20, 1, true), beamMat);
+    beam.position.set(d.label.x, BEAM_H / 2, d.label.z);
+    beam.visible = false;
+    beam.renderOrder = 2;
+    group.add(beam);
     this.scene.add(group);
-    return { group, floorMat, borderMat, bar, barMat, perimeter, label };
+    return { group, floorMat, borderMat, bar, barMat, perimeter, label, beam, beamMat };
   }
 
   colorOf(team: TeamSide | null): string {
@@ -112,6 +145,13 @@ export class ControlPoints {
       // Barra só enquanto enche/esvazia: revela as tiras da borda em ordem, a última pela metade.
       const showing = p.capTeam !== null && p.progress > 0 && !(p.owner === p.capTeam && p.progress >= 1);
       const filled = showing ? p.progress * v.perimeter : 0;
+      // Feixe: onde está rolando dominação (enchendo, esvaziando ou em disputa).
+      v.beam.visible = showing || p.contested;
+      if (v.beam.visible) {
+        v.beamMat.color.set(p.contested ? CONTEST_COLOR : this.colorOf(p.capTeam));
+        v.beamMat.opacity = 0.45 + 0.25 * (0.5 + 0.5 * Math.sin(now / (p.contested ? 110 : 260)));
+        v.beam.rotation.y = now / 1500;
+      }
       if (showing) v.barMat.color.set(this.colorOf(p.capTeam));
       for (const s of v.bar) {
         const k = Math.max(0, Math.min(1, (filled - s.from) / s.len));
@@ -139,6 +179,7 @@ export class ControlPoints {
       v.floorMat.dispose();
       v.borderMat.dispose();
       v.barMat.dispose();
+      v.beamMat.dispose();
       v.label.material.map?.dispose();
       v.label.material.dispose();
     }

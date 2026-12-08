@@ -5,6 +5,7 @@ import { playSound } from '../game/sfx';
 import { CONTROLS, ControlsList } from './controls';
 import { Crest, inkOn, ItemIcon, Key, Meter, teamGlow } from './kit';
 import './hud.css';
+import './markers.css';
 import { type MatchProgress, ResultProgress } from './ResultProgress';
 import './screens.css';
 
@@ -79,6 +80,9 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
   const [shopOpen, setShopOpen] = useState(false);
   const [scoreboard, setScoreboard] = useState(false);
   const [toast, setToast] = useState<{ text: string; ok: boolean } | null>(null);
+  /** Aviso grande de dominação/renda (o mais novo substitui). */
+  const [notice, setNotice] = useState<{ id: number; text: string; kind: 'ally' | 'enemy' | 'cash' } | null>(null);
+  const markerRef = useRef<HTMLDivElement>(null);
   const [result, setResult] = useState<MatchResult | null>(null);
   const [closed, setClosed] = useState<string | null>(null);
   /** A rede caiu (não foi o servidor que encerrou): volta sozinho para a vaga guardada. */
@@ -121,8 +125,14 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
     const canvas = canvasRef.current;
     if (!canvas) return;
     let hitId = 0;
+    let noticeId = 0;
     const engine = new GameEngine(canvas, serverUrl, ticket, {
       onHud: setHud,
+      onNotice: (text, kind) => {
+        const id = ++noticeId;
+        setNotice({ id, text, kind });
+        setTimeout(() => setNotice((n) => (n?.id === id ? null : n)), 2600);
+      },
       onFeed: (e) => {
         setFeed((f) => [e, ...f].slice(0, 2));
         setTimeout(() => setFeed((f) => f.filter((x) => x.id !== e.id)), 6000);
@@ -177,6 +187,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
       },
     });
     engine.setMinimapCanvas(minimapRef.current);
+    engine.setMarkerLayer(markerRef.current);
     engineRef.current = engine;
     setSens(engine.sensitivity);
     return () => engine.destroy();
@@ -345,6 +356,14 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
               em disputa
             </small>
           )}
+        </div>
+      )}
+
+      {/* Dominação: marcadores na tela (o engine move a cada quadro) e o aviso grande */}
+      <div className="h-markers" ref={markerRef} />
+      {notice && !result && (
+        <div key={notice.id} className={`h-notice ${notice.kind}`}>
+          {notice.text}
         </div>
       )}
 
