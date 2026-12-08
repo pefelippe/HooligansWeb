@@ -41,7 +41,14 @@ let master: GainNode | null = null;
 let noiseBuf: AudioBuffer | null = null;
 /** Envio para o eco de rua (convolução com resposta ao impulso gerada). */
 let reverb: AudioNode | null = null;
-let muted = false;
+const MUTED_KEY = 'torcidas:sfx-off';
+let muted = (() => {
+  try {
+    return localStorage.getItem(MUTED_KEY) === '1';
+  } catch {
+    return false;
+  }
+})();
 
 function audio(): AudioContext | null {
   try {
@@ -73,9 +80,14 @@ export function audioOut(): { ctx: AudioContext; out: AudioNode } | null {
   return a ? { ctx: a, out: master ?? a.destination } : null;
 }
 
+/** Desliga só os efeitos (playSound confere a flag); a música tem o próprio liga/desliga. */
 export function setMuted(m: boolean): void {
   muted = m;
-  if (master) master.gain.value = m ? 0 : 0.8;
+  try {
+    localStorage.setItem(MUTED_KEY, m ? '1' : '0');
+  } catch {
+    // sem storage: vale só nesta sessão
+  }
 }
 
 export function isMuted(): boolean {

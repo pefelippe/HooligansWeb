@@ -28,7 +28,14 @@ let gain: GainNode | null = null;
 let nextTime = 0;
 let stepIdx = 0;
 let intensity = 0;
-let on = true;
+const MUSIC_KEY = 'torcidas:music-off';
+let on = (() => {
+  try {
+    return localStorage.getItem(MUSIC_KEY) !== '1';
+  } catch {
+    return true;
+  }
+})();
 let noise: AudioBuffer | null = null;
 
 function noiseBuf(ctx: AudioContext): AudioBuffer {
@@ -135,6 +142,11 @@ export function setMusicIntensity(v: number): void {
 
 export function toggleMusic(): void {
   on = !on;
+  try {
+    localStorage.setItem(MUSIC_KEY, on ? '0' : '1');
+  } catch {
+    // sem storage: vale só nesta sessão
+  }
   if (gain) gain.gain.value = on ? MUSIC_VOL : 0;
 }
 
