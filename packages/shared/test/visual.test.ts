@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_VISUAL, randomVisual, validateVisual, VISUAL_KEYS, VISUAL_OPTIONS } from '../src';
+import { ALL_UNLOCKS, type CharacterVisual, clampVisual, DEFAULT_VISUAL, lockedKeys, nextUnlocks, randomVisual, validateVisual, VISUAL_KEYS, VISUAL_OPTIONS } from '../src';
 
 describe('visual do personagem', () => {
   it('aceita um visual completo e completa o parcial com o padrão', () => {
@@ -49,5 +49,28 @@ describe('visual do personagem', () => {
       const seen = new Set(Array.from({ length: 200 }, (_, i) => randomVisual(i)[k]));
       expect(seen.size).toBeGreaterThan(Math.min(2, VISUAL_OPTIONS[k].length - 1));
     }
+  });
+});
+
+describe('desbloqueio por nível', () => {
+  it('toda opção da tabela existe no catálogo', () => {
+    for (const u of ALL_UNLOCKS) expect(VISUAL_OPTIONS[u.key].some((o) => o.id === u.id)).toBe(true);
+  });
+  it('clamp troca o bloqueado pelo padrão e mantém o resto', () => {
+    const v = { ...DEFAULT_VISUAL, extra: 'capa', cabelo: 'black' } as CharacterVisual;
+    const c = clampVisual(v, 1);
+    expect(c.extra).toBe(DEFAULT_VISUAL.extra);
+    expect(c.cabelo).toBe('black');
+    expect(clampVisual(v, 12).extra).toBe('capa');
+    expect(lockedKeys(c, 1)).toEqual([]);
+  });
+  it('sorteio passado pelo clamp sempre salva no nível 1', () => {
+    for (let s = 1; s < 200; s++) expect(lockedKeys(clampVisual(randomVisual(s), 1), 1)).toEqual([]);
+  });
+  it('próximos desbloqueios em ordem e acima do nível', () => {
+    const n = nextUnlocks(4, 3);
+    expect(n.length).toBe(3);
+    expect(n.every((u) => u.level > 4)).toBe(true);
+    expect(n.map((u) => u.level)).toEqual([...n.map((u) => u.level)].sort((a, b) => a - b));
   });
 });

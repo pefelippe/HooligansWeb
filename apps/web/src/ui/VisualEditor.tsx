@@ -1,4 +1,4 @@
-import { type CharacterVisual, randomVisual, VISUAL_OPTIONS, VISUAL_RANGES, type VisualKey, type VisualRangeKey } from '@torcidas/shared';
+import { type CharacterVisual, clampVisual, randomVisual, unlockLevel, VISUAL_OPTIONS, VISUAL_RANGES, type VisualKey, type VisualRangeKey } from '@torcidas/shared';
 import { api } from '../api';
 
 const LABELS: Record<VisualKey, string> = {
@@ -43,7 +43,7 @@ export async function saveVisual(visual: CharacterVisual): Promise<string | null
     return null;
   } catch (e) {
     const code = (e as Error).message;
-    return code === 'visual_invalido' ? 'Visual inválido' : code;
+    return code === 'visual_invalido' ? 'Visual inválido' : code === 'visual_bloqueado' ? 'Tem item bloqueado: suba de nível para usar' : code;
   }
 }
 
@@ -52,10 +52,12 @@ interface Props {
   onChange: (v: CharacterVisual) => void;
   tab: VisualTab;
   onTab: (t: VisualTab) => void;
+  /** Nível do jogador: opção acima fica com cadeado; a recém-liberada ganha selo NOVO. */
+  level: number;
 }
 
 /** Opções do visual em abas, com sorteio. Controlado: quem usa guarda o rascunho e salva. */
-export function VisualEditor({ visual, onChange, tab, onTab }: Props) {
+export function VisualEditor({ visual, onChange, tab, onTab, level }: Props) {
   const t = VISUAL_TABS.find((x) => x.id === tab)!;
   return (
     <div className="ve">
@@ -69,7 +71,7 @@ export function VisualEditor({ visual, onChange, tab, onTab }: Props) {
       <div className="ve-main">
         <div className="ve-head">
           <h2>{t.nome}</h2>
-          <button type="button" className="slant" onClick={() => onChange(randomVisual(Math.floor(Math.random() * 2 ** 31)))}>
+          <button type="button" className="slant" onClick={() => onChange(clampVisual(randomVisual(Math.floor(Math.random() * 2 ** 31)), level))}>
             Sortear
           </button>
         </div>
@@ -115,12 +117,20 @@ export function VisualEditor({ visual, onChange, tab, onTab }: Props) {
             <div className={`vchoices ${VISUAL_OPTIONS[k].every((o) => 'cor' in o) ? 'colors' : ''}`}>
               {VISUAL_OPTIONS[k].map((o) => {
                 const on = visual[k] === o.id;
+                const need = unlockLevel(k, o.id);
+                // A opção já salva continua escolhível mesmo acima do nível (a API aceita).
+                const locked = need > level && !on;
+                const fresh = need > 1 && need <= level && need >= level - 1;
                 const pick = () => onChange({ ...visual, [k]: o.id });
+                const tag = locked ? <em className="vlock">NV {need}</em> : fresh ? <em className="vnew">NOVO</em> : null;
                 return 'cor' in o ? (
-                  <button key={o.id} type="button" aria-pressed={on} aria-label={o.nome} title={o.nome} className={`swatch ${on ? 'on' : ''}`} style={{ background: o.cor }} onClick={pick} />
+                  <button key={o.id} type="button" aria-pressed={on} aria-label={locked ? `${o.nome}, libera no nível ${need}` : o.nome} title={o.nome} className={`swatch ${on ? 'on' : ''}`} style={{ background: o.cor }} disabled={locked} onClick={pick}>
+                    {tag}
+                  </button>
                 ) : (
-                  <button key={o.id} type="button" aria-pressed={on} className={`chip ${on ? 'on' : ''}`} onClick={pick}>
+                  <button key={o.id} type="button" aria-pressed={on} className={`chip ${on ? 'on' : ''}`} disabled={locked} onClick={pick}>
                     {o.nome}
+                    {tag}
                   </button>
                 );
               })}

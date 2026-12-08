@@ -1,4 +1,4 @@
-import { type CharacterVisual, levelFromXp, type Torcida, TORCIDAS } from '@torcidas/shared';
+import { type CharacterVisual, levelFromXp, nextUnlocks, type Torcida, TORCIDAS } from '@torcidas/shared';
 import { type KeyboardEvent, useEffect, useState } from 'react';
 import { playSound } from '../game/sfx';
 import { CharacterPreview } from './CharacterPreview';
@@ -121,6 +121,7 @@ export function Home({ user, nick, torcida, visual, stats, joining, error, onPla
   const s = stats ?? { matches: 0, wins: 0, kos: 0, deaths: 0, assists: 0, xp: 0 };
   const lv = levelFromXp(s.xp);
   const km = s.deaths > 0 ? (s.kos / s.deaths).toFixed(2) : String(s.kos);
+  const upcoming = nextUnlocks(lv.level, 4);
   const tip = TIPS[Math.floor(waited / 8) % TIPS.length]!;
 
   if (panel === 'amigos') {
@@ -192,7 +193,7 @@ export function Home({ user, nick, torcida, visual, stats, joining, error, onPla
       {view === 'visual' && draft ? (
         <div className="vs-layout">
           <section className="vs-panel" aria-label="Opções do visual">
-            <VisualEditor visual={draft} onChange={setDraft} tab={tab} onTab={setTab} />
+            <VisualEditor visual={draft} onChange={setDraft} tab={tab} onTab={setTab} level={lv.level} />
             {visualError && (
               <p className="err" role="alert">
                 {visualError}
@@ -249,7 +250,22 @@ export function Home({ user, nick, torcida, visual, stats, joining, error, onPla
             </div>
           </section>
           {stage}
-          <section className="hm-col">{xpCard}</section>
+          <section className="hm-col">
+            {xpCard}
+            {upcoming.length > 0 && (
+              <>
+                <h3 className="panel-title">Próximos desbloqueios</h3>
+                <ul className="hm-unlocks">
+                  {upcoming.map((u) => (
+                    <li key={`${u.key}.${u.id}`}>
+                      <em>NV {u.level}</em>
+                      {u.nome}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </section>
         </div>
       ) : (
         <div className="hm-body">
@@ -315,6 +331,12 @@ export function Home({ user, nick, torcida, visual, stats, joining, error, onPla
                     <span>Nocautes</span>
                     <b>{s.kos}</b>
                   </p>
+                  {upcoming[0] && (
+                    <p className="hm-card-line">
+                      <span>Nível {upcoming[0].level} libera</span>
+                      <b>{upcoming[0].nome}</b>
+                    </p>
+                  )}
                 </div>
               </>
             )}

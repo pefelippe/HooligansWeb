@@ -23,6 +23,8 @@ interface Props {
   onCancel?: () => void;
   /** Erro vindo de fora (ex.: login com Google cancelado). */
   notice?: string | null;
+  /** Nível do jogador (libera opções do visual). */
+  level: number;
 }
 
 const NICK_ERRORS: Record<string, string> = {
@@ -49,7 +51,7 @@ interface CheckResult {
   suggestions: string[];
 }
 
-export function EscolhaTorcida({ user, initialNick, initialTorcida, initialVisual, startStep, onSaved, onCancel, notice }: Props) {
+export function EscolhaTorcida({ user, initialNick, initialTorcida, initialVisual, startStep, onSaved, onCancel, notice, level }: Props) {
   const [step, setStep] = useState<Screen>(startStep === 'visual' ? 'visual' : 'perfil');
   const [visual, setVisual] = useState(initialVisual);
   const [tab, setTab] = useState<VisualTab>('corpo');
@@ -226,7 +228,7 @@ export function EscolhaTorcida({ user, initialNick, initialTorcida, initialVisua
         torcida && (
           <div className="vs-layout">
             <section className="vs-panel" aria-label="Opções do visual">
-              <VisualEditor visual={visual} onChange={setVisual} tab={tab} onTab={setTab} />
+              <VisualEditor visual={visual} onChange={setVisual} tab={tab} onTab={setTab} level={level} />
               {error}
               <div className="vs-actions">
                 {onCancel && (

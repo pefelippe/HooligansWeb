@@ -207,3 +207,61 @@ export function visualColor(key: 'pele' | 'corCabelo' | 'corTenis', id: string):
 export function beardColor(v: CharacterVisual): string {
   return visualColor('corCabelo', v.corBarba === 'igual' ? v.corCabelo : v.corBarba);
 }
+
+// ---- Desbloqueio por nível (só cosmético). Opção fora da tabela é livre desde o nível 1.
+
+export const VISUAL_UNLOCKS: { [K in VisualKey]?: Partial<Record<CharacterVisual[K], number>> } = {
+  camisa: { mangaLonga: 2, semCamisa: 5 },
+  pintura: { listras: 2, metade: 4, mascara: 10 },
+  extra: { munhequeira: 3, cachecol: 5, capa: 12 },
+  corCabelo: { azul: 3, platinado: 4, rosa: 5, verde: 7 },
+  acessorio: { oculos: 3, corrente: 7 },
+  cabelo: { moicano: 4, trancas: 5, dreads: 6, mullet: 8 },
+  barba: { bigodao: 4, lenhador: 6 },
+  corTenis: { amarelo: 6, rosa: 8 },
+  sobrancelha: { monocelha: 9 },
+};
+
+/** Nível que libera a opção (1 = livre). */
+export function unlockLevel(key: VisualKey, id: string): number {
+  return (VISUAL_UNLOCKS[key] as Record<string, number> | undefined)?.[id] ?? 1;
+}
+
+/** Chaves do visual com opção acima do nível. */
+export function lockedKeys(v: CharacterVisual, level: number): VisualKey[] {
+  return VISUAL_KEYS.filter((k) => unlockLevel(k, v[k]) > level);
+}
+
+/** Troca o que está bloqueado pelo padrão (sorteio e visual inicial de quem ainda não pode usar tudo). */
+export function clampVisual(v: CharacterVisual, level: number): CharacterVisual {
+  const out: Record<string, string | number> = { ...v };
+  for (const k of lockedKeys(v, level)) out[k] = DEFAULT_VISUAL[k];
+  return out as CharacterVisual;
+}
+
+export interface VisualUnlock {
+  key: VisualKey;
+  id: string;
+  nome: string;
+  level: number;
+}
+
+/** Todos os desbloqueios, do menor nível para o maior. */
+export const ALL_UNLOCKS: VisualUnlock[] = VISUAL_KEYS.flatMap((key) =>
+  Object.entries((VISUAL_UNLOCKS[key] ?? {}) as Record<string, number>).map(([id, level]) => ({
+    key,
+    id,
+    level,
+    nome: VISUAL_OPTIONS[key].find((o) => o.id === id)!.nome,
+  })),
+).sort((a, b) => a.level - b.level);
+
+/** Os próximos `n` desbloqueios acima do nível. */
+export function nextUnlocks(level: number, n: number): VisualUnlock[] {
+  return ALL_UNLOCKS.filter((u) => u.level > level).slice(0, n);
+}
+
+/** O que o nível `level` libera (para "subiu de nível" e o selo NOVO). */
+export function unlocksAt(level: number): VisualUnlock[] {
+  return ALL_UNLOCKS.filter((u) => u.level === level);
+}

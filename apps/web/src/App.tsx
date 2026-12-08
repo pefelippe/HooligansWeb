@@ -1,4 +1,4 @@
-import { type CharacterVisual, getTorcida, randomVisual, sanitizeNick, validateVisual, visualSeed } from '@torcidas/shared';
+import { type CharacterVisual, clampVisual, getTorcida, levelFromXp, randomVisual, sanitizeNick, validateVisual, visualSeed } from '@torcidas/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, authClient } from './api';
 import { joinQueue, retryable } from './queue';
@@ -175,14 +175,18 @@ export function App() {
   }
   if (me === null) return <Login initialError={error} />;
   const t = me.profile ? getTorcida(me.profile.torcidaId) : undefined;
+  const level = levelFromXp(me.stats?.xp ?? 0).level;
+  // Sem visual salvo: o sorteio pelo id (o mesmo da partida), sem itens acima do nível.
+  const savedVisual = me.profile && Object.keys(me.profile.visual).length ? validateVisual(me.profile.visual) : null;
+  const visual = savedVisual ?? clampVisual(randomVisual(visualSeed(me.user.id)), level);
   if (!me.profile || !t || editing) {
     return (
       <EscolhaTorcida
         user={me.user}
         initialNick={me.profile?.nick ?? sanitizeNick(me.user.name)}
         initialTorcida={t?.id}
-        // Sem visual salvo: começa no mesmo sorteio que aparece na partida.
-        initialVisual={(me.profile && Object.keys(me.profile.visual).length ? validateVisual(me.profile.visual) : null) ?? randomVisual(visualSeed(me.user.id))}
+        initialVisual={visual}
+        level={level}
         {...(editing ? { startStep: editing } : {})}
         onCancel={me.profile && t ? () => setEditing(false) : undefined}
         notice={error}
@@ -198,7 +202,7 @@ export function App() {
       user={me.user}
       nick={me.profile.nick}
       torcida={t}
-      visual={(Object.keys(me.profile.visual).length ? validateVisual(me.profile.visual) : null) ?? randomVisual(visualSeed(me.user.id))}
+      visual={visual}
       stats={me.stats}
       joining={joining}
       error={error}

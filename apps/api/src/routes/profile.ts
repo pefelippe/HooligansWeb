@@ -1,4 +1,4 @@
-import { getTorcida, levelFromXp, matchXp, nickVariants, validateNick, validateVisual } from '@torcidas/shared';
+import { getTorcida, levelFromXp, matchXp, nickVariants, validateNick, lockedKeys, validateVisual } from '@torcidas/shared';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -63,6 +63,12 @@ export async function profileRoutes(app: FastifyInstance) {
     if (!user) return reply.code(401).send({ error: 'nao_autenticado' });
     const visual = validateVisual(req.body?.visual);
     if (!visual) return reply.code(400).send({ error: 'visual_invalido' });
+    // Opção acima do nível só passa se já era a salva (quem escolheu antes do desbloqueio não perde).
+    const [cur] = await db.select({ visual: schema.profile.visual }).from(schema.profile).where(eq(schema.profile.userId, user.id));
+    const [st] = await db.select({ xp: schema.stats.xp }).from(schema.stats).where(eq(schema.stats.userId, user.id));
+    const saved = cur && Object.keys(cur.visual).length ? validateVisual(cur.visual) : null;
+    const level = levelFromXp(st?.xp ?? 0).level;
+    if (lockedKeys(visual, level).some((k) => saved?.[k] !== visual[k])) return reply.code(400).send({ error: 'visual_bloqueado' });
     const [p] = await db.update(schema.profile).set({ visual, updatedAt: new Date() }).where(eq(schema.profile.userId, user.id)).returning();
     if (!p) return reply.code(400).send({ error: 'sem_perfil' });
     return { profile: p };
