@@ -311,6 +311,17 @@ function headAnchor(m: THREE.SkinnedMesh, bind: THREE.Matrix4): THREE.Vector3 {
   return a;
 }
 
+/** Folga (m) em volta do boneco para o culling: deitado ou rolando ele se estende ~1 m para o lado. */
+const CULL_PAD = 1.3;
+/** Esfera do boneco em pé, no espaço local da malha, aumentada por CULL_PAD. */
+function fighterSphere(root: THREE.Object3D, m: THREE.SkinnedMesh): THREE.Sphere {
+  root.updateMatrixWorld(true);
+  m.computeBoundingSphere();
+  const s = m.boundingSphere!.clone();
+  s.radius += CULL_PAD / m.matrixWorld.getMaxScaleOnAxis();
+  return s;
+}
+
 /** Centro das metades esquerda (+X) e direita da malha da sobrancelha, no espaço do modelo. */
 function browCenters(root: THREE.Object3D, m: THREE.SkinnedMesh): { l: THREE.Vector3; r: THREE.Vector3 } | null {
   const b0 = m.skeleton.bones[0];
@@ -356,7 +367,9 @@ export class SkinnedFighter {
     });
     for (const m of meshes) {
       m.userData.shared = true; // geometria é do asset: não descartar por lutador
-      m.frustumCulled = false; // a esfera é da pose T; deitado ou rolando sairia da tela
+      // Esfera fixa e folgada em volta do boneco (deitado, rolando, bandeira): com culling, quem está fora
+      // da tela ou atrás da câmera não desenha corpo nem sombra. A esfera da pose T cortava o boneco deitado.
+      m.boundingSphere = fighterSphere(this.object, m);
       if (m.name === 'SuperHero_Male') {
         m.material = body;
         m.castShadow = true;
@@ -382,7 +395,7 @@ export class SkinnedFighter {
         const hull = new THREE.SkinnedMesh(m.geometry, outline);
         hull.bind(m.skeleton, m.bindMatrix);
         hull.userData.shared = true;
-        hull.frustumCulled = false;
+        hull.boundingSphere = m.boundingSphere;
         m.parent?.add(hull);
       } else if (m.name === 'Eyebrows') {
         // Sobrancelha do modelo é fina e parada: o lutador ganha uma de nanquim que muda com a expressão.
