@@ -1,6 +1,7 @@
 import { type CharacterVisual, getTorcida, randomVisual, sanitizeNick, validateVisual, visualSeed } from '@torcidas/shared';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, authClient } from './api';
+import { joinQueue, retryable } from './queue';
 import { EscolhaTorcida } from './ui/EscolhaTorcida';
 import { Game } from './ui/Game';
 import { Home } from './ui/Home';
@@ -94,6 +95,8 @@ export function App() {
   }, [hasProfile]);
 
   async function signOut() {
+    playRun.current++; // cancela tentativas de entrar em andamento
+    setJoining(false);
     await authClient.signOut();
     setMatch(null);
     setRoom(null);
@@ -102,16 +105,25 @@ export function App() {
     setMe(null);
   }
 
+  /** Cada clique em Jogar (ou sair) invalida o laço de tentativas anterior. */
+  const playRun = useRef(0);
   async function play() {
+    const run = ++playRun.current;
+    const live = () => run === playRun.current;
     setJoining(true);
     setError(null);
     try {
-      setMatch(await api<{ ticket: string; serverUrl: string }>('/queue', { method: 'POST', body: '{}' }));
+      const m = await joinQueue(() => api<{ ticket: string; serverUrl: string }>('/queue', { method: 'POST', body: '{}' }), {
+        live,
+        onWait: (s) => setError(`Servidor de jogo fora do ar. Tentando de novo em ${s}s…`),
+      });
+      if (!m) return;
+      setError(null);
+      setMatch(m);
     } catch (e) {
-      const msg = (e as Error).message;
-      setError(msg === 'servidor_de_jogo_indisponivel' ? 'Servidor de jogo fora do ar (porta 4000)' : msg);
+      if (live()) setError(retryable(e) ? 'Servidor de jogo fora do ar. Tente de novo em instantes.' : (e as Error).message);
     } finally {
-      setJoining(false);
+      if (live()) setJoining(false);
     }
   }
 

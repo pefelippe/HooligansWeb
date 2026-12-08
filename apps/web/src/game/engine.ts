@@ -76,7 +76,7 @@ export interface EngineCallbacks {
   onWheel(v: { x: number; y: number } | null, commit: boolean): void;
   /** O jogador soltou o mouse (Esc com pointer lock): abre o menu. */
   onMenu(): void;
-  onClose(reason: string): void;
+  onClose(reason: string, code: number): void;
 }
 
 const SENS_KEY = 'torcidas.sens';
@@ -182,7 +182,7 @@ export class GameEngine {
         cb.onMatchEnd(r);
       },
       onSnapshot: (tick, ackSeq, self, fighters) => this.reconcile(tick, ackSeq, self, fighters),
-      onClose: (reason) => cb.onClose(reason),
+      onClose: (reason, code) => cb.onClose(reason, code),
     });
     this.bindInput();
     this.resize();

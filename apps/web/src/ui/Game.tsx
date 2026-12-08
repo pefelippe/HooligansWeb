@@ -67,6 +67,15 @@ export function Game({ serverUrl, ticket, onExit, onReconnect }: Props) {
   const [toast, setToast] = useState<{ text: string; ok: boolean } | null>(null);
   const [result, setResult] = useState<MatchResult | null>(null);
   const [closed, setClosed] = useState<string | null>(null);
+  /** A rede caiu (não foi o servidor que encerrou): volta sozinho para a vaga guardada. */
+  const [dropped, setDropped] = useState(false);
+  // Queda de rede no meio da partida: tenta voltar em 1,5 s (a vaga fica guardada 60 s no servidor).
+  const autoReconnect = dropped && !result && onReconnect;
+  useEffect(() => {
+    if (!autoReconnect) return;
+    const t = setTimeout(autoReconnect, 1500);
+    return () => clearTimeout(t);
+  }, [autoReconnect]);
   const [hitDirs, setHitDirs] = useState<{ id: number; angle: number; power: number }[]>([]);
   const [showControls, setShowControls] = useState(false);
   const [pick, setPick] = useState(ITEMS[0]?.id ?? '');
@@ -142,7 +151,10 @@ export function Game({ serverUrl, ticket, onExit, onReconnect }: Props) {
         const it = WHEEL[i];
         if (commit && it) engine.equip(it.id);
       },
-      onClose: (reason) => setClosed(reason),
+      onClose: (reason, code) => {
+        setClosed(reason);
+        setDropped(code < 4000);
+      },
     });
     engine.setMinimapCanvas(minimapRef.current);
     engineRef.current = engine;
@@ -829,7 +841,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect }: Props) {
       {closed && !result && (
         <div className="overlay">
           <div className="panel">
-            <h2>Desconectado</h2>
+            <h2>{dropped && onReconnect ? 'Reconectando…' : 'Desconectado'}</h2>
             <p className="muted">{closed}</p>
             {onReconnect && (
               <>

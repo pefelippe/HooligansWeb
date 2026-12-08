@@ -48,7 +48,8 @@ export interface NetHandlers {
   onEvents(events: MatchEvent[]): void;
   onBuyResult(ok: boolean, item: string, reason?: string): void;
   onMatchEnd(result: MatchResult): void;
-  onClose(reason: string): void;
+  /** `code` < 4000: a rede caiu (dá para voltar sozinho); 4000+: o servidor encerrou de propósito. */
+  onClose(reason: string, code: number): void;
   /** Snapshot cru (estado completo do próprio lutador + ack), para a predição reconciliar. */
   onSnapshot(tick: number, ackSeq: number, self: Fighter | undefined, fighters: FighterSnapshot[]): void;
 }
@@ -78,7 +79,7 @@ export class GameConnection {
     };
     this.ws.onclose = (ev) => {
       clearInterval(this.pingTimer);
-      this.h.onClose(ev.reason || `conexão encerrada (${ev.code})`);
+      this.h.onClose(ev.reason || `conexão encerrada (${ev.code})`, ev.code);
     };
   }
 
