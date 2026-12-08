@@ -333,3 +333,8 @@
 
 /* XP no resultado da partida */
 .result-xp { text-align: center; font: 400 28px var(--display); letter-spacing: 0.04em; color: var(--accent); }
+
+/* Som desligado: apagado e riscado. */
+.screen .icon-btn.snd { font-size: 20px; font-weight: 900; position: relative; }
+.screen .icon-btn.snd.off { opacity: 0.55; }
+.screen .icon-btn.snd.off::after { content: ''; position: absolute; left: 10px; right: 10px; top: 50%; height: 2px; background: currentColor; transform: rotate(-45deg); }

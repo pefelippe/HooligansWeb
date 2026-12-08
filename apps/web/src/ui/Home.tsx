@@ -1,7 +1,8 @@
 import { type CharacterVisual, FIRST_WIN_XP, levelFromXp, nextUnlocks, getTorcida, type Torcida, TORCIDAS } from '@torcidas/shared';
 import { type KeyboardEvent, useEffect, useState } from 'react';
 import type { Daily } from '../App';
-import { playSound } from '../game/sfx';
+import { isMusicOn, toggleMusic } from '../game/music';
+import { isMuted, playSound, setMuted } from '../game/sfx';
 import { CharacterPreview } from './CharacterPreview';
 import { ControlsList } from './controls';
 import { Badge, Key } from './kit';
@@ -180,6 +181,7 @@ export function Home({ user, nick, torcida, visual, stats, daily, joining, error
         </nav>
         <Key>E</Key>
         <div className="hm-actions">
+          <SoundToggles />
           <button className="ghost icon-btn" aria-label="Controles" onClick={() => setPanel('controles')}>
             ?
           </button>
@@ -399,5 +401,21 @@ export function Home({ user, nick, torcida, visual, stats, daily, joining, error
         </div>
       )}
     </main>
+  );
+}
+
+/** Liga/desliga música e efeitos (as mesmas preferências da partida). */
+function SoundToggles() {
+  const [music, setMusic] = useState(isMusicOn);
+  const [sfx, setSfx] = useState(() => !isMuted());
+  return (
+    <>
+      <button className={`ghost icon-btn snd ${music ? '' : 'off'}`} aria-pressed={music} aria-label="Música" title={music ? 'Música ligada' : 'Música desligada'} onClick={() => { toggleMusic(); setMusic(isMusicOn()); }}>
+        ♪
+      </button>
+      <button className={`ghost icon-btn snd ${sfx ? '' : 'off'}`} aria-pressed={sfx} aria-label="Efeitos sonoros" title={sfx ? 'Efeitos ligados' : 'Efeitos desligados'} onClick={() => { setMuted(sfx); setSfx(!sfx); }}>
+        <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor" />{sfx && <path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" />}</svg>
+      </button>
+    </>
   );
 }

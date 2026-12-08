@@ -9,6 +9,9 @@ const MUSIC_VOL = 0.2;
 
 const BPM = 104;
 const STEP = 60 / BPM / 4; // semicolcheia
+/** Menu: mais lento e baixinho, um violão de acordes com percussão leve por cima. */
+const MENU_VOL = 0.13;
+const MENU_STEP = 60 / 84 / 4;
 const LOOKAHEAD = 0.12;
 
 // Padrões de 16 passos (1 compasso 2/4 em semicolcheias = 8; usamos 2 compassos).
@@ -28,6 +31,7 @@ let gain: GainNode | null = null;
 let nextTime = 0;
 let stepIdx = 0;
 let intensity = 0;
+let mode: 'jogo' | 'menu' = 'jogo';
 const MUSIC_KEY = 'torcidas:music-off';
 let on = (() => {
   try {
@@ -109,21 +113,71 @@ function schedule(ctx: AudioContext, out: AudioNode, t: number, i: number): void
   if (hot > 0.5 && at(REPIQUE)) drum(ctx, out, tt, 420, 300, 0.07, 0.3);
 }
 
-export function startMusic(): void {
+// Menu: Am7 – D9 – Fmaj7 – E7, um compasso cada (16 semicolcheias), em 64 passos.
+const MENU_CHORDS = [
+  [220, 261.63, 329.63, 392],
+  [146.83, 220, 293.66, 329.63],
+  [174.61, 220, 261.63, 329.63],
+  [164.81, 207.65, 293.66, 329.63],
+];
+// Batida de bossa no violão (acentos do acorde dentro do compasso) e uma melodia rala por cima.
+const MENU_STRUM = 'x..x..x...x..x..';
+const MENU_MELODY: Record<number, number> = { 6: 659.25, 14: 587.33, 22: 523.25, 30: 493.88, 38: 523.25, 46: 440, 54: 493.88, 62: 415.3 };
+
+function pluck(ctx: AudioContext, out: AudioNode, t: number, freq: number, vol: number, dur: number): void {
+  const o = ctx.createOscillator();
+  o.type = 'triangle';
+  o.frequency.value = freq;
+  const f = ctx.createBiquadFilter();
+  f.type = 'lowpass';
+  f.frequency.value = 1800;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + 0.015);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(f).connect(g).connect(out);
+  o.start(t);
+  o.stop(t + dur + 0.02);
+}
+
+function scheduleMenu(ctx: AudioContext, out: AudioNode, t: number, i: number): void {
+  const chord = MENU_CHORDS[Math.floor(i / 16) % MENU_CHORDS.length]!;
+  const s = i % 16;
+  const swing = i % 2 === 1 ? MENU_STEP * 0.1 : 0;
+  if (s === 0) pluck(ctx, out, t, chord[0]! / 2, 0.22, 1.4); // baixo
+  if (s === 8) pluck(ctx, out, t, chord[2]! / 2, 0.16, 1.0);
+  if (MENU_STRUM[s] === 'x') chord.slice(1).forEach((f, k) => pluck(ctx, out, t + swing + k * 0.012, f, 0.05, 0.6));
+  const mel = MENU_MELODY[i];
+  if (mel) pluck(ctx, out, t + swing, mel, 0.07, 0.9);
+  if (s % 4 === 0) drum(ctx, out, t, 80, 45, 0.3, s === 0 ? 0.25 : 0.12); // surdo bem baixo
+  if (i % 2 === 0) hiss(ctx, out, t + swing, 'highpass', 8000, 0.03, 0.012); // ganzá
+}
+
+/** Liga a trilha do modo pedido (troca na hora se outra estiver tocando). */
+export function startMusic(m: 'jogo' | 'menu' = 'jogo'): void {
+  if (timer && mode === m) return;
   const a = audioOut();
-  if (!a || timer) return;
+  if (!a) return;
+  stopMusic();
+  mode = m;
   const { ctx, out } = a;
-  gain = ctx.createGain();
-  gain.gain.value = on ? MUSIC_VOL : 0;
-  gain.connect(out);
+  const vol = m === 'menu' ? MENU_VOL : MUSIC_VOL;
+  const step = m === 'menu' ? MENU_STEP : STEP;
+  const steps = m === 'menu' ? 64 : 32;
+  const g = ctx.createGain();
+  gain = g;
+  // Entra em fade (1,5 s) para não assustar.
+  g.gain.setValueAtTime(0.0001, ctx.currentTime);
+  g.gain.linearRampToValueAtTime(on ? vol : 0, ctx.currentTime + 1.5);
+  g.connect(out);
   nextTime = ctx.currentTime + 0.1;
   stepIdx = 0;
   timer = setInterval(() => {
-    if (!gain) return;
+    if (gain !== g) return;
     while (nextTime < ctx.currentTime + LOOKAHEAD) {
-      schedule(ctx, gain, nextTime, stepIdx);
-      nextTime += STEP;
-      stepIdx = (stepIdx + 1) % 32;
+      (m === 'menu' ? scheduleMenu : schedule)(ctx, g, nextTime, stepIdx);
+      nextTime += step;
+      stepIdx = (stepIdx + 1) % steps;
     }
   }, 25);
 }
@@ -147,7 +201,10 @@ export function toggleMusic(): void {
   } catch {
     // sem storage: vale só nesta sessão
   }
-  if (gain) gain.gain.value = on ? MUSIC_VOL : 0;
+  if (gain) {
+    gain.gain.cancelScheduledValues(0);
+    gain.gain.value = on ? (mode === 'menu' ? MENU_VOL : MUSIC_VOL) : 0;
+  }
 }
 
 export function isMusicOn(): boolean {

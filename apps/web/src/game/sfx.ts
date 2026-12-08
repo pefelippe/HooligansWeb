@@ -77,6 +77,11 @@ function audio(): AudioContext | null {
   }
 }
 
+/** Já houve gesto do jogador e o áudio está tocando (sem isso, o navegador bloqueia). */
+export function audioUnlocked(): boolean {
+  return ctx?.state === 'running';
+}
+
 /** Contexto e saída compartilhados com a música. */
 export function audioOut(): { ctx: AudioContext; out: AudioNode } | null {
   const a = audio();

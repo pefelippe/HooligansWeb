@@ -7,7 +7,7 @@ import { Game } from './ui/Game';
 import { Home } from './ui/Home';
 import { Lobby } from './ui/Lobby';
 import { Login } from './ui/Login';
-import { useMenuSounds } from './ui/menuSound';
+import { useMenuMusic, useMenuSounds } from './ui/menuSound';
 import { type RoomEntry, roomError } from './ui/Rooms';
 
 export interface Daily {
@@ -72,6 +72,8 @@ export function App() {
   const [editing, setEditing] = useState<false | 'torcida' | 'nick' | 'visual'>(false);
   const [error, setError] = useState<string | null>(takeLoginError);
   const [match, setMatch] = useState<{ ticket: string; serverUrl: string } | null>(null);
+  // Partida tem a própria batucada.
+  useMenuMusic(!match);
   const [joining, setJoining] = useState(false);
   const [room, setRoom] = useState<RoomEntry | null>(null);
 
