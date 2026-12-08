@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import type { AnimPick, ClipInfo } from './fighterAnim';
 import type { CharacterVisual } from '@torcidas/shared';
+import { smoothOutlineNormals, toonShader } from './toon';
 
 // Lutador glTF (Quaternius, CC0): corpo + esqueleto + clipes, gerado por scripts/build-models.mjs.
 // A geometria é compartilhada entre todos os lutadores; material, esqueleto e mixer são de cada um.
@@ -20,16 +21,49 @@ let loading: Promise<FighterAsset | null> | null = null;
 /** Modelo já carregado, ou null (ainda carregando ou falhou: o jogo usa o boneco procedural). */
 export const fighterAsset = (): FighterAsset | null => asset;
 
+let hairs: Map<string, THREE.BufferGeometry> | null = null;
+/** Cabelos e barba modelados (hair.glb), no espaço do corpo; null = usa os procedurais. */
+export const hairAsset = (): Map<string, THREE.BufferGeometry> | null => hairs;
+
 export function loadFighterModel(): Promise<FighterAsset | null> {
-  loading ??= new GLTFLoader()
-    .setMeshoptDecoder(MeshoptDecoder)
-    .loadAsync(`${import.meta.env.BASE_URL}models/fighter.glb`)
-    .then((g) => (asset = prepare(g.scene, g.animations)))
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  loading ??= Promise.all([
+    loader.loadAsync(`${import.meta.env.BASE_URL}models/fighter.glb`).then((g) => (asset = prepare(g.scene, g.animations))),
+    loader
+      .loadAsync(`${import.meta.env.BASE_URL}models/hair.glb`)
+      .then((g) => (hairs = bakeHairs(g.scene)))
+      .catch((e: unknown) => console.warn('[torcidas] hair.glb indisponível, cabelos procedurais', e)),
+  ])
+    .then(([a]) => a)
     .catch((e: unknown) => {
       console.warn('[torcidas] modelo glTF indisponível, usando boneco procedural', e);
       return null;
     });
   return loading;
+}
+
+/** Uma geometria por nó (nome do arquivo de origem), com a transformação do nó aplicada. */
+function bakeHairs(scene: THREE.Object3D): Map<string, THREE.BufferGeometry> {
+  const out = new Map<string, THREE.BufferGeometry>();
+  scene.updateMatrixWorld(true);
+  scene.traverse((o) => {
+    if (!(o instanceof THREE.Mesh)) return;
+    let n: THREE.Object3D | null = o;
+    while (n && !n.name.startsWith('Hair_')) n = n.parent;
+    // Atributos quantizados (int16 normalizado) não aguentam applyMatrix4: passa para float antes.
+    const src = o.geometry as THREE.BufferGeometry;
+    const g = new THREE.BufferGeometry().setIndex(src.index);
+    for (const k of ['position', 'normal']) {
+      const a = src.getAttribute(k);
+      if (!a) continue;
+      const f = new Float32Array(a.count * 3);
+      for (let i = 0; i < a.count; i++) f.set([a.getX(i), a.getY(i), a.getZ(i)], i * 3);
+      g.setAttribute(k, new THREE.BufferAttribute(f, 3));
+    }
+    g.applyMatrix4(o.matrixWorld);
+    out.set(n?.name ?? o.name, g);
+  });
+  return out;
 }
 
 /** Mede em que segundo cada clipe estica mais a mão para a frente (o "impacto"). */
@@ -80,6 +114,12 @@ export interface BodyColors {
   /** Até onde vai a manga (|x|, m): regata para no ombro. */
   sleeve: number;
   stripes: boolean;
+  /** Sem camisa: tronco e braços de pele (calção, meião e tênis continuam). */
+  shirtless: boolean;
+  /** Pintura de torcida no rosto, nas duas cores do time. */
+  paint: CharacterVisual['pintura'];
+  paintA: THREE.Color;
+  paintB: THREE.Color;
   /** Barba e cabelo raspado pintados na pele (seguem o rosto, sem peça solta cortando a cara). */
   hair: THREE.Color;
   beardColor: THREE.Color;
@@ -141,6 +181,15 @@ else if (uBeard == 5) beard = (jaw || chin) ? 1.0 : 0.0;
 else if (uBeard == 6) beard = (hx > 0.062 && h.y > -0.005 && h.y < 0.085 && h.z > 0.0 && h.z < 0.055) ? 1.0 : 0.0;
 bool ear = hx > 0.08 && h.y < 0.12 && h.z > -0.035;
 bool scalp = uScalp > 0.5 && !ear && h.y > mix(0.152, 0.035, smoothstep(0.04, -0.07, h.z)) && (uScalp < 1.5 || (h.y < 0.17 && h.z < 0.03));
+if (!scalp && !ear) {
+  // Pintura de torcida: listras nas bochechas, meio a meio ou máscara nos olhos.
+  bool front = h.z > 0.035 && h.y > -0.035 && h.y < 0.15;
+  bool cheek = hx > 0.032 && hx < 0.075 && h.z > 0.03;
+  if (uPaint == 1 && cheek && h.y > 0.05 && h.y < 0.064) col = uPaintA;
+  else if (uPaint == 1 && cheek && h.y > 0.068 && h.y < 0.082) col = uPaintB;
+  else if (uPaint == 2 && front) col = h.x > 0.0 ? uPaintA : uPaintB;
+  else if (uPaint == 3 && h.z > 0.02 && h.y > 0.082 && h.y < 0.118) col = uPaintA;
+}
 if (scalp) col = mix(col, uHair, 0.9);
 else if (beard > 0.0) col = mix(col, uBeardCol, beard);
 `;
@@ -149,8 +198,8 @@ else if (beard > 0.0) col = mix(col, uBeardCol, beard);
  * Material toon do corpo: pinta camisa (com a textura de número/nick nas costas), calção, meião e
  * tênis por faixas da pose de ligação. Uma draw call por lutador, sem textura no modelo.
  */
-export function bodyMaterial(c: BodyColors, ramp: THREE.Texture): THREE.MeshToonMaterial {
-  const m = new THREE.MeshToonMaterial({ color: 0xffffff, gradientMap: ramp });
+export function bodyMaterial(c: BodyColors): THREE.MeshToonMaterial {
+  const m = new THREE.MeshToonMaterial({ color: 0xffffff });
   // O UV pula (frente/costas, fract): com mipmap, o salto escolhe o nível mais borrado e risca a camisa.
   c.jersey.generateMipmaps = false;
   c.jersey.minFilter = THREE.LinearFilter;
@@ -168,6 +217,10 @@ export function bodyMaterial(c: BodyColors, ramp: THREE.Texture): THREE.MeshToon
     uJersey: { value: c.jersey },
     uSleeve: { value: c.sleeve },
     uStripes: { value: c.stripes ? 1 : 0 },
+    uShirtless: { value: c.shirtless ? 1 : 0 },
+    uPaint: { value: { nenhuma: 0, listras: 1, metade: 2, mascara: 3 }[c.paint] },
+    uPaintA: { value: c.paintA },
+    uPaintB: { value: c.paintB },
     uHead: { value: new THREE.Vector3(0, 99, 0) },
     uHair: { value: c.hair },
     uBeardCol: { value: c.beardColor },
@@ -188,7 +241,9 @@ export function bodyMaterial(c: BodyColors, ramp: THREE.Texture): THREE.MeshToon
 varying vec3 vBind;
 uniform vec3 uSkin, uShorts, uSocks, uShoes, uTrim;
 uniform sampler2D uJersey;
-uniform float uSleeve, uStripes, uScalp;
+uniform float uSleeve, uStripes, uScalp, uShirtless;
+uniform int uPaint;
+uniform vec3 uPaintA, uPaintB;
 uniform vec3 uHead, uHair, uBeardCol;
 uniform int uBeard;`,
       )
@@ -202,6 +257,7 @@ uniform int uBeard;`,
   float nr = length(vec2(vBind.x, vBind.z - ${COLLAR.z.toFixed(3)}));
   bool collar = !arm && y < ${COLLAR.top.toFixed(3)} && nr > ${COLLAR.r.toFixed(3)};
   bool shirt = arm ? ax < uSleeve : (y >= ${OUTFIT.hem.toFixed(3)} && (y < ${OUTFIT.neck.toFixed(3)} || collar));
+  if (uShirtless > 0.5) shirt = false;
   bool trimEdge = false;
   if (shirt && uSleeve < 0.25 && !arm) {
     // Regata: cava funda nos ombros, alças, decote na frente e nas costas.
@@ -226,6 +282,7 @@ uniform int uBeard;`,
   diffuseColor.rgb *= col;
 }`,
       );
+    toonShader(s, m);
   };
   return m;
 }
@@ -254,6 +311,25 @@ function headAnchor(m: THREE.SkinnedMesh, bind: THREE.Matrix4): THREE.Vector3 {
   return a;
 }
 
+/** Centro das metades esquerda (+X) e direita da malha da sobrancelha, no espaço do modelo. */
+function browCenters(root: THREE.Object3D, m: THREE.SkinnedMesh): { l: THREE.Vector3; r: THREE.Vector3 } | null {
+  const b0 = m.skeleton.bones[0];
+  const ib0 = m.skeleton.boneInverses[0];
+  if (!b0 || !ib0) return null;
+  root.updateMatrixWorld(true);
+  const bind = b0.matrixWorld.clone().multiply(ib0).multiply(m.bindMatrix);
+  const pos = m.geometry.attributes.position!;
+  const l = new THREE.Box3();
+  const r = new THREE.Box3();
+  const p = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    p.fromBufferAttribute(pos, i).applyMatrix4(bind);
+    (p.x > 0 ? l : r).expandByPoint(p);
+  }
+  if (l.isEmpty() || r.isEmpty()) return null;
+  return { l: l.getCenter(new THREE.Vector3()), r: r.getCenter(new THREE.Vector3()) };
+}
+
 const _p = new THREE.Quaternion();
 const _r = new THREE.Quaternion();
 const _x = new THREE.Vector3();
@@ -268,6 +344,8 @@ export class SkinnedFighter {
   private readonly tuckBones: [THREE.Object3D, number][];
   private readonly hipTilt: THREE.Object3D | undefined;
   private readonly overridden: [THREE.Object3D, THREE.Quaternion][] = [];
+  /** Centro de cada sobrancelha do modelo (pose de ligação, espaço do modelo); a original fica escondida. */
+  readonly brows: { l: THREE.Vector3; r: THREE.Vector3 } | null = null;
 
   constructor(a: FighterAsset, body: THREE.MeshToonMaterial, hair: THREE.Material, eyes: THREE.Material, outline: THREE.Material, width: number) {
     this.asset = a;
@@ -291,6 +369,9 @@ export class SkinnedFighter {
         if (b0 && ib0) u.uBind.value.copy(b0.matrixWorld).multiply(ib0).multiply(m.bindMatrix);
         u.uBindInv.value.copy(u.uBind.value).invert();
         u.uHead.value.copy(headAnchor(m, u.uBind.value));
+        smoothOutlineNormals(m.geometry);
+        // Pele em modo "attached": a escala real vem dos ossos; a do nó da malha (que o shader do contorno lê) não conta.
+        outline.userData.geoScale = u.uBind.value.getMaxScaleOnAxis() / m.matrixWorld.getMaxScaleOnAxis();
         // Contorno acompanha o corpo moldado (mesmos uniforms; o material do contorno é deste lutador).
         const before = outline.onBeforeCompile.bind(outline);
         outline.onBeforeCompile = (sh, r) => {
@@ -303,6 +384,10 @@ export class SkinnedFighter {
         hull.userData.shared = true;
         hull.frustumCulled = false;
         m.parent?.add(hull);
+      } else if (m.name === 'Eyebrows') {
+        // Sobrancelha do modelo é fina e parada: o lutador ganha uma de nanquim que muda com a expressão.
+        this.brows = browCenters(this.object, m);
+        m.visible = false;
       } else {
         m.material = m.name === 'Eyes' ? eyes : hair;
       }

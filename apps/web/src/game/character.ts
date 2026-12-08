@@ -13,7 +13,8 @@ import {
 } from '@torcidas/shared';
 import * as THREE from 'three';
 import { pickAnim } from './fighterAnim';
-import { bodyMaterial, fighterAsset, SkinnedFighter } from './fighterModel';
+import { bodyMaterial, fighterAsset, hairAsset, SkinnedFighter } from './fighterModel';
+import { outlineMaterial, toonMaterial } from './toon';
 
 // Boneco humano procedural com juntas (quadril/joelho, ombro/cotovelo). A pose alvo é
 // função pura do estado da simulação (estado, stateTick, frame data) e as juntas
@@ -153,24 +154,30 @@ function hash(s: string): number {
 }
 
 // Sombreamento em 3 faixas (estilo desenho). Uma textura só para todos os bonecos.
-const TOON_RAMP = new THREE.DataTexture(new Uint8Array([95, 95, 95, 255, 175, 175, 175, 255, 255, 255, 255, 255]), 3, 1);
-TOON_RAMP.minFilter = TOON_RAMP.magFilter = THREE.NearestFilter;
-TOON_RAMP.needsUpdate = true;
+const mat = toonMaterial;
 
-const mat = (color: THREE.ColorRepresentation) => new THREE.MeshToonMaterial({ color, gradientMap: TOON_RAMP });
-
-/** Espessura do contorno (m), empurrando os vértices pela normal. */
-const OUTLINE_WIDTH = 0.012;
-function outlineMaterial(color: number): THREE.MeshBasicMaterial {
-  const m = new THREE.MeshBasicMaterial({ color, side: THREE.BackSide });
-  m.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\ntransformed += normal * ${OUTLINE_WIDTH};`);
-  };
-  return m;
-}
 // Compartilhados entre bonecos: inimigo com contorno vinho, você e aliados com contorno escuro.
-const OUTLINE_ALLY = outlineMaterial(0x0d1117);
+/** Cortes que têm malha modelada no hair.glb (os outros continuam procedurais). */
+const HAIR_MODEL: Partial<Record<CharacterVisual['cabelo'], string>> = { curto: 'Hair_SimpleParted', coque: 'Hair_Buns', longo: 'Hair_Long' };
+const OUTLINE_ALLY = outlineMaterial(0x0b0d12);
 const OUTLINE_ENEMY = outlineMaterial(0x8f1426);
+/** Aro de luz na silhueta: frio e discreto nos aliados, vermelho no inimigo (o traço é quase preto nos dois). */
+const RIM_ALLY = new THREE.Color(0.2, 0.22, 0.3);
+const RIM_ENEMY = new THREE.Color(0.62, 0.05, 0.1);
+/** Proporção arcade por cima dos sliders: cabeça, mãos e pés maiores leem de longe. */
+const CARTOON = { head: 1.18, hand: 1.25, foot: 1.2 };
+/** Sobrancelha de nanquim: largura, espessura e profundidade (m), e quanto sai da pele para a frente. */
+const BROW = { w: 0.046, h: 0.013, d: 0.014, out: 0.007 };
+/** Estilo da sobrancelha: escala de largura e espessura, e inclinação de repouso (- = ponta de dentro para cima). */
+const BROW_STYLE: Record<CharacterVisual['sobrancelha'], { w: number; h: number; tilt: number }> = {
+  normal: { w: 1, h: 1, tilt: 0 },
+  grossa: { w: 1.12, h: 1.6, tilt: 0 },
+  fina: { w: 0.95, h: 0.55, tilt: 0 },
+  levantada: { w: 1, h: 0.9, tilt: -0.3 },
+  monocelha: { w: 1, h: 1.3, tilt: 0 },
+};
+/** Pulso (lowerarm → mão) e extras de pano/metal: tamanhos em metros. */
+const WRIST = { r: 0.04, len: 0.07, back: 0.05 };
 /** Só peças grandes ganham contorno (juntas, olhos e dedos não), para não dobrar as draw calls. */
 const OUTLINE_MIN_RADIUS = 0.09;
 
@@ -238,6 +245,24 @@ const _gs = new THREE.Vector3();
 const _gm = new THREE.Matrix4();
 const _gw = new THREE.Matrix4();
 const THROW_SECS = 0.45;
+/** Estrela de 5 pontas (contorno preto atrás) para o "tonto" de HQ. */
+const STAR_GEO = (() => {
+  const sh = new THREE.Shape();
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2 + Math.PI / 2;
+    const r = i % 2 ? 0.035 : 0.08;
+    if (i === 0) sh.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+    else sh.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  return new THREE.ShapeGeometry(sh);
+})();
+const STAR_MAT = new THREE.MeshBasicMaterial({ color: 0xffd60a, side: THREE.DoubleSide });
+const STAR_INK = new THREE.MeshBasicMaterial({ color: 0x111111, side: THREE.DoubleSide });
+const _sp = new THREE.Vector3();
+const _cq = new THREE.Quaternion();
+const _cy = new THREE.Quaternion();
+/** Bandeira no prumo: só um pouco afastada das costas. */
+const _ct = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.12);
 
 export class CharacterView {
   readonly root = new THREE.Group();
@@ -295,6 +320,21 @@ export class CharacterView {
   private velLocal = new THREE.Vector2();
   private weaponId = '';
   private breath: number;
+  /** Sobrancelhas de nanquim (glTF): `side` +1 = esquerda do boneco (+X). */
+  private readonly brows: { mesh: THREE.Mesh; side: 1 | -1 | 0 }[] = [];
+  /** Bandeira nas costas: parte presa ao peito, parte caindo pela gravidade (ver `face`). */
+  private cape: { obj: THREE.Object3D; rest: THREE.Quaternion } | null = null;
+  /** Estrelinhas girando em cima da cabeça de quem está caído/tonto. */
+  private readonly stars = new THREE.Group();
+  /** Inclinação de repouso do estilo de sobrancelha. */
+  private browBase = 0;
+  /** Expressão suavizada: inclinação (+ = brava, ponta de dentro para baixo) e altura das sobrancelhas. */
+  private browTilt = 0;
+  private browLift = 0;
+  /** Metros a mais acima da cabeça para nome, vida e seta (bonecos altos). */
+  private readonly overhead: number;
+  /** Squash & stretch do impacto (1 = normal). */
+  private squash = 1;
 
   /**
    * `visual` vem do roster; sem ele (bots, perfis que nunca escolheram), sorteia um pelo id,
@@ -319,7 +359,7 @@ export class CharacterView {
     const trimMat = mat(trim);
     const shorts = mat(team === 0 ? 0x111111 : 0xf5f5f5);
     const socks = mat(team === 0 ? 0x111111 : 0xe30613);
-    const shoes = mat([0xf2f2f2, 0x1a1a1a, 0x2d4a8a, 0xb5352b][(h >> 3) % 4] ?? 0x1a1a1a);
+    const shoes = mat(visualColor('corTenis', v.corTenis));
     const hair = mat(visualColor('corCabelo', v.corCabelo));
     const beard = v.corBarba === 'igual' ? hair : mat(beardColor(v));
     const eyeMat = mat(0x111111);
@@ -328,10 +368,9 @@ export class CharacterView {
     this.jerseyTex = jerseyTexture(t.cores[0], t.cores[1], (h % 98) + 1, nick);
     this.jerseyMat = asset
       ? bodyMaterial(
-          { skin: skin.color, shorts: shorts.color, socks: socks.color, shoes: shoes.color, trim, jersey: this.jerseyTex, sleeve: v.camisa === 'regata' ? 0.21 : 0.36, stripes: v.camisa === 'listrada', hair: hair.color, beardColor: beard.color, beard: v.barba, scalp: v.cabelo === 'careca' ? 'nenhum' : v.cabelo === 'calvo' ? 'coroa' : 'todo', girth: shape.girth, legs: shape.legs, belly: shape.belly },
-          TOON_RAMP,
+          { skin: skin.color, shorts: shorts.color, socks: socks.color, shoes: shoes.color, trim, jersey: this.jerseyTex, sleeve: v.camisa === 'regata' ? 0.21 : v.camisa === 'mangaLonga' ? 0.6 : 0.36, stripes: v.camisa === 'listrada', shirtless: v.camisa === 'semCamisa', paint: v.pintura, paintA: this.shirtColor, paintB: trim, hair: hair.color, beardColor: beard.color, beard: v.barba, scalp: v.cabelo === 'careca' ? 'nenhum' : v.cabelo === 'calvo' ? 'coroa' : 'todo', girth: shape.girth, legs: shape.legs, belly: shape.belly },
         )
-      : new THREE.MeshToonMaterial({ map: this.jerseyTex, gradientMap: TOON_RAMP });
+      : Object.assign(mat(0xffffff), { map: this.jerseyTex });
     this.allMats.push(skin, this.shirtMat, this.jerseyMat, trimMat, shorts, socks, shoes, hair, eyeMat);
     if (beard !== hair) this.allMats.push(beard);
     const { scale, build } = shape;
@@ -340,7 +379,7 @@ export class CharacterView {
 
     if (asset) {
       this.outlineBase = allied ? OUTLINE_ALLY.color.getHex() : OUTLINE_ENEMY.color.getHex();
-      this.outlineMat = outlineMaterial(this.outlineBase);
+      this.outlineMat = outlineMaterial(this.outlineBase, true);
       // Tronco, pernas e barriga são moldados no shader do corpo; o boneco em si não alarga
       // (alargar tudo esticava a cabeça e virava um ovo).
       const sk = new SkinnedFighter(asset, this.jerseyMat, hair, eyeMat, this.outlineMat, 1);
@@ -349,10 +388,44 @@ export class CharacterView {
       // Cabeça: o grupo procedural (cabelo, barba, boné) vai preso ao osso, de pé e olhando para +Z.
       sk.mount('Head', this.head, sk.restPos('Head').add(HEAD_FIT.offset), new THREE.Quaternion());
       this.head.scale.setScalar(HEAD_FIT.scale);
-      sk.bone('Head')?.scale.setScalar(shape.head);
-      this.buildHair(v, FACE_GLTF, hair);
+      if (sk.brows) {
+        const browMat = mat(hair.color.clone().multiplyScalar(0.45));
+        this.allMats.push(browMat);
+        const st = BROW_STYLE[v.sobrancelha];
+        this.browBase = st.tilt;
+        const { l, r } = sk.brows;
+        // Monocelha: uma barra só de ponta a ponta (sem inclinar, só sobe e desce).
+        const pieces: [1 | -1 | 0, THREE.Vector3, number][] =
+          v.sobrancelha === 'monocelha' ? [[0, l.clone().add(r).multiplyScalar(0.5), l.x - r.x + BROW.w]] : [[1, l, BROW.w], [-1, r, BROW.w]];
+        for (const [side, at, w] of pieces) {
+          // Pivô no osso (orientação da montagem); a peça dentro dele gira nos eixos do modelo.
+          const pivot = new THREE.Group();
+          const b = new THREE.Mesh(new THREE.BoxGeometry(w * st.w, BROW.h * st.h, BROW.d), browMat);
+          pivot.add(b);
+          sk.mount('Head', pivot, at.clone().add(new THREE.Vector3(0, 0.002, BROW.out)), new THREE.Quaternion());
+          this.brows.push({ mesh: b, side });
+        }
+      }
+      sk.bone('Head')?.scale.setScalar(shape.head * CARTOON.head);
+      for (const b of ['hand_l', 'hand_r']) sk.bone(b)?.scale.setScalar(CARTOON.hand);
+      for (const b of ['foot_l', 'foot_r']) sk.bone(b)?.scale.setScalar(CARTOON.foot);
+      // Cortes e barba modelados (hair.glb, no espaço do corpo): o grupo da cabeça tem origem no osso Head.
+      const headRest = sk.restPos('Head');
+      const modeled = (name: string | undefined, m: THREE.Material): boolean => {
+        const g = name ? hairAsset()?.get(name) : undefined;
+        if (!g) return false;
+        const mesh = new THREE.Mesh(g, m);
+        mesh.userData.shared = true;
+        mesh.castShadow = true;
+        mesh.position.copy(headRest).negate();
+        this.head.add(mesh);
+        return true;
+      };
+      if (!modeled(HAIR_MODEL[v.cabelo], hair)) this.buildHair(v, FACE_GLTF, hair);
       // Barba pintada no rosto pelo material do corpo; aqui só os volumes.
-      if (v.barba === 'cheia') this.buildBeardVolume(FACE_GLTF, beard, 1);
+      if (v.barba === 'cheia') {
+        if (!modeled('Hair_Beard', beard)) this.buildBeardVolume(FACE_GLTF, beard, 1);
+      }
       else if (v.barba === 'lenhador') this.buildBeardVolume(FACE_GLTF, beard, 1.45);
       else if (v.barba === 'bigodao') this.buildMustache(FACE_GLTF, beard, 1.8);
       this.buildHeadwear(v, FACE_GLTF, trimMat);
@@ -363,6 +436,7 @@ export class CharacterView {
         chain.rotation.x = Math.PI / 2 + 0.35;
         sk.mount('neck_01', chain, sk.restPos('neck_01').add(new THREE.Vector3(0, -0.03, 0.02)), chain.quaternion.clone());
       }
+      this.buildExtra(v, sk, shape.girth, t.cores[0], trim);
       // Colete: preso ao peito, aparece quando o lutador tem pontos de colete.
       const vestMat = mat(0x3d4630);
       this.allMats.push(vestMat);
@@ -493,22 +567,31 @@ export class CharacterView {
       };
       leg(1, this.hipL, this.kneeL);
       leg(-1, this.hipR, this.kneeR);
-
-      // Contorno: cópia da peça com as faces de trás, inflada pela normal (a arma, criada depois, fica sem).
-      const outlineMat = allied ? OUTLINE_ALLY : OUTLINE_ENEMY;
-      const parts: THREE.Mesh[] = [];
-      this.yawG.traverse((o) => {
-        if (!(o instanceof THREE.Mesh) || !o.castShadow) return;
-        o.geometry.computeBoundingSphere();
-        const r = o.geometry.boundingSphere?.radius ?? 0;
-        if (r >= OUTLINE_MIN_RADIUS) parts.push(o);
-      });
-      for (const p of parts) {
-        const hull = new THREE.Mesh(p.geometry, outlineMat);
-        p.add(hull);
-        this.outlines.push(hull);
-      }
     }
+
+    // Contorno: cópia da peça com as faces de trás, inflada pela normal (a arma, criada depois, fica sem).
+    // O corpo glTF tem casca própria (SkinnedFighter); aqui entram cabelo, barba e acessórios.
+    const outlineMat = allied ? OUTLINE_ALLY : OUTLINE_ENEMY;
+    const parts: THREE.Mesh[] = [];
+    // Raio no mundo: peças de cabelo são esferas de raio 1 encolhidas (cachos, cavanhaque).
+    this.root.updateMatrixWorld(true);
+    const ws = new THREE.Vector3();
+    this.yawG.traverse((o) => {
+      if (!(o instanceof THREE.Mesh) || o instanceof THREE.SkinnedMesh || !o.castShadow) return;
+      o.geometry.computeBoundingSphere();
+      const r = (o.geometry.boundingSphere?.radius ?? 0) * Math.max(...o.getWorldScale(ws).toArray());
+      if (r >= OUTLINE_MIN_RADIUS) parts.push(o);
+    });
+    for (const p of parts) {
+      const hull = new THREE.Mesh(p.geometry, outlineMat);
+      hull.userData.shared = p.userData.shared; // geometria do hair.glb não é deste boneco
+      p.add(hull);
+      this.outlines.push(hull);
+    }
+    const rim = allied ? RIM_ALLY : RIM_ENEMY;
+    this.yawG.traverse((o) => {
+      if (o instanceof THREE.Mesh && o.material instanceof THREE.MeshToonMaterial && o.material !== eyeMat) o.material.userData.rim = rim;
+    });
 
     this.guard = new THREE.Mesh(
       new THREE.RingGeometry(0.55, 0.66, 32, 1, Math.PI / 2 - 1.3, 2.6),
@@ -525,12 +608,29 @@ export class CharacterView {
     this.aura.position.y = 0.03;
     this.root.add(this.aura);
 
+    for (let i = 0; i < 4; i++) {
+      const star = new THREE.Mesh(STAR_GEO, STAR_MAT);
+      const ink = new THREE.Mesh(STAR_GEO, STAR_INK);
+      ink.scale.setScalar(1.35);
+      ink.position.z = -0.004;
+      star.add(ink);
+      star.userData.shared = true;
+      ink.userData.shared = true;
+      const a = (i / 4) * Math.PI * 2;
+      star.position.set(Math.cos(a) * 0.22, 0, Math.sin(a) * 0.22);
+      this.stars.add(star);
+    }
+    this.stars.visible = false;
+    this.root.add(this.stars);
+
     this.label = makeLabel(nick, allied ? '#9be7ff' : '#ff8a8a');
-    this.label.position.y = 2.2;
+    // Quem passa de 1,75 m empurra nome, vida e seta para cima (a cabeça cartoon cobria a barra).
+    this.overhead = Math.max(0, shape.scale - 1) * 1.9;
+    this.label.position.y = 2.2 + this.overhead;
     this.root.add(this.label);
     this.hpBack = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.07), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.6, depthTest: false }));
     this.hpBar = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.07), new THREE.MeshBasicMaterial({ color: allied ? 0x4ade80 : 0xef4444, depthTest: false }));
-    this.hpBack.position.y = this.hpBar.position.y = 2.02;
+    this.hpBack.position.y = this.hpBar.position.y = 2.02 + this.overhead;
     this.hpBack.renderOrder = 10;
     this.hpBar.renderOrder = 11;
     this.root.add(this.hpBack, this.hpBar);
@@ -542,6 +642,56 @@ export class CharacterView {
     this.lockMarker.renderOrder = 13;
     this.lockMarker.visible = false;
     this.root.add(this.lockMarker);
+  }
+
+  /** Extra do visual (cachecol, munhequeiras, bandeira nas costas), nas cores do time, preso aos ossos. */
+  private buildExtra(v: CharacterVisual, sk: SkinnedFighter, girth: number, primary: string, trim: THREE.Color): void {
+    if (v.extra === 'nenhum') return;
+    const main = mat(primary);
+    const second = mat(trim);
+    this.allMats.push(main, second);
+    if (v.extra === 'cachecol') {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.085 * girth, 0.038, 8, 20), main);
+      ring.rotation.x = Math.PI / 2 + 0.3;
+      ring.castShadow = true;
+      sk.mount('neck_01', ring, sk.restPos('neck_01').add(new THREE.Vector3(0, 0.0, 0.01)), ring.quaternion.clone());
+      // Pontas caindo no peito, listradas.
+      for (const x of [-0.045, 0.03]) {
+        const end = new THREE.Group();
+        for (let i = 0; i < 4; i++) {
+          const band = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.055, 0.02), i % 2 ? second : main);
+          band.position.y = -i * 0.055;
+          band.castShadow = true;
+          end.add(band);
+        }
+        end.rotation.z = x * 2;
+        sk.mount('spine_03', end, sk.restPos('neck_01').add(new THREE.Vector3(x, -0.06, 0.1 + 0.05 * girth)), end.quaternion.clone());
+      }
+    } else if (v.extra === 'munhequeira') {
+      const g = new THREE.CylinderGeometry(WRIST.r, WRIST.r, WRIST.len, 12);
+      for (const side of ['l', 'r'] as const) {
+        const band = new THREE.Mesh(g, second);
+        band.rotation.z = Math.PI / 2; // braço na pose T corre em X
+        band.castShadow = true;
+        const at = sk.restPos(`hand_${side}`);
+        at.x -= Math.sign(at.x) * WRIST.back;
+        sk.mount(`lowerarm_${side}`, band, at, band.quaternion.clone());
+      }
+    } else {
+      // Bandeira amarrada nas costas, nas cores do time.
+      const flag = new THREE.Group();
+      // Segunda cor no pano: na cor da camisa a bandeira sumia nas costas.
+      const cloth = new THREE.Mesh(new THREE.BoxGeometry(0.34 * girth, 0.52, 0.012), second);
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.34 * girth + 0.002, 0.09, 0.014), main);
+      cloth.castShadow = stripe.castShadow = true;
+      cloth.position.y = -0.26;
+      stripe.position.y = -0.17;
+      flag.add(cloth, stripe);
+      flag.rotation.x = 0.05; // rente às costas (a guarda já inclina o peito para a frente)
+      // Nó no pescoço: a ponta de cima fica nas costas, logo abaixo da nuca.
+      sk.mount('spine_03', flag, sk.restPos('neck_01').add(new THREE.Vector3(0, -0.02, -0.08 - 0.04 * girth)), flag.quaternion.clone());
+      this.cape = { obj: flag, rest: flag.quaternion.clone() };
+    }
   }
 
   /** Elipsoide do crânio (raio 1 escalado), cortado de cima até `cover`·π e inclinado (frente sobe). */
@@ -1352,6 +1502,51 @@ export class CharacterView {
     }
   }
 
+  /**
+   * Rosto de HQ: sobrancelhas bravas atacando, levantadas apanhando, caídas no chão; e o corpo
+   * amassa (quem apanha) ou estica (quem bate) durante o hitstop.
+   */
+  private face(f: FighterSnapshot, dt: number): void {
+    const s = f.state;
+    const hurt = s === 'hitstun' || s === 'staggered' || s === 'guardbreak' || s === 'knockdown' || s === 'blockstun';
+    const [tilt, lift] =
+      s === 'attack' || s === 'charging' || s === 'shout' ? [0.5, -0.004]
+      : hurt ? [-0.45, 0.009]
+      : s === 'downed' || s === 'ko' || s === 'dead' ? [-0.3, 0.005]
+      : s === 'block' ? [0.3, -0.002]
+      : [0.12, 0];
+    const k = 1 - Math.exp(-dt * 18);
+    this.browTilt += (tilt - this.browTilt) * k;
+    this.browLift += (lift - this.browLift) * k;
+    for (const b of this.brows) {
+      b.mesh.rotation.z = b.side * (this.browTilt + this.browBase);
+      b.mesh.position.y = this.browLift;
+    }
+    if (this.cape) {
+      // Pano preso só no peito abre um vão quando a guarda inclina o tronco: puxa 60% para o prumo.
+      const { obj, rest } = this.cape;
+      obj.quaternion.copy(rest);
+      obj.parent?.updateWorldMatrix(true, false);
+      obj.parent?.getWorldQuaternion(_cq).invert();
+      this.yawG.getWorldQuaternion(_cy).multiply(_ct);
+      obj.quaternion.slerp(_cq.multiply(_cy), 0.6);
+    }
+    // Tonto: estrelas girando sobre a cabeça (caído, no chão ou nocauteado).
+    this.stars.visible = s === 'knockdown' || s === 'downed' || s === 'ko' || s === 'guardbreak';
+    const headBone = this.stars.visible ? this.skinned?.bone('Head') : undefined;
+    if (headBone) {
+      headBone.getWorldPosition(_sp);
+      this.root.worldToLocal(_sp);
+      this.stars.position.set(_sp.x, _sp.y + 0.3, _sp.z);
+      this.stars.rotation.y += dt * 4;
+      for (const st of this.stars.children) st.rotation.y = -this.stars.rotation.y; // de frente
+    }
+    const target = f.hitstop > 0 ? (hurt ? 0.86 : s === 'attack' ? 1.08 : 1) : 1;
+    this.squash += (target - this.squash) * (1 - Math.exp(-dt * (target === 1 ? 14 : 40)));
+    const side = 1 / Math.sqrt(this.squash); // volume constante
+    this.skinned?.object.scale.set(side, this.squash, side);
+  }
+
   private syncGrip(): void {
     this.handR.updateWorldMatrix(true, false);
     this.handR.matrixWorld.decompose(_gp, _gq, _gs);
@@ -1405,6 +1600,7 @@ export class CharacterView {
       // Arremesso: gesto de braço por cima da locomoção (só quando o boneco está livre).
       const pick = this.throwT > 0 && f.state === 'idle' ? { clip: THROW_CLIP, time: info(THROW_CLIP).duration * (1 - this.throwT / THROW_SECS), speed: 1 } : pickAnim(f, findMove(data, f.move), this.speedEma, info);
       this.skinned.apply(pick, dt);
+      this.face(f, dt);
       this.syncGrip();
     } else {
       const { p: target, crisp, roll } = this.targetPose(f, this.speedEma);
@@ -1472,7 +1668,7 @@ export class CharacterView {
     for (const m of [this.hpBar, this.hpBack]) m.quaternion.copy(camera.quaternion);
     this.lockMarker.visible = this.locked && alive;
     if (this.lockMarker.visible) {
-      this.lockMarker.position.y = 2.62 + Math.sin(this.breath * 2.2) * 0.06;
+      this.lockMarker.position.y = 2.62 + this.overhead + Math.sin(this.breath * 2.2) * 0.06;
       this.lockMarker.rotation.y += dt * 3;
     }
   }

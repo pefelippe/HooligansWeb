@@ -9,6 +9,10 @@ const LABELS: Record<VisualKey, string> = {
   corBarba: 'Cor da barba',
   camisa: 'Camisa',
   acessorio: 'Acessório',
+  sobrancelha: 'Sobrancelha',
+  pintura: 'Pintura de torcida',
+  corTenis: 'Tênis',
+  extra: 'Extra',
 };
 
 const metros = (cm: number) => `${(cm / 100).toFixed(2).replace('.', ',')} m`;
@@ -23,11 +27,14 @@ const ALTURA_PRESETS = [115, 150, 170, 185, 200];
 
 /** Abas do editor; a prévia aproxima no rosto fora da aba do corpo. */
 export const VISUAL_TABS = [
-  { id: 'corpo', nome: 'Corpo', ranges: ['altura', 'peso', 'musculo'], keys: ['pele', 'camisa'] },
-  { id: 'cabelo', nome: 'Cabelo', ranges: [], keys: ['cabelo', 'corCabelo', 'acessorio'] },
-  { id: 'barba', nome: 'Barba', ranges: [], keys: ['barba', 'corBarba'] },
-] as const satisfies readonly { id: string; nome: string; ranges: readonly VisualRangeKey[]; keys: readonly VisualKey[] }[];
+  { id: 'corpo', nome: 'Corpo', ranges: ['altura', 'peso', 'musculo'], keys: ['pele'], head: false },
+  { id: 'cabelo', nome: 'Cabelo', ranges: [], keys: ['cabelo', 'corCabelo', 'acessorio'], head: true },
+  { id: 'rosto', nome: 'Rosto', ranges: [], keys: ['barba', 'corBarba', 'sobrancelha', 'pintura'], head: true },
+  { id: 'roupa', nome: 'Roupa', ranges: [], keys: ['camisa', 'corTenis', 'extra'], head: false },
+] as const satisfies readonly { id: string; nome: string; ranges: readonly VisualRangeKey[]; keys: readonly VisualKey[]; head: boolean }[];
 export type VisualTab = (typeof VISUAL_TABS)[number]['id'];
+/** Enquadramento da prévia para a aba: rosto nas abas de cabeça, corpo inteiro nas outras. */
+export const tabFraming = (tab: VisualTab): 'head' | 'body' => (VISUAL_TABS.find((x) => x.id === tab)?.head ? 'head' : 'body');
 
 /** Grava o visual no perfil; devolve a mensagem de erro, ou null se deu certo. */
 export async function saveVisual(visual: CharacterVisual): Promise<string | null> {
@@ -53,14 +60,14 @@ export function VisualEditor({ visual, onChange, tab, onTab }: Props) {
   return (
     <div className="ve">
       <div className="ve-bar">
-        <div className="segmented" role="tablist" aria-label="Partes do visual">
+        <div className="seg" role="tablist" aria-label="Partes do visual">
           {VISUAL_TABS.map((x) => (
             <button key={x.id} type="button" role="tab" aria-selected={x.id === tab} className={x.id === tab ? 'on' : ''} onClick={() => onTab(x.id)}>
               {x.nome}
             </button>
           ))}
         </div>
-        <button type="button" className="secondary" onClick={() => onChange(randomVisual(Math.floor(Math.random() * 2 ** 31)))}>
+        <button type="button" onClick={() => onChange(randomVisual(Math.floor(Math.random() * 2 ** 31)))}>
           Aleatório
         </button>
       </div>

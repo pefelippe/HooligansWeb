@@ -1,6 +1,7 @@
 import { GALPAO, type GameMap, nextRandom, TORCIDAS } from '@torcidas/shared';
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { toonifyScene } from './toon';
 
 const LAMP_MAT = new THREE.MeshBasicMaterial({ color: 0xffe9b0 });
 
@@ -192,6 +193,7 @@ export function buildScene(map: GameMap): { scene: THREE.Scene; sun: THREE.Direc
   }
 
   mergeStatic(world, scene);
+  toonifyScene(scene);
   return { scene, sun };
 }
 

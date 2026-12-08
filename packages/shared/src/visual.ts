@@ -66,6 +66,8 @@ export const VISUAL_OPTIONS = {
     { id: 'lisa', nome: 'Lisa' },
     { id: 'listrada', nome: 'Listrada' },
     { id: 'regata', nome: 'Regata' },
+    { id: 'mangaLonga', nome: 'Manga longa' },
+    { id: 'semCamisa', nome: 'Sem camisa' },
   ],
   acessorio: [
     { id: 'nenhum', nome: 'Nenhum' },
@@ -74,6 +76,34 @@ export const VISUAL_OPTIONS = {
     { id: 'touca', nome: 'Touca' },
     { id: 'oculos', nome: 'Óculos escuros' },
     { id: 'corrente', nome: 'Corrente' },
+  ],
+  sobrancelha: [
+    { id: 'normal', nome: 'Normal' },
+    { id: 'grossa', nome: 'Grossa' },
+    { id: 'fina', nome: 'Fina' },
+    { id: 'levantada', nome: 'Levantada' },
+    { id: 'monocelha', nome: 'Monocelha' },
+  ],
+  pintura: [
+    { id: 'nenhuma', nome: 'Sem pintura' },
+    { id: 'listras', nome: 'Listras' },
+    { id: 'metade', nome: 'Meio a meio' },
+    { id: 'mascara', nome: 'Máscara' },
+  ],
+  corTenis: [
+    { id: 'branco', nome: 'Branco', cor: '#f2f2f2' },
+    { id: 'preto', nome: 'Preto', cor: '#1a1a1a' },
+    { id: 'azul', nome: 'Azul', cor: '#2d4a8a' },
+    { id: 'vermelho', nome: 'Vermelho', cor: '#b5352b' },
+    { id: 'amarelo', nome: 'Amarelo neon', cor: '#e8e337' },
+    { id: 'verde', nome: 'Verde', cor: '#2fa36b' },
+    { id: 'rosa', nome: 'Rosa', cor: '#e8559a' },
+  ],
+  extra: [
+    { id: 'nenhum', nome: 'Nenhum' },
+    { id: 'cachecol', nome: 'Cachecol' },
+    { id: 'munhequeira', nome: 'Munhequeiras' },
+    { id: 'capa', nome: 'Bandeira nas costas' },
   ],
 } as const;
 
@@ -99,6 +129,10 @@ export const DEFAULT_VISUAL: CharacterVisual = {
   corBarba: 'igual',
   camisa: 'lisa',
   acessorio: 'nenhum',
+  sobrancelha: 'normal',
+  pintura: 'nenhuma',
+  corTenis: 'branco',
+  extra: 'nenhum',
   altura: 175,
   peso: 40,
   musculo: 35,
@@ -157,11 +191,14 @@ export function randomVisual(seed: number): CharacterVisual {
   if (nextRandom(rng) < 0.5) out.acessorio = 'nenhum';
   if (nextRandom(rng) < 0.4) out.barba = 'nenhuma';
   if (nextRandom(rng) < 0.8) out.corBarba = 'igual';
+  if (nextRandom(rng) < 0.7) out.pintura = 'nenhuma';
+  if (nextRandom(rng) < 0.5) out.extra = 'nenhum';
+  if (nextRandom(rng) < 0.6) out.sobrancelha = 'normal';
   return out as CharacterVisual;
 }
 
-/** Cor (hex) de uma opção com cor (pele, cabelo). */
-export function visualColor(key: 'pele' | 'corCabelo', id: string): string {
+/** Cor (hex) de uma opção com cor (pele, cabelo, tênis). */
+export function visualColor(key: 'pele' | 'corCabelo' | 'corTenis', id: string): string {
   const opt = VISUAL_OPTIONS[key].find((o) => o.id === id) ?? VISUAL_OPTIONS[key][0];
   return opt.cor;
 }

@@ -17,6 +17,10 @@ import { MeshoptDecoder, MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const src = path.join(root, 'assets-src/quaternius');
 const out = path.join(root, 'apps/web/public/models/fighter.glb');
+const hairOut = path.join(root, 'apps/web/public/models/hair.glb');
+// Cabelos e barba modelados (mesmo pacote, já no espaço do corpo: Y para cima, metros, frente +Z).
+const HAIR_DIR = 'Universal Base Characters[Standard]/Hairstyles/Origin at 0/glTF (Godot)';
+const HAIRS = ['Hair_SimpleParted', 'Hair_Buns', 'Hair_Long', 'Hair_Beard'];
 
 const BODY = 'Universal Base Characters[Standard]/Base Characters/Godot - UE/Superhero_Male_FullBody.gltf';
 const ANIMS = {
@@ -33,7 +37,7 @@ const ANIMS = {
   ],
 };
 
-for (const f of [BODY, ...Object.keys(ANIMS)]) {
+for (const f of [BODY, ...Object.keys(ANIMS), ...HAIRS.map((h) => `${HAIR_DIR}/${h}.gltf`)]) {
   if (!existsSync(path.join(src, f))) throw new Error(`Falta ${f} em ${src}. Veja o comentário no topo deste script.`);
 }
 
@@ -135,3 +139,21 @@ await io.write(out, final);
 const tris = body.listMeshes().reduce((s, m) => s + m.listPrimitives().reduce((t, p) => t + (p.getIndices()?.getCount() ?? 0) / 3, 0), 0);
 console.log(`ok: ${path.relative(root, out)} · ${body.listMeshes().length} malhas · ${tris} triângulos · ${body.listAnimations().length} animações`);
 console.log('malhas:', body.listNodes().filter((n) => n.getMesh()).map((n) => n.getName()).join(', '));
+
+// Cabelos: uma malha por nó (nome = arquivo), só geometria; o jogo prende no osso da cabeça.
+const hair = await read(path.join(src, HAIR_DIR, `${HAIRS[0]}.gltf`));
+for (const h of HAIRS.slice(1)) mergeDocuments(hair, await read(path.join(src, HAIR_DIR, `${h}.gltf`)));
+const hroot = hair.getRoot();
+const scene = hroot.listScenes()[0];
+for (const sc of hroot.listScenes().slice(1)) {
+  for (const n of sc.listChildren()) scene.addChild(n);
+  sc.dispose();
+}
+for (const t of hroot.listTextures()) t.dispose();
+for (const m of hroot.listMeshes()) for (const p of m.listPrimitives()) for (const sem of p.listSemantics()) if (/^(COLOR_|TEXCOORD_)/.test(sem)) p.setAttribute(sem, null);
+const hbuf = hroot.listBuffers()[0];
+for (const b of hroot.listBuffers()) if (b !== hbuf) b.dispose();
+for (const a of hroot.listAccessors()) a.setBuffer(hbuf);
+await hair.transform(prune(), dedup(), weld(), simplify({ simplifier: MeshoptSimplifier, ratio: 0.6, error: 0.001 }), meshopt({ encoder: MeshoptEncoder, level: 'medium' }), prune());
+await io.write(hairOut, hair);
+console.log(`ok: ${path.relative(root, hairOut)} ·`, scene.listChildren().map((n) => n.getName()).join(', '));

@@ -26,6 +26,13 @@ describe('visual do personagem', () => {
     expect(validateVisual({ peso: Number.NaN })).toBeNull();
   });
 
+  it('perfil salvo antes das opções novas abre igual, com o padrão nelas', () => {
+    const antigo = { pele: 'p4', cabelo: 'black', corCabelo: 'preto', barba: 'nenhuma', corBarba: 'igual', camisa: 'regata', acessorio: 'bone', altura: 180, peso: 30, musculo: 60 };
+    expect(validateVisual(antigo)).toEqual({ ...antigo, sobrancelha: 'normal', pintura: 'nenhuma', corTenis: 'branco', extra: 'nenhum' });
+    expect(validateVisual({ pintura: 'listras', extra: 'capa', corTenis: 'rosa', camisa: 'semCamisa' })).toEqual({ ...DEFAULT_VISUAL, pintura: 'listras', extra: 'capa', corTenis: 'rosa', camisa: 'semCamisa' });
+    expect(validateVisual({ extra: 'jetpack' })).toBeNull();
+  });
+
   it('converte perfis antigos (corpo e altura como opção)', () => {
     expect(validateVisual({ altura: 'alto', corpo: 'forte' })).toEqual({ ...DEFAULT_VISUAL, altura: 198, peso: 55, musculo: 85 });
     expect(validateVisual({ corpo: 'gigante' })).toBeNull();
