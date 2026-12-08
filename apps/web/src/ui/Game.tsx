@@ -56,6 +56,13 @@ interface Props {
   onReconnect?: () => void;
 }
 
+const MATCHES_KEY = 'torcidas.partidas';
+function firstMatches(): boolean {
+  const n = Number(localStorage.getItem(MATCHES_KEY)) || 0;
+  localStorage.setItem(MATCHES_KEY, String(n + 1));
+  return n < 3;
+}
+
 export function Game({ serverUrl, ticket, onExit, onReconnect }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const minimapRef = useRef<HTMLCanvasElement>(null);
@@ -77,7 +84,8 @@ export function Game({ serverUrl, ticket, onExit, onReconnect }: Props) {
     return () => clearTimeout(t);
   }, [autoReconnect]);
   const [hitDirs, setHitDirs] = useState<{ id: number; angle: number; power: number }[]>([]);
-  const [showControls, setShowControls] = useState(false);
+  // Nas 3 primeiras partidas os comandos já começam abertos (H esconde).
+  const [showControls, setShowControls] = useState(firstMatches);
   const [pick, setPick] = useState(ITEMS[0]?.id ?? '');
   const [cat, setCat] = useState<ShopCategory>('branca');
   const shopOpenRef = useRef(false);

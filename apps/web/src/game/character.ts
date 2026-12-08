@@ -162,7 +162,8 @@ const HAIR_MODEL: Partial<Record<CharacterVisual['cabelo'], string>> = { curto: 
 const OUTLINE_ALLY = outlineMaterial(0x0b0d12);
 const OUTLINE_ENEMY = outlineMaterial(0x8f1426);
 /** Aro de luz na silhueta: frio e discreto nos aliados, vermelho no inimigo (o traço é quase preto nos dois). */
-const RIM_ALLY = new THREE.Color(0.2, 0.22, 0.3);
+// Aliado: rim azul-claro (mesma família do nick) para destacar camisa escura do fundo.
+const RIM_ALLY = new THREE.Color(0.3, 0.42, 0.58);
 const RIM_ENEMY = new THREE.Color(0.62, 0.05, 0.1);
 /** Proporção arcade por cima dos sliders: cabeça, mãos e pés maiores leem de longe. */
 const CARTOON = { head: 1.18, hand: 1.25, foot: 1.2 };
