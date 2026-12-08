@@ -420,6 +420,7 @@ export class CharacterView {
       // (alargar tudo esticava a cabeça e virava um ovo).
       const sk = new SkinnedFighter(asset, this.jerseyMat, hair, eyeMat, this.outlineMat, 1);
       for (const b of ['upperarm_l', 'upperarm_r']) sk.bone(b)?.scale.setScalar(shape.arms);
+      sk.armSpread = 0.26 * shape.fat;
       this.skinned = sk;
       // Cabeça: o grupo procedural (cabelo, barba, boné) vai preso ao osso, de pé e olhando para +Z.
       sk.mount('Head', this.head, sk.restPos('Head').add(HEAD_FIT.offset), new THREE.Quaternion());

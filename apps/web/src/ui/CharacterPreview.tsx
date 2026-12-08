@@ -26,7 +26,7 @@ function framingShot(f: Framing, altura: number) {
   const k = altura / 175;
   if (f === 'head') return shot(1.72 * k, 1.35, 1.68 * k);
   if (f === 'hat') return shot(1.85 * k, 1.9, 1.78 * k); // cartola e sombrero cabem
-  if (f === 'legs') return shot(0.6, 2.4, 0.5);
+  if (f === 'legs') return shot(0.75, 2.5, 0.62);
   if (f === 'hands') return shot(1.15 * k, 2.5, 1.05 * k);
   return BODY;
 }

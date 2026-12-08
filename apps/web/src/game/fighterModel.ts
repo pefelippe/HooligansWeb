@@ -162,9 +162,9 @@ const BAIXO: Record<CharacterVisual['baixo'], [lo: number, hi: number, cut: numb
   short: [OUTFIT_KNEE, 0.97, 0],
   bermuda: [0.42, 0.97, 0],
   calca: [0.09, 0.97, 0],
-  cueca: [0.82, 0.95, 0.06],
+  cueca: [0.8, 0.95, 0.075],
   sambaCancao: [0.68, 0.96, 0],
-  sunga: [0.85, 0.93, 0.045],
+  sunga: [0.84, 0.93, 0.07],
   fralda: [0.78, 1.0, 0.05],
 };
 const ESTAMPA: Record<CharacterVisual['estampaBaixo'], number> = { lisa: 0, listras: 1, coracao: 2, oncinha: 3, xadrez: 4, bolinha: 5 };
@@ -284,7 +284,11 @@ if (!scalp && !ear) {
   if (uPaint == 1 && cheek && h.y > 0.05 && h.y < 0.064) col = uPaintA;
   else if (uPaint == 1 && cheek && h.y > 0.068 && h.y < 0.082) col = uPaintB;
   else if (uPaint == 2 && front) col = h.x > 0.0 ? uPaintA : uPaintB;
-  else if (uPaint == 3 && h.z > 0.02 && h.y > 0.082 && h.y < 0.118) col = uPaintA;
+  else if (uPaint == 3 && h.z > 0.02 && h.y > 0.082 && h.y < 0.118) {
+    // Máscara de herói: furo nos olhos, e a cor secundária quando a da torcida é quase preta (virava venda).
+    vec2 e = vec2(hx - 0.034, h.y - 0.099);
+    if (dot(e / vec2(0.019, 0.013), e / vec2(0.019, 0.013)) > 1.0) col = dot(uPaintA, vec3(0.3, 0.59, 0.11)) < 0.06 ? uPaintB : uPaintA;
+  }
 }
 if (scalp) col = mix(col, uHair, 0.9);
 else if (beard > 0.0) col = mix(col, uBeardCol, beard);
@@ -401,16 +405,20 @@ uniform int uPattern, uShoe;`,
     // Calçado: tênis, chinelo (sola e tira no peito do pé), bota ou descalço.
     bool foot = uShoe == 0 ? y < ${OUTFIT.shoe.toFixed(3)} : uShoe == 2 ? y < 0.24 : uShoe == 1 ? (y < 0.018 || (y > 0.034 && y < 0.052 && vBind.z > 0.0 && vBind.z < 0.1)) : false;
     // Parte de baixo; cueca e sunga sobem nos lados (perna cavada).
-    float lo = uBot.x + uBot.z * smoothstep(0.04, 0.16, ax);
+    float lo = uBot.x + uBot.z * smoothstep(0.03, 0.15, ax);
     bool bottom = y >= lo && y < uBot.y;
+    // Cueca e sunga (corte > 0,06; a fralda não): elástico na cintura e debrum escuro na perna.
+    bool elastic = uBot.z > 0.06 && y > uBot.y - 0.016;
+    bool piping = uBot.z > 0.06 && y < lo + 0.006;
     bool sock = y >= uSock.x && y < uSock.y;
     if (foot) col = uShoes;
     else if (bottom) {
       col = uShorts;
       vec2 p = vec2(vBind.z > 0.0 ? vBind.x : -vBind.x, y);
+      if (elastic) p = vec2(1e3); // estampa não passa no elástico
       if (uPattern == 1 && fract(y * 16.0) < 0.45) col = uPatternCol;
       else if (uPattern == 2) {
-        vec2 q = (fract(p / 0.06) - 0.5) * 2.8;
+        vec2 q = (fract(p / 0.042) - 0.5) * 2.8;
         q.y += 0.35;
         float h = q.x * q.x + q.y * q.y - 1.0;
         if (h * h * h - q.x * q.x * q.y * q.y * q.y < 0.0) col = uPatternCol;
@@ -426,6 +434,8 @@ uniform int uPattern, uShoe;`,
         vec2 q = fract(p / 0.05) - 0.5;
         if (dot(q, q) < 0.05) col = uPatternCol;
       }
+      if (elastic) col = uTrim;
+      else if (piping) col *= 0.45;
     } else if (sock) col = uSock.z > 0.5 && fract(y * 25.0) < 0.5 ? uTrim : uSocks;
     else if (y >= ${OUTFIT.neck.toFixed(3)}) {${FACE_GLSL}}
   }
@@ -527,6 +537,9 @@ export class SkinnedFighter {
   /** Ossos da pose de pulo: [osso, ângulo em torno do X do modelo com tuck = 1]. */
   private readonly tuckBones: [THREE.Object3D, number][];
   private readonly hipTilt: THREE.Object3D | undefined;
+  private readonly upperArms: [THREE.Object3D, number][];
+  /** Abre os braços para fora (rad) por cima do clipe: o obeso não enfia o braço na barriga. */
+  armSpread = 0;
   private readonly overridden: [THREE.Object3D, THREE.Quaternion][] = [];
   /** Centro de cada sobrancelha do modelo (pose de ligação, espaço do modelo); a original fica escondida. */
   readonly brows: { l: THREE.Vector3; r: THREE.Vector3 } | null = null;
@@ -589,6 +602,10 @@ export class SkinnedFighter {
       return b ? [[b, a] as [THREE.Object3D, number]] : [];
     });
     this.hipTilt = this.object.getObjectByName('spine_01');
+    this.upperArms = ([['upperarm_l', 1], ['upperarm_r', -1]] as const).flatMap(([n, side]) => {
+      const b = this.object.getObjectByName(n);
+      return b ? [[b, side] as [THREE.Object3D, number]] : [];
+    });
   }
 
   bone(name: string): THREE.Object3D | undefined {
@@ -656,6 +673,12 @@ export class SkinnedFighter {
       }
     }
     this.mixer.update(dt);
+    if (this.armSpread) {
+      this.object.updateMatrixWorld(true);
+      this.object.getWorldQuaternion(_r);
+      _x.set(0, 0, 1).applyQuaternion(_r);
+      for (const [bone, side] of this.upperArms) this.rotateWorld(bone, _r.setFromAxisAngle(_x, side * this.armSpread));
+    }
     if (pick.tuck) {
       this.object.updateMatrixWorld(true);
       this.object.getWorldQuaternion(_r);
