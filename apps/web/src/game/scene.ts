@@ -32,8 +32,10 @@ export function buildScene(map: GameMap): { scene: THREE.Scene; sun: THREE.Direc
   scene.add(sun);
 
   const m4 = new THREE.Matrix4();
-  if (map.ground) cityGround(world, map);
-  else {
+  if (map.ground) {
+    cityGround(world, map);
+    world.add(borderWalls(map));
+  } else {
     // Asfalto.
     const asphalt = new THREE.Mesh(
       // Vai até o Castelão, que fica atrás da grade norte.
@@ -238,6 +240,40 @@ function cityGround(world: THREE.Group, map: GameMap): void {
   plane(0, -map.halfD - 60, map.halfW + 200, 60, -0.01, std(0x3a3d42, 0.95, 0));
   // Cada piso um pouco acima do anterior: a ordem da lista resolve a sobreposição.
   map.ground!.forEach((r, i) => plane(r.x, r.z, r.hw, r.hd, 0.002 + i * 0.0004, r.kind === 'asfalto' ? asphaltMat! : std(GROUND_COLORS[r.kind], r.kind === 'agua' ? 0.2 : 0.95, r.kind === 'agua' ? 0.3 : 0)));
+  curbs(world, map.ground!.filter((r) => r.kind === 'asfalto'));
+}
+
+/** Tira de [a, b] os trechos cortados (intervalos), devolve o que sobra. */
+export function subtractSpans(a: number, b: number, cuts: [number, number][]): [number, number][] {
+  let out: [number, number][] = [[a, b]];
+  for (const [c0, c1] of cuts)
+    out = out.flatMap(([s0, s1]): [number, number][] => (c1 <= s0 || c0 >= s1 ? [[s0, s1]] : ([[s0, c0], [c1, s1]] as [number, number][]).filter(([x0, x1]) => x1 - x0 > 0.05)));
+  return out;
+}
+
+/**
+ * Meio-fio pintado de branco em volta do asfalto, interrompido nos cruzamentos. Só visual (baixo: o pé
+ * passa por cima). As guias ao longo de x entram na esquina; as ao longo de z param nelas.
+ */
+function curbs(world: THREE.Group, roads: { x: number; z: number; hw: number; hd: number }[]): void {
+  const CW = 0.3;
+  const CH = 0.14;
+  const mat = std(0xdcd8cf, 0.9, 0);
+  const put = (x: number, z: number, w: number, d: number) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, CH, d), mat);
+    m.position.set(x, CH / 2, z);
+    m.receiveShadow = true;
+    world.add(m);
+  };
+  for (const r of roads)
+    for (const s of [-1, 1]) {
+      const z = r.z + s * (r.hd + CW / 2);
+      const cutX = roads.filter((o) => o !== r && Math.abs(z - o.z) <= o.hd).map((o): [number, number] => [o.x - o.hw, o.x + o.hw]);
+      for (const [a, b] of subtractSpans(r.x - r.hw - CW, r.x + r.hw + CW, cutX)) put((a + b) / 2, z, b - a, CW);
+      const x = r.x + s * (r.hw + CW / 2);
+      const cutZ = roads.filter((o) => o !== r && Math.abs(x - o.x) <= o.hw + CW).map((o): [number, number] => [o.z - o.hd - CW, o.z + o.hd + CW]);
+      for (const [a, b] of subtractSpans(r.z - r.hd, r.z + r.hd, cutZ)) put(x, (a + b) / 2, CW, b - a);
+    }
 }
 
 const TRUNK = 0x5b4632;
@@ -1298,5 +1334,103 @@ function casa(b: { hw: number; hd: number; h: number; color: string }, rnd: () =
     addPart(g, painted(new THREE.BoxGeometry(w + 0.2, 0.5, d + 0.2), darker(b.color, 0.8)), plain(), 0, b.h + 0.2, 0);
     addPart(g, painted(new THREE.CylinderGeometry(0.6, 0.5, 0.9, 10), '#2f6fb3'), plain(), (rnd() - 0.5) * (w - 2), b.h + 0.9, (rnd() - 0.5) * (d - 2));
   }
+  return g;
+}
+
+// ---------------------------------------------------------------- muro da borda da cidade
+
+/** Muro rebocado e desbotado: reboco caído mostrando tijolo, mancha de chuva, rodapé sujo e pichação. Quadro de 8 m. */
+function muroMat(): THREE.MeshStandardMaterial {
+  const key = 'muro-borda';
+  let m = MATS.get(key);
+  if (m) return m;
+  const r = { seed: 4242 };
+  const rnd = () => nextRandom(r);
+  const W = 512;
+  const H = 208;
+  const tex = canvasTexture(W, H, (g) => {
+    g.fillStyle = '#c9bfa8';
+    g.fillRect(0, 0, W, H);
+    // Textura do reboco: pontinhos claros e escuros.
+    for (let i = 0; i < 2600; i++) {
+      g.fillStyle = rnd() < 0.5 ? 'rgba(0,0,0,0.07)' : 'rgba(255,255,255,0.08)';
+      g.fillRect(rnd() * W, rnd() * H, 2, 2);
+    }
+    // Pilares a cada 4 m.
+    for (const x of [0, W / 2]) {
+      g.fillStyle = 'rgba(0,0,0,0.1)';
+      g.fillRect(x, 0, 18, H);
+      g.fillStyle = 'rgba(255,255,255,0.08)';
+      g.fillRect(x + 18, 0, 3, H);
+    }
+    // Reboco caído: tijolo à mostra.
+    for (let k = 0; k < 3; k++) {
+      const px = 40 + rnd() * (W - 160);
+      const py = 30 + rnd() * (H - 110);
+      const pw = 50 + rnd() * 70;
+      const ph = 30 + rnd() * 40;
+      g.save();
+      g.beginPath();
+      g.ellipse(px + pw / 2, py + ph / 2, pw / 2, ph / 2, rnd() * 0.6, 0, Math.PI * 2);
+      g.clip();
+      g.fillStyle = '#7d5a48';
+      g.fillRect(px, py, pw, ph);
+      g.fillStyle = '#a0573a';
+      for (let y = py; y < py + ph; y += 10) for (let x = px - ((y / 10) % 2) * 12; x < px + pw; x += 24) g.fillRect(x + 1, y + 1, 21, 7);
+      g.restore();
+    }
+    // Escorrido de chuva do topo e rodapé de barro.
+    for (let x = 0; x < W; x += 6 + rnd() * 14) {
+      g.fillStyle = `rgba(60,55,45,${0.05 + rnd() * 0.12})`;
+      g.fillRect(x, 12, 3 + rnd() * 5, 20 + rnd() * 60);
+    }
+    const dirt = g.createLinearGradient(0, H - 46, 0, H);
+    dirt.addColorStop(0, 'rgba(90,64,40,0)');
+    dirt.addColorStop(1, 'rgba(90,64,40,0.65)');
+    g.fillStyle = dirt;
+    g.fillRect(0, H - 46, W, 46);
+    // Pichação genérica (rabiscos, sem nome de ninguém).
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+    for (let k = 0; k < 2; k++) {
+      g.strokeStyle = ['#1b1b1b', '#2b59c3', '#c1121f'][Math.floor(rnd() * 3)]!;
+      g.lineWidth = 5;
+      let x = 260 * k + 30 + rnd() * 80;
+      const y0 = 70 + rnd() * 50;
+      g.beginPath();
+      g.moveTo(x, y0);
+      for (let i = 0; i < 9; i++) {
+        x += 10 + rnd() * 12;
+        g.lineTo(x, y0 + (i % 2 ? -1 : 1) * (14 + rnd() * 16));
+      }
+      g.stroke();
+    }
+  });
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  MATS.set(key, (m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 })));
+  return m;
+}
+
+/** Muro nas bordas norte, oeste e leste da cidade (o sul é o mar). Só visual: o limite já é do sim. */
+function borderWalls(map: GameMap): THREE.Group {
+  const g = new THREE.Group();
+  const H = 3.2;
+  const T = 0.7;
+  const W = map.halfW;
+  const D = map.halfD;
+  const cap = std(0x8f877a, 0.9, 0);
+  const wall = (x: number, z: number, w: number, d: number) => {
+    const m = new THREE.Mesh(wallBox(w, H, d, 8), muroMat());
+    m.position.set(x, H / 2, z);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    g.add(m);
+    const top = new THREE.Mesh(new THREE.BoxGeometry(w + 0.2, 0.18, d + 0.2), cap);
+    top.position.set(x, H + 0.09, z);
+    g.add(top);
+  };
+  wall(0, -D - T / 2, 2 * W + 2 * T, T);
+  for (const s of [-1, 1]) wall(s * (W + T / 2), 0, T, 2 * D);
   return g;
 }

@@ -368,7 +368,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
       )}
 
       {/* Dominação: marcadores na tela (o engine move a cada quadro) e o aviso grande */}
-      <div className="h-markers" ref={markerRef} />
+      <div className="h-markers" ref={markerRef} hidden={shopOpen || menuOpen || !!result} />
       {notice && !result && !shopOpen && !menuOpen && (
         <div key={notice.id} className={`h-notice ${notice.kind}`}>
           {notice.text}
