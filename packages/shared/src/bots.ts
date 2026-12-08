@@ -74,7 +74,7 @@ export function createBrain(id: string, seed: number): BotBrain {
     // Papel pela vaga (seed % 10): 5 atacantes, 2 defensores, 3 caçadores, igual nos dois times.
     role: seed % 10 < 5 ? 'atacante' : seed % 10 < 7 ? 'defensor' : 'cacador',
     lane: seed % 3,
-    pointPref: Math.floor(seed / 3) % 3,
+    pointPref: Math.floor(seed / 3) % 5,
   };
 }
 

@@ -133,8 +133,9 @@ export function encodeSnapshot(msg: Snapshot): Uint8Array {
   const body = new Writer();
   body.u16(msg.fighters.length);
   for (const f of msg.fighters) {
-    body.i16(clampI16(f.pos.x * 100));
-    body.i16(clampI16(f.pos.z * 100));
+    // Posição em unidades de 2 cm: ±655 m cabe no int16 (a cidade vai a ±350 m).
+    body.i16(clampI16(f.pos.x * 50));
+    body.i16(clampI16(f.pos.z * 50));
     for (const [key, type] of FIGHTER_FIELDS) {
       const v = f[key] as unknown;
       switch (type) {
@@ -189,7 +190,7 @@ export function decodeSnapshot(bytes: Uint8Array): Snapshot | null {
   const str = (i: number) => strings[i] ?? '';
   const fighters: FighterSnapshot[] = [];
   for (let n = r.u16(), i = 0; i < n; i++) {
-    const f: Record<string, unknown> = { pos: { x: r.i16() / 100, z: r.i16() / 100 } };
+    const f: Record<string, unknown> = { pos: { x: r.i16() / 50, z: r.i16() / 50 } };
     for (const [key, type] of FIGHTER_FIELDS) {
       switch (type) {
         case 'str': f[key] = str(r.u16()); break;

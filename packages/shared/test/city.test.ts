@@ -29,15 +29,15 @@ describe('cidade', () => {
       const map = generateMap(seed, 'cidade');
       const nav = map.nav!;
       const at = (p: Vec2) => nav.nodes.findIndex((n) => n.x === p.x && n.z === p.z);
-      expect(map.controlPoints.length).toBeGreaterThanOrEqual(6);
+      expect(map.controlPoints.length).toBeGreaterThanOrEqual(12);
       for (const d of map.controlPoints) {
         expect(inDominacao(d.label, d)).toBe(true);
         const p = { ...d.label };
         resolveCircleCollision(p, 0.35, map);
         expect(p, d.id).toEqual(d.label);
-        for (const sd of map.sedes) expect(nav.dist[at(sd.doors[0]!.outside)]![at(d.label)], d.id).toBeLessThan(400);
+        for (const sd of map.sedes) expect(nav.dist[at(sd.doors[0]!.outside)]![at(d.label)], d.id).toBeLessThan(1500);
       }
-      expect(nav.dist[at(map.sedes[0].doors[0]!.outside)]![at(map.sedes[1].doors[0]!.outside)]).toBeLessThan(400);
+      expect(nav.dist[at(map.sedes[0].doors[0]!.outside)]![at(map.sedes[1].doors[0]!.outside)]).toBeLessThan(1500);
     }
   });
 
@@ -45,7 +45,7 @@ describe('cidade', () => {
     const map = generateMap(42, 'cidade');
     for (const d of map.controlPoints) {
       const p = { ...map.sedes[0].doors[0]!.outside };
-      for (let i = 0; i < 4000 && Math.hypot(p.x - d.label.x, p.z - d.label.z) > 1; i++) {
+      for (let i = 0; i < 15000 && Math.hypot(p.x - d.label.x, p.z - d.label.z) > 1; i++) {
         const wp = navWaypoint(map, p, d.label);
         const dx = wp.x - p.x;
         const dz = wp.z - p.z;
@@ -57,8 +57,8 @@ describe('cidade', () => {
       }
       expect(Math.hypot(p.x - d.label.x, p.z - d.label.z), d.id).toBeLessThan(1.5);
     }
-    expect(navClear(map, { x: -170, z: 0 }, { x: 170, z: 0 })).toBe(true); // a avenida é reta e livre
-  });
+    expect(navClear(map, { x: -340, z: -15 }, { x: 340, z: -15 })).toBe(true); // a avenida é reta e livre
+  }, 60_000);
 
   it('partida só de bots na cidade: saem da sede, dominam lugares e brigam', () => {
     const m = createMatch('t', 7, 60 * 120, 'briga', 'cidade');

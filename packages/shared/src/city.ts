@@ -2,42 +2,51 @@ import type { TeamSide, Vec2 } from './combat/types';
 import { type Box, type Circle, type ControlPointDef, type Decor, galpaoAt, GALPAO, type GameMap, type GroundKind, type NavGraph, type Rect, segmentBoxHit, type SedeDef } from './map';
 import { nextRandom } from './rng';
 
-// Cidade (350 × 180 m): um pedaço de Fortaleza. O layout é fixo e desenhado à mão no nível de quarteirão
+// Cidade (700 × 360 m): Fortaleza encolhida. O layout é fixo e desenhado à mão no nível de quarteirão
 // (o jogador aprende os atalhos); a seed só sorteia os detalhes (carros, barracas, alturas dos prédios).
-// Norte (+z) é o mar.
+// Norte (+z) é o mar. Quarteirões de 50 × 44 m entre ruas (de 60 em 60 m) e avenidas (de 54 em 54 m).
+// Colunas c0..c11 (oeste → leste), linhas r0..r5 (norte → sul). [D] = dominação.
 //
-//  z=+90 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ mar ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-//        areia · Ponte dos Ingleses        Feirinha da Beira-Mar        Estátua de Iracema
-//  z=+62 ════════════════════════════════ Av. Beira-Mar ═════════════════════════════════
-//        Catedral+Mercado │ Praça do Ferreira │ Posto 24h │ Dragão do Mar │ prédios │ casas
-//  z=  0 ═════════════════════════════ Av. Domingos Olímpio ═════════════════════════════
-//        prédios          │ SEDE 0            │ Gentilândia │ Ferro-Velho │ SEDE 1  │ Campinho
-//  z=-48 ═════════════════════════════ Av. Alberto Craveiro ═════════════════════════════
-//        Terminal da Parangaba                │ Lagoa       │ Estacionamento do Castelão
-//  z=-90 ······························ Castelão (fora do mapa) ····························
-//        x=-175                                                                     x=+175
+//  z=+180 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ mar ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+//         areia: Ponte dos Ingleses [D] · Aterro da Praia de Iracema [D] · Feirinha [D] · Iracema · Mercado dos Peixes [D]
+//  z=+147 ═══════════════════════════════ Av. Beira-Mar ══════════════════════════════════════
+//  r0     Estação João Felipe [D] · Catedral+Mercado · Pç. do Ferreira [D] · Theatro · Dragão do Mar · Posto 24h [D] · Pç. Portugal [D]
+//  r1     (sede 2)  · Gentilândia                                                  · SEDE 1
+//  r2                                Parque do Cocó [D]                 · Campinho [D]
+//  r3              Ferro-Velho [D]
+//  r4     SEDE 0    · Lagoa da Parangaba                                           · (sede 3)
+//  r5          Terminal da Parangaba [D]          Estacionamento do Castelão [D]
+//  z=-180 ································· Castelão (fora do mapa) ·································
+//         x=-350                                                                             x=+350
 
-export const CITY = { halfW: 175, halfD: 90 } as const;
+export const CITY = { halfW: 350, halfD: 180 } as const;
 
-/** Avenidas leste-oeste: centro em z e meia largura. */
+/** Avenidas leste-oeste: centro em z (meia largura 5). */
 const AVENIDAS = [
-  { z: 57, hw: 5, nome: 'Av. Beira-Mar' },
-  { z: 0, hw: 6, nome: 'Av. Domingos Olímpio' },
-  { z: -48, hw: 5, nome: 'Av. Alberto Craveiro' },
+  { z: 147, nome: 'Av. Beira-Mar' },
+  { z: 93, nome: 'Av. Monsenhor Tabosa' },
+  { z: 39, nome: 'Av. Santos Dumont' },
+  { z: -15, nome: 'Av. Domingos Olímpio' },
+  { z: -69, nome: 'Av. 13 de Maio' },
+  { z: -123, nome: 'Av. Alberto Craveiro' },
 ];
+const AV_HW = 5;
 /** Ruas norte-sul (x), meia largura 5, do sul até a Beira-Mar. */
-const RUAS = [-120, -60, 0, 60, 120];
+const RUAS = [-300, -240, -180, -120, -60, 0, 60, 120, 180, 240, 300];
 const RUA_HW = 5;
-/** Colunas e linhas de quarteirões (entre ruas e avenidas). */
-const COLS: [number, number][] = [
-  [-175, -125],
-  [-115, -65],
-  [-55, -5],
-  [5, 55],
-  [65, 115],
-  [125, 175],
+/** Linhas de quarteirões, do norte para o sul (z0, z1). */
+const ROWS: [number, number][] = [
+  [98, 142],
+  [44, 88],
+  [-10, 34],
+  [-64, -20],
+  [-118, -74],
+  [-180, -128],
 ];
-const ROWS = { sul: [-90, -53] as [number, number], meio: [-42, -6] as [number, number], norte: [6, 52] as [number, number] };
+/** Colunas de quarteirões, de oeste para leste (x0, x1). */
+const COLS: [number, number][] = RUAS.map((x, i) => [i === 0 ? -CITY.halfW : RUAS[i - 1]! + RUA_HW, x - RUA_HW] as [number, number]).concat([[RUAS[RUAS.length - 1]! + RUA_HW, CITY.halfW]]);
+/** Calçadão e areia da orla (z). */
+const ORLA = { calcadao: 152, areia: 158 };
 
 const CAR_COLORS = ['#c0c4cc', '#1d1f24', '#f2f2f2', '#8b1e2d', '#1f3f7a', '#5d6670', '#a8742a', '#2e5e3e', '#d9cfb6'];
 const PREDIO_CORES = ['#8e9aa6', '#b9a68c', '#7f8c8d', '#a3907a', '#6f7d8c', '#c2b8a3', '#9a8c7a'];
@@ -46,13 +55,15 @@ const BARRACA_CORES = ['#e94f37', '#f6c445', '#2a9d8f', '#e76f51', '#3d5a80', '#
 
 const rect = (x0: number, x1: number, z0: number, z1: number): Rect => ({ x: (x0 + x1) / 2, z: (z0 + z1) / 2, hw: (x1 - x0) / 2, hd: (z1 - z0) / 2 });
 const overlaps = (a: Rect, b: Rect, pad = 0) => Math.abs(a.x - b.x) < a.hw + b.hw + pad && Math.abs(a.z - b.z) < a.hd + b.hd + pad;
+/** Quarteirão (coluna c, linha r), ou o retângulo que vai da coluna c0 até c1 (ruas no meio incluídas). */
+const block = (c0: number, r: number, c1 = c0): Rect => rect(COLS[c0]![0], COLS[c1]![1], ROWS[r]![0], ROWS[r]![1]);
 
 /** Sedes: uma por bairro. As duas primeiras são as torcidas de hoje; as outras entram com mais torcidas. */
 export const CITY_SEDES: { x: number; z: number; side: -1 | 1; bairro: string }[] = [
-  { x: -90, z: -24, side: -1, bairro: 'Centro' },
-  { x: 90, z: -24, side: 1, bairro: 'Benfica' },
-  { x: -150, z: -24, side: -1, bairro: 'Jacarecanga' },
-  { x: 150, z: 29, side: 1, bairro: 'Aldeota' },
+  { x: -270, z: -96, side: -1, bairro: 'Parangaba' },
+  { x: 270, z: 66, side: 1, bairro: 'Aldeota' },
+  { x: -270, z: 66, side: -1, bairro: 'Jacarecanga' },
+  { x: 270, z: -96, side: 1, bairro: 'Messejana' },
 ];
 
 export function generateCity(seed: number, sedeCount = 2): GameMap {
@@ -69,15 +80,24 @@ export function generateCity(seed: number, sedeCount = 2): GameMap {
   /** Lugares onde o enchimento de prédios não entra. */
   const reserved: Rect[] = [];
   const box = (b: Omit<Box, 'h' | 'color'> & { h?: number; color?: string }) => boxes.push({ h: 2, color: '#888', ...b });
+  const tree = (x: number, z: number) => decor.push({ kind: 'arvore', x, z, w: 4, d: 4, h: 6 });
+  const banco = (x: number, z: number) => box({ x, z, hw: 1.1, hd: 0.3, h: 0.5, kind: 'banco', color: '#6b4f33' });
+  const quiosque = (x: number, z: number) => box({ x, z, hw: 1.6, hd: 1.2, h: 2.6, kind: 'quiosque', color: pick(BARRACA_CORES) });
+  /** Quarteirão inteiro tomado por um lugar: devolve o centro para posicionar as peças. */
+  const take = (r: Rect, kind?: GroundKind): Vec2 => {
+    reserved.push(r);
+    if (kind) floor(kind, r);
+    return { x: r.x, z: r.z };
+  };
 
   // ---------------------------------------------------------------- chão: ruas, calçadas, orla
-  floor('concreto', rect(-W, W, -D, 62));
-  for (const a of AVENIDAS) floor('asfalto', rect(-W, W, a.z - a.hw, a.z + a.hw));
-  for (const x of RUAS) floor('asfalto', rect(x - RUA_HW, x + RUA_HW, -D, 52));
-  floor('calcada', rect(-W, W, 62, 68));
-  floor('areia', rect(-W, W, 68, D));
+  floor('concreto', rect(-W, W, -D, ORLA.calcadao));
+  for (const a of AVENIDAS) floor('asfalto', rect(-W, W, a.z - AV_HW, a.z + AV_HW));
+  for (const x of RUAS) floor('asfalto', rect(x - RUA_HW, x + RUA_HW, -D, AVENIDAS[0]!.z - AV_HW));
+  floor('calcada', rect(-W, W, ORLA.calcadao, ORLA.areia));
+  floor('areia', rect(-W, W, ORLA.areia, D));
   // Faixas de pedestre nos cruzamentos.
-  for (const x of RUAS) for (const a of AVENIDAS) if (a.z < 50) decor.push({ kind: 'faixa-pedestre', x, z: a.z + a.hw + 1.5, w: RUA_HW * 2, d: 2.4, h: 0 });
+  for (const x of RUAS) for (const a of AVENIDAS.slice(1)) decor.push({ kind: 'faixa-pedestre', x, z: a.z + AV_HW + 1.5, w: RUA_HW * 2, d: 2.4, h: 0 });
 
   // ---------------------------------------------------------------- sedes (galpões virados para a rua)
   const sedes: SedeDef[] = CITY_SEDES.slice(0, sedeCount).map((s, i) => {
@@ -96,151 +116,180 @@ export function generateCity(seed: number, sedeCount = 2): GameMap {
     dominacoes.push({ id, nome, curto, area, label: label ?? { x: area[0]!.x, z: area[0]!.z } });
   };
 
-  // Praça do Ferreira (quarteirão inteiro aberto) com a Coluna da Hora no meio.
+  // Estação João Felipe: prédio da estação, plataforma coberta e vagões parados.
   {
-    const r = rect(-115, -65, 6, 52);
-    reserved.push(r);
-    floor('praca', r);
-    box({ x: -90, z: 29, hw: 1.6, hd: 1.6, h: 13, kind: 'marco', marco: 'coluna', color: '#d8d2c4' });
-    // Bancos e árvores em volta, quiosques nos cantos.
-    for (const [x, z] of [[-104, 17], [-76, 17], [-104, 41], [-76, 41]] as const) {
-      box({ x, z, hw: 1.6, hd: 1.2, h: 2.6, kind: 'quiosque', color: pick(BARRACA_CORES) });
-    }
-    for (const x of [-108, -98, -82, -72]) for (const z of [10, 48]) decor.push({ kind: 'arvore', x, z, w: 4, d: 4, h: 6 });
-    for (const [x, z] of [[-96, 24], [-84, 24], [-96, 34], [-84, 34]] as const) box({ x, z, hw: 1.1, hd: 0.3, h: 0.5, kind: 'banco', color: '#6b4f33' });
-    dom('praca-ferreira', 'Praça do Ferreira', 'Pç. Ferreira', [{ x: -90, z: 29, hw: 22, hd: 20 }], { x: -90, z: 20 });
+    const o = take(block(1, 0), 'concreto');
+    box({ x: o.x, z: o.z + 12, hw: 20, hd: 5, h: 8, kind: 'marco', marco: 'estacao', color: '#e9d8a6' });
+    decor.push({ kind: 'cobertura', x: o.x, z: o.z, w: 36, d: 5, h: 4.5, color: '#8d99ae' });
+    for (let x = -16; x <= 16; x += 8) box({ x: o.x + x, z: o.z, hw: 0.3, hd: 0.3, h: 4.5, kind: 'muro', color: '#6c757d' });
+    for (const x of [-11, 11]) box({ x: o.x + x, z: o.z - 10, hw: 9, hd: 1.4, h: 3.2, kind: 'onibus', color: '#9d0208' });
+    dom('estacao', 'Estação João Felipe', 'Estação', [{ x: o.x, z: o.z - 2, hw: 22, hd: 12 }], { x: o.x, z: o.z - 4 });
   }
   // Catedral Metropolitana e Mercado Central, um do lado do outro.
   {
-    const r = rect(-175, -125, 6, 52);
-    reserved.push(r);
-    floor('praca', rect(-175, -151, 6, 22));
-    box({ x: -163, z: 34, hw: 10, hd: 15, h: 16, kind: 'marco', marco: 'catedral', color: '#7d7468' });
-    box({ x: -137.5, z: 29, hw: 10.5, hd: 18, h: 11, kind: 'marco', marco: 'mercado', color: '#b5653a' });
-    for (const x of [-170, -156]) decor.push({ kind: 'arvore', x, z: 12, w: 4, d: 4, h: 6 });
+    const o = take(block(2, 0));
+    floor('praca', { x: o.x - 12, z: o.z - 17, hw: 13, hd: 5 });
+    box({ x: o.x - 12, z: o.z + 5, hw: 10, hd: 15, h: 16, kind: 'marco', marco: 'catedral', color: '#7d7468' });
+    box({ x: o.x + 12.5, z: o.z, hw: 10.5, hd: 18, h: 11, kind: 'marco', marco: 'mercado', color: '#b5653a' });
+    for (const x of [-19, -5]) tree(o.x + x, o.z - 18);
   }
-  // Posto 24h: cobertura sobre as bombas, loja de conveniência ao fundo.
+  // Praça do Ferreira (quarteirão inteiro aberto) com a Coluna da Hora no meio.
   {
-    const r = rect(-55, -5, 6, 52);
-    reserved.push(r);
-    floor('concreto', r);
-    decor.push({ kind: 'cobertura', x: -30, z: 22, w: 26, d: 14, h: 5.5, color: '#d62828' });
-    for (const x of [-38, -30, -22]) box({ x, z: 22, hw: 0.6, hd: 1.4, h: 1.6, kind: 'marco', marco: 'bomba', color: '#e9ecef' });
-    for (const [x, z] of [[-42.5, 15.5], [-17.5, 15.5], [-42.5, 28.5], [-17.5, 28.5]] as const) box({ x, z, hw: 0.35, hd: 0.35, h: 5.5, kind: 'muro', color: '#e9ecef' });
-    box({ x: -30, z: 44, hw: 12, hd: 6, h: 4, kind: 'marco', marco: 'loja', color: '#f1faee' });
-    for (const x of [-48, -12]) car(boxes, rand, x, 33, pick(CAR_COLORS));
-    dom('posto', 'Posto 24h', 'Posto', [{ x: -30, z: 24, hw: 20, hd: 14 }]);
+    const o = take(block(3, 0), 'praca');
+    box({ x: o.x, z: o.z, hw: 1.6, hd: 1.6, h: 13, kind: 'marco', marco: 'coluna', color: '#d8d2c4' });
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      quiosque(o.x + sx * 14, o.z + sz * 12);
+      banco(o.x + sx * 6, o.z + sz * 5);
+    }
+    for (const x of [-18, -8, 8, 18]) for (const z of [-19, 19]) tree(o.x + x, o.z + z);
+    dom('praca-ferreira', 'Praça do Ferreira', 'Pç. Ferreira', [{ x: o.x, z: o.z, hw: 22, hd: 19 }], { x: o.x, z: o.z - 9 });
+  }
+  // Theatro José de Alencar e a praça na frente.
+  {
+    const o = take(block(4, 0), 'praca');
+    box({ x: o.x, z: o.z + 8, hw: 12, hd: 10, h: 12, kind: 'marco', marco: 'teatro', color: '#7a9e5a' });
+    for (const x of [-18, -8, 8, 18]) tree(o.x + x, o.z - 15);
+    for (const x of [-5, 5]) banco(o.x + x, o.z - 8);
   }
   // Dragão do Mar: dois blocos ligados por passarela, praça no meio.
   {
-    const r = rect(5, 55, 6, 52);
-    reserved.push(r);
-    floor('praca', r);
-    box({ x: 15, z: 34, hw: 8, hd: 14, h: 10, kind: 'marco', marco: 'dragao', color: '#c1121f' });
-    box({ x: 45, z: 34, hw: 8, hd: 14, h: 10, kind: 'marco', marco: 'dragao', color: '#c1121f' });
-    decor.push({ kind: 'cobertura', x: 30, z: 34, w: 14, d: 3, h: 7, color: '#7d8597' });
-    for (const x of [12, 30, 48]) decor.push({ kind: 'arvore', x, z: 11, w: 4, d: 4, h: 6 });
+    const o = take(block(5, 0), 'praca');
+    for (const x of [-15, 15]) box({ x: o.x + x, z: o.z + 5, hw: 8, hd: 14, h: 10, kind: 'marco', marco: 'dragao', color: '#c1121f' });
+    decor.push({ kind: 'cobertura', x: o.x, z: o.z + 5, w: 14, d: 3, h: 7, color: '#7d8597' });
+    for (const x of [-18, 0, 18]) tree(o.x + x, o.z - 18);
+  }
+  // Posto 24h: cobertura sobre as bombas, loja de conveniência ao fundo.
+  {
+    const o = take(block(8, 0), 'concreto');
+    decor.push({ kind: 'cobertura', x: o.x, z: o.z - 7, w: 26, d: 14, h: 5.5, color: '#d62828' });
+    for (const x of [-8, 0, 8]) box({ x: o.x + x, z: o.z - 7, hw: 0.6, hd: 1.4, h: 1.6, kind: 'marco', marco: 'bomba', color: '#e9ecef' });
+    for (const x of [-12.5, 12.5]) for (const z of [-13.5, -0.5]) box({ x: o.x + x, z: o.z + z, hw: 0.35, hd: 0.35, h: 5.5, kind: 'muro', color: '#e9ecef' });
+    box({ x: o.x, z: o.z + 15, hw: 12, hd: 5, h: 4, kind: 'marco', marco: 'loja', color: '#f1faee' });
+    for (const x of [-18, 18]) car(boxes, rand, o.x + x, o.z + 4, pick(CAR_COLORS));
+    dom('posto', 'Posto 24h', 'Posto', [{ x: o.x, z: o.z - 5, hw: 20, hd: 14 }]);
+  }
+  // Praça Portugal: rotatória com o chafariz no meio.
+  {
+    const o = take(block(10, 0), 'praca');
+    box({ x: o.x, z: o.z, hw: 4, hd: 4, h: 1.2, kind: 'marco', marco: 'fonte', color: '#adb5bd' });
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      tree(o.x + sx * 17, o.z + sz * 15);
+      banco(o.x + sx * 9, o.z + sz * 9);
+    }
+    dom('praca-portugal', 'Praça Portugal', 'Pç. Portugal', [{ x: o.x, z: o.z, hw: 22, hd: 19 }], { x: o.x, z: o.z - 8 });
   }
   // Praça da Gentilândia.
   {
-    const r = rect(-55, -5, -42, -6);
-    reserved.push(r);
-    floor('praca', r);
-    for (const x of [-48, -38, -22, -12]) for (const z of [-36, -12]) decor.push({ kind: 'arvore', x, z, w: 4, d: 4, h: 6 });
-    for (const [x, z] of [[-34, -24], [-26, -24]] as const) box({ x, z, hw: 1.1, hd: 0.3, h: 0.5, kind: 'banco', color: '#6b4f33' });
-    box({ x: -30, z: -18, hw: 1.6, hd: 1.2, h: 2.6, kind: 'quiosque', color: pick(BARRACA_CORES) });
+    const o = take(block(4, 1), 'praca');
+    for (const x of [-18, -8, 8, 18]) for (const z of [-12, 12]) tree(o.x + x, o.z + z);
+    for (const x of [-4, 4]) banco(o.x + x, o.z);
+    quiosque(o.x, o.z + 6);
   }
-  // Ferro-Velho: pilhas de sucata em corredores, muro em volta com dois portões.
+  // Parque do Cocó: dois quarteirões de mato e árvores, com uma lagoinha.
   {
-    const r = rect(5, 55, -42, -6);
-    reserved.push(r);
-    floor('terra', r);
-    for (const z of [-40.5, -7.5]) {
-      box({ x: 15, z, hw: 9, hd: 0.25, h: 2.6, kind: 'muro', color: '#8d8d8d' });
-      box({ x: 45, z, hw: 9, hd: 0.25, h: 2.6, kind: 'muro', color: '#8d8d8d' });
+    const r = block(5, 2, 6);
+    const o = take(r, 'grama');
+    floor('agua', { x: o.x + 22, z: o.z + 8, hw: 8, hd: 5 });
+    box({ x: o.x + 22, z: o.z + 8, hw: 8, hd: 5, h: 1.7, kind: 'agua', hidden: true, color: '#1d3557' });
+    for (let i = 0; i < 36; i++) {
+      const x = o.x + (rand() - 0.5) * 2 * (r.hw - 3);
+      const z = o.z + (rand() - 0.5) * 2 * (r.hd - 3);
+      if (Math.abs(x) > 6 && Math.hypot(x - o.x - 22, z - o.z - 8) > 11) tree(x, z); // fora da rua do meio e da lagoinha
     }
-    for (let x = 12; x <= 48; x += 9) for (let z = -34; z <= -14; z += 10) if (rand() > 0.15 && x !== 30) box({ x: x + (rand() - 0.5), z, hw: 2.2, hd: 1.8, h: 1.4 + rand() * 0.15, kind: 'sucata', color: pick(CAR_COLORS) });
-    dom('ferro-velho', 'Ferro-Velho', 'Ferro-Velho', [{ x: 30, z: -24, hw: 22, hd: 15 }]);
+    for (const x of [-30, -15, 15]) banco(o.x + x, o.z - 4);
+    dom('coco', 'Parque do Cocó', 'Cocó', [{ x: o.x - 15, z: o.z, hw: 22, hd: 18 }], { x: o.x - 15, z: o.z });
   }
   // Campinho do Bairro: campo de terra com traves, casas em volta.
   {
-    const r = rect(125, 175, -42, -6);
-    reserved.push(rect(129, 171, -38, -10));
-    floor('terra', rect(129, 171, -38, -10));
-    for (const x of [131, 169]) box({ x, z: -24, hw: 0.4, hd: 3, h: 2.4, kind: 'marco', marco: 'trave', color: '#f8f9fa' });
-    dom('campinho', 'Campinho do Bairro', 'Campinho', [{ x: 150, z: -24, hw: 19, hd: 12 }]);
-    void r;
+    const b = block(9, 2);
+    const field = { x: b.x, z: b.z, hw: 21, hd: 14 };
+    // Corredores do campo até as avenidas e as ruas (cruzam as casas em volta).
+    reserved.push(field, { x: b.x, z: b.z, hw: 3, hd: b.hd }, { x: b.x, z: b.z, hw: b.hw, hd: 3 });
+    floor('terra', field);
+    for (const x of [-19, 19]) box({ x: b.x + x, z: b.z, hw: 0.4, hd: 3, h: 2.4, kind: 'marco', marco: 'trave', color: '#f8f9fa' });
+    dom('campinho', 'Campinho do Bairro', 'Campinho', [{ x: b.x, z: b.z, hw: 19, hd: 12 }]);
   }
-  // Terminal da Parangaba: plataformas cobertas e ônibus parados.
+  // Ferro-Velho: pilhas de sucata em corredores, muro em volta com dois portões.
   {
-    const r = rect(-175, -65, -90, -53);
-    reserved.push(r);
-    floor('concreto', r);
-    for (const z of [-80, -64]) {
-      decor.push({ kind: 'cobertura', x: -120, z, w: 90, d: 6, h: 4.5, color: '#adb5bd' });
-      for (let x = -160; x <= -80; x += 16) box({ x, z, hw: 0.3, hd: 0.3, h: 4.5, kind: 'muro', color: '#6c757d' });
-      box({ x: -140, z, hw: 12, hd: 0.8, h: 0.4, kind: 'banco', color: '#868e96' });
-    }
-    for (const [x, z] of [[-150, -72], [-112, -72], [-92, -86]] as const) box({ x, z, hw: 5, hd: 1.3, h: 3.4, kind: 'onibus', color: pick(['#f8f9fa', '#ffd60a', '#2a9d8f']) });
-    dom('terminal', 'Terminal da Parangaba', 'Terminal', [{ x: -120, z: -71, hw: 44, hd: 15 }]);
+    const o = take(block(3, 3), 'terra');
+    for (const z of [-20.5, 20.5]) for (const x of [-15, 15]) box({ x: o.x + x, z: o.z + z, hw: 9, hd: 0.25, h: 2.6, kind: 'muro', color: '#8d8d8d' });
+    for (let x = -18; x <= 18; x += 9) for (let z = -10; z <= 10; z += 10) if (rand() > 0.15 && x !== 0) box({ x: o.x + x + (rand() - 0.5), z: o.z + z, hw: 2.2, hd: 1.8, h: 1.4 + rand() * 0.15, kind: 'sucata', color: pick(CAR_COLORS) });
+    dom('ferro-velho', 'Ferro-Velho', 'Ferro-Velho', [{ x: o.x, z: o.z, hw: 22, hd: 15 }]);
   }
   // Lagoa da Parangaba: água no meio (não se entra), calçadão em volta.
   {
-    reserved.push(rect(-55, -5, -90, -53));
-    floor('calcada', rect(-55, -5, -90, -53));
-    floor('agua', rect(-50, -10, -86, -60));
-    box({ x: -30, z: -73, hw: 20, hd: 13, h: 1.7, kind: 'agua', hidden: true, color: '#1d3557' });
-    for (const x of [-50, -10]) for (const z of [-58, -88]) decor.push({ kind: 'arvore', x, z, w: 4, d: 4, h: 6 });
+    const o = take(block(4, 4), 'calcada');
+    floor('agua', { x: o.x, z: o.z, hw: 20, hd: 15 });
+    box({ x: o.x, z: o.z, hw: 20, hd: 15, h: 1.7, kind: 'agua', hidden: true, color: '#1d3557' });
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) tree(o.x + sx * 21, o.z + sz * 19);
+  }
+  // Terminal da Parangaba: plataformas cobertas e ônibus parados.
+  {
+    const o = take(block(2, 5, 3), 'concreto');
+    for (const z of [-9, 8]) {
+      decor.push({ kind: 'cobertura', x: o.x, z: o.z + z, w: 90, d: 6, h: 4.5, color: '#adb5bd' });
+      for (let x = -40; x <= 40; x += 16) box({ x: o.x + x, z: o.z + z, hw: 0.3, hd: 0.3, h: 4.5, kind: 'muro', color: '#6c757d' });
+      box({ x: o.x - 20, z: o.z + z, hw: 12, hd: 0.8, h: 0.4, kind: 'banco', color: '#868e96' });
+    }
+    for (const [x, z] of [[-30, 0], [8, 0], [28, -16]] as const) box({ x: o.x + x, z: o.z + z, hw: 5, hd: 1.3, h: 3.4, kind: 'onibus', color: pick(['#f8f9fa', '#ffd60a', '#2a9d8f']) });
+    dom('terminal', 'Terminal da Parangaba', 'Terminal', [{ x: o.x, z: o.z, hw: 44, hd: 15 }]);
   }
   // Estacionamento do Castelão: fileiras de carros, o estádio fica ao sul, fora do mapa.
+  const castelaoZ = -150;
   {
-    const r = rect(5, 175, -90, -53);
-    reserved.push(r);
-    floor('asfalto', r);
-    for (const z of [-60, -65, -77, -82]) {
-      for (let x = 10; x <= 170; x += 2.7) {
-        if (Math.abs(x - 60) < 6 || Math.abs(x - 120) < 6) continue; // ruas atravessam
+    const r = block(6, 5, 9);
+    take(r, 'asfalto');
+    for (const dz of [11, 6, -6, -11, -22, -27]) {
+      for (let x = r.x - r.hw + 5; x <= r.x + r.hw - 5; x += 2.7) {
+        if (RUAS.some((s) => Math.abs(x - s) < 6)) continue; // ruas atravessam
         if (rand() < 0.35) continue;
-        car(boxes, rand, x, z, pick(CAR_COLORS));
+        car(boxes, rand, x, castelaoZ + dz, pick(CAR_COLORS));
       }
     }
-    dom('castelao', 'Estacionamento do Castelão', 'Castelão', [{ x: 90, z: -71, hw: 26, hd: 16 }]);
+    dom('castelao', 'Estacionamento do Castelão', 'Castelão', [{ x: 120, z: castelaoZ, hw: 26, hd: 16 }]);
   }
 
   // ---------------------------------------------------------------- orla
   {
+    const sea = (z: number) => ORLA.areia + z;
     // Ponte dos Ingleses: píer de madeira entrando no mar.
-    decor.push({ kind: 'pier', x: -137, z: 79, w: 8, d: 22, h: 0.25, color: '#8d6e63' });
-    box({ x: -137, z: 79, hw: 4, hd: 11, h: 0.25, kind: 'banco', hidden: true, color: '#8d6e63' });
-    for (const sx of [-1, 1]) box({ x: -137 + sx * 4.1, z: 79, hw: 0.1, hd: 11, h: 1.1, kind: 'grade', color: '#d7ccc8' });
-    dom('ponte', 'Ponte dos Ingleses', 'Ponte', [{ x: -137, z: 80, hw: 4, hd: 10 }]);
+    decor.push({ kind: 'pier', x: -200, z: sea(11), w: 8, d: 20, h: 0.25, color: '#8d6e63' });
+    box({ x: -200, z: sea(11), hw: 4, hd: 10, h: 0.25, kind: 'banco', hidden: true, color: '#8d6e63' });
+    for (const sx of [-1, 1]) box({ x: -200 + sx * 4.1, z: sea(11), hw: 0.1, hd: 10, h: 1.1, kind: 'grade', color: '#d7ccc8' });
+    dom('ponte', 'Ponte dos Ingleses', 'Ponte', [{ x: -200, z: sea(12), hw: 4, hd: 9 }]);
+    // Aterro da Praia de Iracema: areião aberto com um palco de show.
+    box({ x: -110, z: sea(16), hw: 6, hd: 3, h: 1.2, kind: 'marco', marco: 'palco', color: '#343a40' });
+    dom('aterro', 'Aterro da Praia de Iracema', 'Aterro', [{ x: -110, z: sea(10), hw: 28, hd: 9 }], { x: -110, z: sea(7) });
     // Feirinha da Beira-Mar: barracas em fileiras com corredores.
-    for (const z of [64.5, 69.5]) for (let x = 34; x <= 96; x += 4) if (rand() > 0.12) box({ x, z, hw: 1.3, hd: 1.3, h: 2.4, kind: 'barraca', color: pick(BARRACA_CORES) });
-    dom('feirinha', 'Feirinha da Beira-Mar', 'Feirinha', [{ x: 65, z: 67, hw: 33, hd: 5.5 }]);
+    for (const z of [ORLA.calcadao + 2.5, ORLA.calcadao + 7.5]) for (let x = 34; x <= 96; x += 4) if (rand() > 0.12) box({ x, z, hw: 1.3, hd: 1.3, h: 2.4, kind: 'barraca', color: pick(BARRACA_CORES) });
+    dom('feirinha', 'Feirinha da Beira-Mar', 'Feirinha', [{ x: 65, z: ORLA.calcadao + 5, hw: 33, hd: 5.5 }]);
     // Estátua de Iracema no pedestal, de frente para o mar.
-    box({ x: 140, z: 78, hw: 2, hd: 2, h: 2.2, kind: 'marco', marco: 'iracema', color: '#adb5bd' });
+    box({ x: 150, z: sea(10), hw: 2, hd: 2, h: 2.2, kind: 'marco', marco: 'iracema', color: '#adb5bd' });
+    // Mercado dos Peixes (Mucuripe): bancas de peixe debaixo da cobertura, corredor no meio.
+    decor.push({ kind: 'cobertura', x: 290, z: sea(9), w: 36, d: 14, h: 4.5, color: '#457b9d' });
+    for (const z of [sea(4), sea(14)]) for (let x = 276; x <= 304; x += 4) box({ x, z, hw: 1.3, hd: 1.3, h: 1.1, kind: 'barraca', color: '#e9ecef' });
+    dom('mercado-peixes', 'Mercado dos Peixes', 'Mercado Peixe', [{ x: 290, z: sea(9), hw: 20, hd: 8 }]);
     // Jangadas e guarda-sóis na areia; coqueiros no calçadão.
-    for (const x of [-100, -60, 10, 110, 160]) box({ x: x + rand() * 6, z: 82 + rand() * 4, hw: 0.9, hd: 3, h: 0.9, kind: 'jangada', color: '#f4f1de' });
-    for (let x = -165; x <= 165; x += 22) if (Math.abs(x + 137) > 8) decor.push({ kind: 'guarda-sol', x: x + rand() * 6, z: 74 + rand() * 8, w: 3, d: 3, h: 2.4, color: pick(BARRACA_CORES) });
-    for (let x = -170; x <= 170; x += 12) if (!(x > 28 && x < 102)) circles.push({ x, z: 66, r: 0.35, kind: 'coqueiro' });
+    for (const x of [-320, -260, -160, -40, 10, 120, 200, 250, 330]) box({ x: x + rand() * 6, z: sea(16) + rand() * 4, hw: 0.9, hd: 3, h: 0.9, kind: 'jangada', color: '#f4f1de' });
+    for (let x = -340; x <= 340; x += 22) if (Math.abs(x + 200) > 8 && Math.abs(x + 110) > 30 && Math.abs(x - 290) > 24) decor.push({ kind: 'guarda-sol', x: x + rand() * 6, z: sea(6) + rand() * 8, w: 3, d: 3, h: 2.4, color: pick(BARRACA_CORES) });
+    for (let x = -340; x <= 340; x += 12) if (!(x > 28 && x < 102)) circles.push({ x, z: ORLA.calcadao + 2, r: 0.35, kind: 'coqueiro' });
   }
 
   // ---------------------------------------------------------------- quarteirões comuns
-  const style = (x: number, z: number): 'centro' | 'bairro' => (x < 60 ? 'centro' : z > 0 && x < 120 ? 'centro' : 'bairro');
-  for (const [x0, x1] of COLS) {
-    for (const [z0, z1] of [ROWS.meio, ROWS.norte]) {
-      const block = rect(x0, x1, z0, z1);
-      if (reserved.some((r) => overlaps(r, block, -1) && r.hw >= block.hw - 1 && r.hd >= block.hd - 1)) continue; // quarteirão todo é marco
-      fillBlock(boxes, rand, block, style(block.x, block.z), reserved);
+  const style = (x: number, z: number): 'centro' | 'bairro' => (z > -20 && Math.abs(x) < 200 ? 'centro' : 'bairro');
+  for (let c = 0; c < COLS.length; c++)
+    for (let r = 0; r < ROWS.length; r++) {
+      const b = block(c, r);
+      if (reserved.some((q) => overlaps(q, b, -1) && q.hw >= b.hw - 1 && q.hd >= b.hd - 1)) continue; // quarteirão todo é marco
+      fillBlock(boxes, rand, b, style(b.x, b.z), reserved);
     }
-  }
 
-  // ---------------------------------------------------------------- postes e lixeiras nas calçadas
+  // ---------------------------------------------------------------- postes nas calçadas das avenidas
   for (const a of AVENIDAS)
-    for (let x = -165; x <= 165; x += 18) {
+    for (let x = -340; x <= 340; x += 24) {
       if (RUAS.some((r) => Math.abs(r - x) < 8)) continue;
       for (const sz of [-1, 1]) {
-        const p = { x, z: a.z + sz * (a.hw + 1) };
+        const p = { x, z: a.z + sz * (AV_HW + 1) };
         if (!boxes.some((b) => Math.abs(b.x - p.x) < b.hw + 0.8 && Math.abs(b.z - p.z) < b.hd + 0.8)) circles.push({ ...p, r: 0.25, kind: 'poste' });
       }
     }
@@ -250,8 +299,8 @@ export function generateCity(seed: number, sedeCount = 2): GameMap {
     size: 'cidade',
     halfW: W,
     halfD: D,
-    lanes: AVENIDAS.map((a) => a.z).filter((z) => z < 50),
-    stadium: { x: 90, z: -D - 70, rx: 60, rz: 48, h: 26 },
+    lanes: AVENIDAS.slice(1).map((a) => a.z),
+    stadium: { x: 120, z: -D - 70, rx: 60, rz: 48, h: 26 },
     boxes,
     circles,
     sedes: sedes as [SedeDef, SedeDef],
@@ -260,7 +309,7 @@ export function generateCity(seed: number, sedeCount = 2): GameMap {
     ground,
     decor,
   };
-  map.nav = buildNav(map);
+  map.nav = buildNav(map, castelaoZ);
   return map;
 }
 
@@ -303,19 +352,23 @@ function fillBlock(boxes: Box[], rand: () => number, b: Rect, style: 'centro' | 
  * Grafo de navegação: cruzamentos, pontas das ruas, entradas de cada lugar e portões das sedes, ligados
  * quando há caminho reto livre entre eles. O menor caminho entre todos os pares sai pronto (Floyd-Warshall).
  */
-function buildNav(map: GameMap): NavGraph {
+function buildNav(map: GameMap, castelaoZ: number): NavGraph {
   const nodes: Vec2[] = [];
+  const W = map.halfW;
   for (const a of AVENIDAS) {
     for (const x of RUAS) nodes.push({ x, z: a.z });
-    for (const x of [-170, 170]) nodes.push({ x, z: a.z });
+    for (const x of [-W + 4, W - 4]) nodes.push({ x, z: a.z });
   }
-  for (const x of RUAS) nodes.push({ x, z: -86 }, { x, z: 65 });
-  for (const x of [-150, -90, -30, 30, 90, 150]) nodes.push({ x, z: 65 }, { x, z: 78 });
-  // Corredores do estacionamento (entre as fileiras) e a entrada da Ponte dos Ingleses.
-  for (const x of [10, 60, 120, 170]) nodes.push({ x, z: -71 });
-  // Meio de cada quadra nas ruas (portões das sedes e entradas dos lugares dão para elas).
-  for (const x of RUAS) for (const z of [-71, -24, 29]) nodes.push({ x, z });
-  nodes.push({ x: -137, z: 66 }, { x: 31, z: 67 }, { x: 99, z: 67 }); // ponte; pontas do corredor da Feirinha
+  // Pontas das ruas no sul e meio de cada quadra (portões das sedes e entradas dos lugares dão para elas).
+  for (const x of RUAS) {
+    nodes.push({ x, z: -map.halfD + 4 });
+    for (const [z0, z1] of ROWS) nodes.push({ x, z: (z0 + z1) / 2 });
+  }
+  // Calçadão e areia.
+  for (let x = -330; x <= 330; x += 60) nodes.push({ x, z: ORLA.calcadao + 3 }, { x, z: ORLA.areia + 12 });
+  // Corredor do estacionamento do Castelão; entrada da Ponte; pontas dos corredores da Feirinha e do Mercado dos Peixes.
+  for (const x of [10, 60, 120, 180, 230]) nodes.push({ x, z: castelaoZ });
+  nodes.push({ x: -200, z: ORLA.calcadao + 3 }, { x: 31, z: ORLA.calcadao + 5 }, { x: 99, z: ORLA.calcadao + 5 }, { x: 270, z: ORLA.areia + 9 }, { x: 310, z: ORLA.areia + 9 });
   for (const d of map.controlPoints) {
     nodes.push({ ...d.label });
     // Saída do lugar para as avenidas mais perto (atravessa portões e becos em linha reta).

@@ -28,7 +28,7 @@ export interface Box {
   h: number;
   kind: 'carro' | 'onibus' | 'barraca' | 'muro' | 'grade' | 'estadio' | 'galpao' | 'movel' | 'quiosque' | 'barreira' | 'predio' | 'casa' | 'marco' | 'sucata' | 'jangada' | 'agua' | 'banco';
   /** Marco da cidade (kind 'marco'): qual peça o cliente desenha. */
-  marco?: 'coluna' | 'catedral' | 'mercado' | 'iracema' | 'dragao' | 'loja' | 'bomba' | 'trave';
+  marco?: 'coluna' | 'catedral' | 'mercado' | 'iracema' | 'dragao' | 'loja' | 'bomba' | 'trave' | 'estacao' | 'teatro' | 'fonte' | 'palco';
   /** Só colide (o cliente desenha a peça de outro jeito, ex.: as fatias do estádio oval). */
   hidden?: boolean;
   /** Móvel da sede: qual peça (o cliente desenha; aqui só colide). */
@@ -180,7 +180,7 @@ export const MAP_SIZES: Record<MapSize, { halfW: number; halfD: number }> = {
   pequeno: { halfW: 56, halfD: 26 },
   medio: { halfW: 75, halfD: 40 },
   grande: { halfW: 110, halfD: 55 },
-  cidade: { halfW: 175, halfD: 90 },
+  cidade: { halfW: 350, halfD: 180 },
 };
 
 /** 1×1 e 5×5 no pequeno, 10×10 no médio, 20×20 no grande. */
