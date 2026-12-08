@@ -93,36 +93,79 @@
 }
 
 /* ============================================================ início */
-.hm { padding: 0; gap: 0; min-height: max(100vh, 640px); }
-.hm-top { position: relative; z-index: 2; width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 24px 32px; }
-.hm-actions { display: flex; align-items: center; gap: 10px; }
-.screen .hm-me { display: flex; align-items: center; gap: 10px; padding: 0 14px 0 6px; }
-.hm-me img, .hm-me .avatar { width: 34px; height: 34px; border-radius: 50%; border: 2px solid var(--ink); background: #c9c3b8; }
-.hm-me > span { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
-.hm-me b { font-size: 15px; line-height: 1; }
-.hm-lv { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 800; }
-.hm-lv i { width: 64px; height: 5px; border-radius: 3px; background: var(--step); overflow: hidden; }
-.hm-lv i em { display: block; height: 100%; background: var(--ink); }
-.hm-menu { position: absolute; right: 32px; top: 84px; z-index: 5; width: 260px; padding: 12px; gap: 6px; }
-.hm-menu > small { padding: 4px 6px 8px; color: var(--muted); font-size: 13px; }
-.screen .hm-menu button { justify-content: flex-start; text-align: left; }
+.hm { padding: 0; gap: 0; min-height: max(100vh, 640px); align-items: stretch; outline: none; }
 
-.hm-hero { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; padding: 24px 16px 200px; text-align: center; }
-.hm-hero .plaque { font-size: clamp(80px, 12vw, 180px); padding: 12px 44px; box-shadow: 10px 10px 0 var(--ink); }
-.hm-hero p { font-size: 20px; font-weight: 500; }
-.hm-bottom { position: absolute; left: 0; right: 0; bottom: 36px; z-index: 2; padding: 0 32px; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: end; gap: 20px; }
-.hm-bottom > :first-child { justify-self: start; }
-.hm-bottom > :last-child { justify-self: end; }
-.hm-play { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
-.screen .hm-play .btn-go { width: min(440px, 80vw); min-height: 100px; font-size: 60px; }
-.hm-play p { font-size: 15px; font-weight: 600; color: #3a3f4b; }
-.screen .hm-side-btn { min-height: 60px; display: inline-flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 800; }
-@media (max-width: 900px) {
-  .hm-bottom { position: relative; bottom: auto; margin-top: auto; padding: 16px; grid-template-columns: 1fr 1fr; }
-  .hm-play { grid-column: 1 / -1; grid-row: 1; }
-  .hm-bottom > :first-child, .hm-bottom > :last-child { justify-self: stretch; }
-  .hm-hero { padding-bottom: 24px; }
-  .hm-me > span { display: none; }
+/* Barra do topo: seções (Q/E) à esquerda, controles e conta à direita. */
+.hm-nav { position: relative; z-index: 3; display: flex; align-items: center; gap: 10px; padding: 0 24px; min-height: 60px; background: var(--ink); color: #fff; }
+.hm-nav > .key { background: rgba(255, 255, 255, 0.14); }
+.hm-tabs { display: flex; align-items: stretch; align-self: stretch; }
+.screen .hm-tabs button { min-height: 60px; padding: 0 22px; border: 0; border-radius: 0; background: transparent; color: rgba(255, 255, 255, 0.72); font: 400 20px / 1 var(--display); letter-spacing: 0.06em; text-transform: uppercase; }
+.screen .hm-tabs button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.screen .hm-tabs button.on { color: var(--ink); background: var(--accent); clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%); }
+.hm-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.screen .hm-nav .icon-btn { min-height: 40px; width: 40px; border-color: rgba(255, 255, 255, 0.3); background: transparent; color: #fff; }
+.screen .hm-me { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 14px 0 4px; border-color: rgba(255, 255, 255, 0.3); background: transparent; color: #fff; }
+.screen .hm-me:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); }
+.hm-me img, .hm-me .avatar { width: 34px; height: 34px; border-radius: 50%; border: 2px solid #fff; background: #c9c3b8; }
+.hm-me > span { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.hm-me b { font-size: 15px; line-height: 1; }
+.hm-lv { font-size: 11px; font-weight: 800; color: var(--accent); }
+
+/* Corpo: modos | lutador | carreira. */
+.hm-body { flex: 1; position: relative; display: grid; grid-template-columns: 340px minmax(0, 1fr) 320px; gap: 24px; padding: 32px 32px 16px; }
+.hm-left, .hm-right { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 16px; }
+.hm-feature { display: grid; gap: 4px; padding: 0 0 14px; border: 3px solid var(--ink); border-radius: 12px; overflow: hidden; background: var(--paper); box-shadow: 6px 6px 0 var(--ink); }
+.hm-feature-art { display: flex; align-items: center; justify-content: center; gap: 14px; height: 120px; margin-bottom: 8px; background: linear-gradient(115deg, var(--a) 0 49%, var(--ink) 49% 51%, var(--b) 51%); }
+.hm-feature-art i { font: 400 34px / 1 var(--display); color: #fff; text-shadow: 3px 3px 0 var(--ink); font-style: normal; }
+.hm-feature b { padding: 0 16px; font: 400 26px / 1 var(--display); text-transform: uppercase; letter-spacing: 0.03em; }
+.hm-feature small { padding: 0 16px; color: var(--muted); font-weight: 600; }
+.hm-modes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.screen .hm-mode { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 50px; padding: 0 16px; border: 0; border-radius: 0; background: transparent; font: 400 24px / 1 var(--display); letter-spacing: 0.04em; text-transform: uppercase; text-align: left; }
+.screen .hm-mode:hover:not(:disabled) { background: rgba(22, 24, 29, 0.07); }
+.screen .hm-mode.on { background: var(--accent); box-shadow: 5px 5px 0 var(--ink); clip-path: polygon(0 0, 100% 0, calc(100% - 14px) 100%, 0 100%); padding-right: 30px; }
+.screen .hm-mode.on:hover:not(:disabled) { background: #ffd35c; }
+.screen .hm-mode.small { min-height: 40px; font: 700 16px var(--ui); text-transform: none; letter-spacing: 0; }
+.hm-mode .key { font-family: var(--ui); font-size: 11px; }
+.hm-modes-sep { height: 3px; width: 120px; margin: 10px 16px; background: var(--ink); }
+.hm-left .err { padding: 10px 14px; border: 2px solid var(--danger); border-radius: 10px; background: var(--paper); font-weight: 700; color: #b3172a; }
+
+.hm-profile { display: flex; flex-direction: column; gap: 10px; padding: 18px; border: 3px solid var(--ink); border-radius: 12px; background: var(--paper); box-shadow: 6px 6px 0 var(--ink); }
+.hm-profile h2 { font-size: 36px; line-height: 1; }
+.hm-profile small { color: var(--muted); font-weight: 600; }
+.hm-profile dl { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; margin: 8px 0; }
+.hm-profile dt { font-weight: 600; color: var(--muted); }
+.hm-profile dd { margin: 0; font: 400 22px / 1 var(--display); }
+
+/* Palco: o lutador grande, de corpo inteiro, por trás das colunas no celular. */
+.hm-stage { position: relative; min-height: 520px; }
+.hm-stage canvas { position: absolute; inset: -32px -24px 12px; width: calc(100% + 48px); height: calc(100% + 20px); }
+.screen .hm-stage-edit { position: absolute; right: 0; bottom: 8px; min-height: 44px; box-shadow: 4px 4px 0 var(--ink); }
+
+.hm-card { display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 3px solid var(--ink); border-radius: 12px; background: var(--paper); box-shadow: 6px 6px 0 var(--ink); }
+.hm-card h3 { font-size: 20px; }
+.hm-xp { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 4px 10px; }
+.hm-xp b { font: 400 22px / 1 var(--display); }
+.hm-xp i { height: 8px; border-radius: 4px; background: var(--step); overflow: hidden; }
+.hm-xp i em { display: block; height: 100%; background: var(--ink); }
+.hm-xp small { grid-column: 2; color: var(--muted); font-weight: 700; font-size: 12px; }
+.hm-card-line { display: flex; justify-content: space-between; gap: 12px; padding-top: 8px; border-top: 2px solid var(--line); font-weight: 600; }
+.hm-card-line b { font: 400 18px / 1.1 var(--display); text-align: right; }
+
+.hm-foot { position: relative; z-index: 2; display: flex; align-items: center; gap: 24px; padding: 10px 32px; min-height: 48px; background: var(--ink); color: rgba(255, 255, 255, 0.85); font-weight: 600; font-size: 13px; }
+.hm-foot > span { display: inline-flex; align-items: center; gap: 6px; }
+.hm-foot .key { background: rgba(255, 255, 255, 0.14); }
+
+@media (max-width: 1100px) {
+  .hm-body { grid-template-columns: 300px minmax(0, 1fr); }
+  .hm-right { grid-column: 1 / -1; flex-direction: row; }
+  .hm-card { flex: 1; }
+}
+@media (max-width: 760px) {
+  .hm-nav { padding: 0 12px; }
+  .hm-nav > .key, .hm-me > span, .hm-foot { display: none; }
+  .screen .hm-tabs button { padding: 0 12px; font-size: 16px; }
+  .hm-body { grid-template-columns: 1fr; padding: 16px; }
+  .hm-stage { grid-row: 1; min-height: 360px; }
 }
 
 /* Editor de visual (início e primeira vez) */
@@ -239,5 +282,3 @@
 
 /* XP no resultado da partida */
 .result-xp { text-align: center; font: 400 28px var(--display); letter-spacing: 0.04em; color: var(--accent); }
-.hm-team { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: center; }
-.screen .hm-team button { min-height: 40px; font-size: 14px; }
