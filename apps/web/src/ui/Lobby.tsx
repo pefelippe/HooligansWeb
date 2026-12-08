@@ -26,6 +26,8 @@ const ERRORS: Record<string, string> = {
   invalido: 'Ação inválida',
 };
 
+const focusOnMount = (el: HTMLElement | null) => el?.focus({ preventScroll: true });
+
 /** Lobby da sala: lista por torcida, bots, expulsar, começar. A partida abre por cima e volta para cá. */
 export function Lobby({ ticket, serverUrl, onLeave }: Props) {
   const [room, setRoom] = useState<RoomInfo | null>(null);
@@ -165,7 +167,7 @@ export function Lobby({ ticket, serverUrl, onLeave }: Props) {
   };
 
   return (
-    <main className="screen lb" tabIndex={-1} ref={(el) => el?.focus({ preventScroll: true })} onKeyDown={(e) => e.key === 'Escape' && !(e.target instanceof HTMLInputElement) && leave()}>
+    <main className="screen lb" tabIndex={-1} ref={focusOnMount} onKeyDown={(e) => e.key === 'Escape' && !(e.target instanceof HTMLInputElement) && leave()}>
       <header className="topbar">
         <button className="ghost" data-sound="back" onClick={leave}>
           <Key>Esc</Key> Sair da sala
