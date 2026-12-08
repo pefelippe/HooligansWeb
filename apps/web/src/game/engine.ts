@@ -1,6 +1,8 @@
 import {
   angleDiff,
   Buttons,
+  CAR,
+  carDistance,
   DEFAULT_COMBAT_DATA,
   DEFAULT_CONSTANTS,
   inDominacao,
@@ -35,6 +37,7 @@ import { ControlPoints, POINT_COLORS } from './points';
 import { GameConnection, type Welcome } from './net';
 import { QUALITY_LEVELS, type QualityState, stepQuality } from './quality';
 import { buildScene } from './scene';
+import { CarViews } from './carViews';
 import { setMusicIntensity, startMusic, stopMusic, toggleMusic, isMusicOn } from './music';
 import { type HitMaterial, isMuted, playSound, type SoundName, setMuted } from './sfx';
 
@@ -148,6 +151,7 @@ export class GameEngine {
   private minimapBase: HTMLCanvasElement | null = null;
   private readonly lastPos = new Map<string, Vec2>();
   private fx: CombatFx | null = null;
+  private cars: CarViews | null = null;
   private throwFx: ThrowFx | null = null;
   private points: ControlPoints | null = null;
   private lastFighters: FighterSnapshot[] = [];
@@ -203,6 +207,7 @@ export class GameEngine {
     this.fx?.dispose();
     this.throwFx?.dispose();
     this.points?.dispose();
+    this.cars?.dispose();
     this.renderer.dispose();
     stopMusic();
     if (document.pointerLockElement === this.canvas) document.exitPointerLock();
@@ -257,6 +262,8 @@ export class GameEngine {
     sun.castShadow = QUALITY_LEVELS[this.quality.level]!.shadows;
     this.fx?.dispose();
     this.fx = new CombatFx(scene);
+    this.cars?.dispose();
+    this.cars = new CarViews(scene);
     this.throwFx = new ThrowFx(scene);
     this.points?.dispose();
     this.points = new ControlPoints(scene, this.map, w.team);
@@ -582,6 +589,11 @@ export class GameEngine {
     const c = DEFAULT_CONSTANTS;
     if (!me || me.state === 'ko' || me.state === 'dead') return { prompts, warnings };
     if (me.state === 'downed') return { prompts, warnings };
+    // Carro: dentro, sair; a pé e perto de um com lugar, entrar.
+    const cars = this.conn.latest?.match.cars ?? [];
+    if (cars.some((c) => c.seats.includes(me.id))) return { prompts: ['T: sair do carro'], warnings };
+    const near = cars.find((c) => !c.dead && c.seats.includes(null) && carDistance({ pos: c, yaw: c.yaw }, me.pos) <= CAR.enterRange);
+    if (near) prompts.push(near.seats[0] ? 'T: pegar carona' : 'T: dirigir o carro');
     // Dentro de uma dominação: o que está acontecendo com a captura.
     const cp = this.map?.controlPoints.find((p) => inDominacao(me.pos, p));
     const st = cp && points.find((p) => p.id === cp.id);
@@ -960,6 +972,7 @@ export class GameEngine {
     if (this.mouse & 2) buttons |= this.hasGun() ? Buttons.AIM : Buttons.HEAVY;
     if (this.keys.has('KeyF')) buttons |= Buttons.BLOCK;
     if (this.keys.has('KeyX')) buttons |= Buttons.USE;
+    if (this.keys.has('KeyT')) buttons |= Buttons.CAR;
     if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) buttons |= Buttons.RUN;
     if (!this.inputEnabled) return { moveX: 0, moveZ: 0, aim: this.yaw, buttons: 0 };
     return { moveX: mx, moveZ: mz, aim: this.assistAim(buttons), buttons };
@@ -1063,7 +1076,8 @@ export class GameEngine {
     if (!this.scene || !sample || !this.welcome) return;
     const you = this.welcome.you;
     // Você: estado previsto localmente (responde na hora). Os outros: interpolados.
-    const predicted = this.predictedSelf(Math.min(1, this.inputAcc / TICK_MS));
+    // No carro não há predição (o servidor dirige): vale a posição do snapshot.
+    const predicted = this.predictor?.self?.vehicle ? null : this.predictedSelf(Math.min(1, this.inputAcc / TICK_MS));
     if (predicted) {
       const i = sample.fighters.findIndex((f) => f.id === you);
       if (i >= 0) sample.fighters[i] = predicted;
@@ -1098,13 +1112,19 @@ export class GameEngine {
       if (f.id === you) me = f;
     }
     this.lastFighters = sample.fighters;
+    // Carros: quem está dentro some (o carro aparece); você, dentro, acompanha o carro desenhado.
+    this.cars?.update(sample.match.cars, dt);
+    const seated = new Set((sample.match.cars ?? []).flatMap((c) => c.seats).filter((id): id is string => !!id));
+    const myCar = me && sample.match.cars?.find((c) => c.seats.includes(me!.id));
+    const drawn = myCar && this.cars?.drawn(myCar.id);
+    if (me && drawn) me.pos = { x: drawn.x, z: drawn.z };
     for (const [id, v] of this.views) v.setLocked(!!me && me.lockTarget === id);
     this.fx?.update(dt);
     this.throwFx?.update(dt, this.conn.latest, this.conn.serverTick(now));
     for (const [id, v] of this.views) {
       // Fora do snapshot: longe (o servidor só manda quem está perto) ou saiu da partida. Longe só
       // esconde (remontar um boneco VRM a cada vez que alguém cruza a borda pesa); saiu, descarta.
-      v.root.visible = seen.has(id);
+      v.root.visible = seen.has(id) && !seated.has(id);
       if (!seen.has(id) && !this.roster[id]) {
         this.scene.remove(v.root);
         v.dispose();

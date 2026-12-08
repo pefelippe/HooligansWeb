@@ -88,6 +88,8 @@ export interface Fighter {
   running: boolean;
   /** Carregando o bandeirão rival (modo bandeirão). */
   carrying: boolean;
+  /** Dentro de um carro (id): fora da briga até sair. */
+  vehicle: string | null;
   /** Velocidade de knockback (m/s), decai com atrito. */
   vel: Vec2;
   /** Embalo (m/s, na direção do corpo) de um golpe que saiu da corrida. */

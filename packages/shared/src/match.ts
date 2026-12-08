@@ -1,4 +1,5 @@
 import { isAlive, isStanding, type Fighter } from './combat/fsm';
+import { type Car, type CarEvent, createCars, stepCars } from './cars';
 import { dist } from './combat/geometry';
 import type { PlayerInput } from './combat/input';
 import { buy, type BuyResult } from './combat/shop';
@@ -109,6 +110,10 @@ export interface MatchState {
   phase: 'playing' | 'ended';
   roster: Record<string, RosterEntry>;
   result: MatchResult | null;
+  /** Carros dirigíveis (só na cidade). */
+  cars: Car[];
+  /** Botão do carro no tick anterior, por lutador (entra/sai na borda). */
+  carHeld: Record<string, boolean>;
 }
 
 export type PointEvent =
@@ -121,7 +126,7 @@ export type FlagEvent =
   | { type: 'flagReturned'; tick: number; team: TeamSide; by: string | null }
   | { type: 'flagCaptured'; tick: number; team: TeamSide; by: string; captures: PerTeam };
 
-export type MatchEvent = SimEvent | FlagEvent | PointEvent | { type: 'matchEnd'; tick: number; result: MatchResult };
+export type MatchEvent = SimEvent | FlagEvent | PointEvent | CarEvent | { type: 'matchEnd'; tick: number; result: MatchResult };
 
 /** Sedes da simulação a partir do mapa (spawn, zona do galpão). */
 export function simSedes(map: GameMap): SimState['sedes'] {
@@ -157,6 +162,8 @@ export function createMatch(id: string, seed: number, durationTicks: number = MA
     phase: 'playing',
     roster: {},
     result: null,
+    cars: createCars(map),
+    carHeld: {},
   };
 }
 
@@ -293,7 +300,8 @@ export function respawnTicksAt(m: MatchState): number {
 export function stepMatch(m: MatchState, inputs: Readonly<Record<string, PlayerInput | undefined>>, hooks?: StepHooks): MatchEvent[] {
   if (m.phase !== 'playing') return [];
   m.sim.respawnTicks = respawnTicksAt(m);
-  const events: MatchEvent[] = step(m.sim, inputs, DEFAULT_COMBAT_DATA, hooks);
+  const carEvents = m.cars.length ? stepCars({ tick: m.sim.tick + 1, fighters: m.sim.fighters, collision: m.sim.collision ?? m.map }, m.cars, inputs, m.carHeld) : [];
+  const events: MatchEvent[] = [...carEvents, ...step(m.sim, inputs, DEFAULT_COMBAT_DATA, hooks)];
   for (const e of events) {
     if (e.type !== 'ko') continue;
     const victim = m.sim.fighters.find((f) => f.id === e.target);
@@ -332,7 +340,7 @@ function stepPoints(m: MatchState, events: MatchEvent[]): void {
     const def = m.map.controlPoints[i];
     if (!def) return;
     const inside = perTeam<Fighter[]>(() => []);
-    for (const f of s.fighters) if (isStanding(f) && inDominacao(f.pos, def)) inside[f.team].push(f);
+    for (const f of s.fighters) if (!f.vehicle && isStanding(f) && inDominacao(f.pos, def)) inside[f.team].push(f);
     const present = TEAMS.filter((t) => inside[t].length > 0);
     p.contested = present.length > 1;
     if (present.length !== 1) return;

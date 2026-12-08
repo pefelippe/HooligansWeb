@@ -151,6 +151,7 @@ export function createFighter(nf: NewFighter, data: CombatData = DEFAULT_COMBAT_
     traverse: null,
     running: false,
     carrying: false,
+    vehicle: null,
     vel: { x: 0, z: 0 },
     momentum: 0,
     facing: nf.facing ?? 0,
@@ -291,13 +292,24 @@ export function canRevive(s: SimState, f: Fighter, ally: Fighter, data: CombatDa
 export function step(s: SimState, inputs: Readonly<Record<string, PlayerInput | undefined>>, data: CombatData = DEFAULT_COMBAT_DATA, hooks?: StepHooks): SimEvent[] {
   s.tick++;
   const events: SimEvent[] = [];
+  // Quem está num carro sai da briga neste tick: não anda, não bate, não apanha, não entra em gás.
+  const all = s.fighters;
+  if (all.some((f) => f.vehicle)) s.fighters = all.filter((f) => !f.vehicle);
+  try {
+    stepFighters(s, inputs, data, events, hooks);
+  } finally {
+    s.fighters = all;
+  }
+  return events;
+}
+
+function stepFighters(s: SimState, inputs: Readonly<Record<string, PlayerInput | undefined>>, data: CombatData, events: SimEvent[], hooks?: StepHooks): void {
   for (const f of s.fighters) advance(s, f, data, events);
   for (const f of s.fighters) processInput(s, f, sanitizeInput(inputs[f.id] ?? { ...NEUTRAL_INPUT, aim: f.facing }, f.facing), data, events);
   resolveHits(s, data, events, hooks);
   updateThrowables(s, data, events);
   for (const f of s.fighters) endOfTick(s, f, data, events);
   separate(s, data, events);
-  return events;
 }
 
 // ---------------------------------------------------------------- avanço de estado
@@ -1166,7 +1178,8 @@ export function equipItem(f: Fighter, id: string): boolean {
 }
 
 /** Derruba sem dano, empurrando para longe de `from`. */
-function knockAway(e: Fighter, from: Vec2, force: number, data: CombatData): void {
+/** Derruba e empurra para longe de `from` (golpes de área, atropelamento). Sem dano. */
+export function knockAway(e: Fighter, from: Vec2, force: number, data: CombatData = DEFAULT_COMBAT_DATA): void {
   const d = dist(e.pos, from);
   const nx = d > 1e-6 ? (e.pos.x - from.x) / d : 1;
   const nz = d > 1e-6 ? (e.pos.z - from.z) / d : 0;

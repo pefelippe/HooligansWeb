@@ -22,6 +22,7 @@ export const CONTROLS: [string, string][] = [
   ['Puxão do mouse', 'Trocar alvo travado'],
   ['J', 'Loja'],
   ['V (segure)', 'Olhar para trás'],
+  ['T', 'Entrar / sair do carro · dentro: WASD dirige'],
   ['B (segure)', 'Mapa inteiro'],
   ['M · N', 'Efeitos sonoros · música (liga/desliga)'],
   ['H', 'Esconder comandos'],
@@ -30,7 +31,7 @@ const CONTROL_LABEL = new Map(CONTROLS);
 
 /** Atalhos agrupados (chaves de CONTROLS). */
 const CONTROL_GROUPS: [string, string[]][] = [
-  ['Movimento', ['WASD', 'Shift', 'Espaço', 'C', 'V (segure)']],
+  ['Movimento', ['WASD', 'Shift', 'Espaço', 'C', 'V (segure)', 'T']],
   ['Combate', ['Mouse esq.', 'Mouse dir.', 'F', 'E', 'Q', 'R', 'G']],
   ['Itens', ['4', '5', 'Roda', 'Z (segure)', 'J']],
   ['Time e câmera', ['X', 'Tab', 'B (segure)', 'Puxão do mouse', 'M · N']],

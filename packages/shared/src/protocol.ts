@@ -8,7 +8,7 @@ import type { MapSize, MatchSize } from './map';
 import type { CharacterVisual } from './visual';
 
 // Protocolo cliente <-> game server (JSON por enquanto; binário depois do marco de netcode).
-export const PROTOCOL_VERSION = 12;
+export const PROTOCOL_VERSION = 13;
 
 /** Claims do ticket JWT emitido pela API ao entrar na fila. */
 export interface MatchTicketClaims {
@@ -163,7 +163,11 @@ export interface MatchSnapshotInfo {
   points: Pick<ControlPointState, 'id' | 'owner' | 'capTeam' | 'progress' | 'contested'>[];
   /** Parte do placar que veio dos pontos. */
   pointScore: PerTeam;
+  /** Carros dirigíveis (cidade); destruídos vêm com `dead`. */
+  cars?: { id: string; x: number; z: number; yaw: number; speed: number; hp: number; color: string; seats: (string | null)[]; dead: boolean }[];
 }
+
+const r2 = (v: number) => Math.round(v * 100) / 100;
 
 export function toMatchInfo(m: MatchState, ticksLeft: number): MatchSnapshotInfo {
   return {
@@ -173,6 +177,7 @@ export function toMatchInfo(m: MatchState, ticksLeft: number): MatchSnapshotInfo
     respawnTicks: m.sim.respawnTicks,
     points: m.points.map((p) => ({ id: p.id, owner: p.owner, capTeam: p.capTeam, progress: Math.round(p.progress * 1000) / 1000, contested: p.contested })),
     pointScore: m.pointScore,
+    ...(m.cars.length ? { cars: m.cars.map((c) => ({ id: c.id, x: r2(c.pos.x), z: r2(c.pos.z), yaw: r2(c.yaw), speed: r2(c.speed), hp: Math.max(0, Math.round(c.hp)), color: c.color, seats: c.seats, dead: c.deadUntil > 0 })) } : {}),
   };
 }
 

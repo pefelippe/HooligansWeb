@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest';
+import { addPlayer, Buttons, CAR, carDistance, createMatch, type MatchState, type PlayerInput, stepMatch } from '../src';
+
+const idle = (buttons = 0, moveX = 0, moveZ = 0): PlayerInput => ({ moveX, moveZ, aim: 0, buttons });
+
+function city() {
+  const m = createMatch('t', 42, 60 * 600, 'briga', 'cidade');
+  const car = m.cars[0]!;
+  const driver = addPlayer(m, { id: 'd', nick: 'd', team: 0, bot: false });
+  // Ao lado da porta do motorista.
+  driver.pos = { x: car.pos.x, z: car.pos.z + 1.8 };
+  return { m, car, driver };
+}
+
+/** Aperta e solta o botão do carro (entra/sai na borda). */
+function toggle(m: MatchState, id: string) {
+  stepMatch(m, { [id]: idle(Buttons.CAR) });
+  stepMatch(m, { [id]: idle() });
+}
+
+describe('carros', () => {
+  it('a cidade tem carros; os outros mapas não', () => {
+    expect(city().m.cars.length).toBeGreaterThanOrEqual(10);
+    expect(createMatch('t', 1).cars).toEqual([]);
+  });
+
+  it('entra, dirige (o passageiro vai junto) e sai do lado do carro', () => {
+    const { m, car, driver } = city();
+    expect(carDistance(car, driver.pos)).toBeLessThan(CAR.enterRange);
+    toggle(m, 'd');
+    expect(driver.vehicle).toBe(car.id);
+    expect(car.seats[0]).toBe('d');
+    const x0 = car.pos.x;
+    // O carro 0 está virado para +x (rua): empurrar para +x acelera.
+    for (let i = 0; i < 90; i++) stepMatch(m, { d: idle(0, 1, 0) });
+    expect(car.pos.x - x0).toBeGreaterThan(8);
+    expect(Math.hypot(driver.pos.x - car.pos.x, driver.pos.z - car.pos.z)).toBeLessThan(1.5);
+    for (let i = 0; i < 120; i++) stepMatch(m, { d: idle() });
+    expect(Math.abs(car.speed)).toBeLessThan(0.01);
+    toggle(m, 'd');
+    expect(driver.vehicle).toBeNull();
+    expect(car.seats).toEqual([null, null, null, null]);
+    expect(carDistance(car, driver.pos)).toBeGreaterThan(0.3);
+    expect(carDistance(car, driver.pos)).toBeLessThan(3);
+  });
+
+  it('atropelar derruba o rival sem nocautear e amassa o carro', () => {
+    const { m, car } = city();
+    toggle(m, 'd');
+    const rival = addPlayer(m, { id: 'r', nick: 'r', team: 1, bot: false });
+    rival.pos = { x: car.pos.x + 12, z: car.pos.z };
+    const hp = rival.hp;
+    let hit = false;
+    for (let i = 0; i < 120 && !hit; i++) hit = stepMatch(m, { d: idle(0, 1, 0), r: idle() }).some((e) => e.type === 'runOver' && e.target === 'r');
+    expect(hit).toBe(true);
+    expect(rival.state).toBe('knockdown');
+    expect(rival.hp).toBe(hp);
+    expect(car.hp).toBe(CAR.hp - CAR.runOverDamage);
+  });
+
+  it('quem está no carro não domina', () => {
+    const { m, car, driver } = city();
+    toggle(m, 'd');
+    const d = m.map.controlPoints[0]!;
+    car.pos = { ...d.label };
+    for (let i = 0; i < 900; i++) stepMatch(m, { d: idle() });
+    expect(driver.vehicle).toBe(car.id);
+    expect(m.points[0]!.owner).toBeNull();
+  });
+
+  it('destruído: joga os passageiros para fora e volta para a vaga depois', () => {
+    const { m, car, driver } = city();
+    toggle(m, 'd');
+    for (let i = 0; i < 60; i++) stepMatch(m, { d: idle(0, 1, 0) });
+    car.hp = 0;
+    const ev = stepMatch(m, { d: idle() });
+    expect(ev.some((e) => e.type === 'carDestroyed')).toBe(true);
+    expect(driver.vehicle).toBeNull();
+    expect(car.deadUntil).toBeGreaterThan(0);
+    driver.pos = { x: car.pos.x + 30, z: car.pos.z }; // longe da vaga
+    for (let i = 0; i < CAR.respawnTicks + 2; i++) stepMatch(m, { d: idle() });
+    expect(car.deadUntil).toBe(0);
+    expect(car.hp).toBe(CAR.hp);
+    expect(car.pos).toEqual({ x: car.home.x, z: car.home.z });
+  });
+});

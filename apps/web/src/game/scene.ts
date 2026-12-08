@@ -662,7 +662,7 @@ function carGeometries(type: number, hw: number, hd: number): { body: THREE.Buff
 const HEADLIGHT_MAT = new THREE.MeshBasicMaterial({ color: 0xfff1c4 });
 const TAILLIGHT_MAT = new THREE.MeshBasicMaterial({ color: 0xc8102e });
 
-function car(hw: number, hd: number, color: string, frontNorth: boolean, type: number): THREE.Group {
+export function car(hw: number, hd: number, color: string, frontNorth: boolean, type: number): THREE.Group {
   const g = new THREE.Group();
   const t = CAR_TYPES[type] ?? CAR_TYPES[0]!;
   const paint = std(color, 0.3, 0.45);

@@ -100,11 +100,13 @@ export function generateCity(seed: number, sedeCount = 2): GameMap {
   for (const x of RUAS) for (const a of AVENIDAS.slice(1)) decor.push({ kind: 'faixa-pedestre', x, z: a.z + AV_HW + 1.5, w: RUA_HW * 2, d: 2.4, h: 0 });
 
   // ---------------------------------------------------------------- sedes (galpões virados para a rua)
+  const carSpawns: NonNullable<GameMap['carSpawns']> = [];
   const sedes: SedeDef[] = CITY_SEDES.slice(0, sedeCount).map((s, i) => {
     const sd = galpaoAt(i as TeamSide, boxes, s.x, s.z, s.side);
     reserved.push({ x: s.x, z: s.z, hw: GALPAO.hw + 4, hd: GALPAO.hd + 4 });
-    // Pátio na frente do portão grande até a rua.
-    reserved.push({ x: s.x - s.side * (GALPAO.hw + 8), z: s.z, hw: 8, hd: 6 });
+    // Pátio na frente do portão grande até a rua, com os dois carros da torcida dos lados.
+    reserved.push({ x: s.x - s.side * (GALPAO.hw + 8), z: s.z, hw: 8, hd: 11 });
+    for (const dz of [-8.5, 8.5]) carSpawns.push({ x: s.x - s.side * (GALPAO.hw + 9), z: s.z + dz, yaw: -s.side * (Math.PI / 2) });
     floor('concreto', { x: s.x, z: s.z, hw: GALPAO.hw + 3, hd: GALPAO.hd + 3 });
     return sd;
   });
@@ -284,6 +286,11 @@ export function generateCity(seed: number, sedeCount = 2): GameMap {
       fillBlock(boxes, rand, b, style(b.x, b.z), reserved);
     }
 
+  // ---------------------------------------------------------------- carros dirigíveis parados nas avenidas
+  AVENIDAS.slice(1).forEach((a, i) => {
+    for (const x of i % 2 ? [-270, -30, 210] : [-150, 90, 330]) carSpawns.push({ x, z: a.z + (i % 2 ? 2.5 : -2.5), yaw: i % 2 ? Math.PI / 2 : -Math.PI / 2 });
+  });
+
   // ---------------------------------------------------------------- postes nas calçadas das avenidas
   for (const a of AVENIDAS)
     for (let x = -340; x <= 340; x += 24) {
@@ -308,6 +315,7 @@ export function generateCity(seed: number, sedeCount = 2): GameMap {
     spots: [],
     ground,
     decor,
+    carSpawns,
   };
   map.nav = buildNav(map, castelaoZ);
   return map;

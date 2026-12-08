@@ -19,3 +19,4 @@ export * from './net';
 export * from './codec';
 export * from './daily';
 export * from './city';
+export * from './cars';

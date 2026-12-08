@@ -26,6 +26,8 @@ export const Buttons = {
   WEAPON_PREV: 1 << 18,
   /** Botão direito com arma de fogo: mira (anda devagar, não corre; pular rola para o lado). */
   AIM: 1 << 19,
+  /** Entrar no carro mais perto / sair do carro. */
+  CAR: 1 << 20,
 } as const;
 
 export interface PlayerInput {
@@ -50,5 +52,5 @@ export function sanitizeInput(input: PlayerInput, fallbackAim: number): PlayerIn
     moveX /= len;
     moveZ /= len;
   }
-  return { moveX, moveZ, aim: fin(input.aim, fallbackAim), buttons: (input.buttons | 0) & 0xfffff };
+  return { moveX, moveZ, aim: fin(input.aim, fallbackAim), buttons: (input.buttons | 0) & 0x1fffff };
 }
