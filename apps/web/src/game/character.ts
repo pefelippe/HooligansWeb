@@ -381,7 +381,7 @@ export class CharacterView {
     this.jerseyTex = jerseyTexture(t.cores[0], t.cores[1], (h % 98) + 1, nick);
     this.jerseyMat = asset
       ? bodyMaterial(
-          { skin: skin.color, shorts: shorts.color, socks: socks.color, shoes: shoes.color, trim, jersey: this.jerseyTex, sleeve: sleeveFor(v.camisa), stripes: v.camisa === 'listrada', shirtless: v.camisa === 'semCamisa', paint: v.pintura, paintA: this.shirtColor, paintB: trim, hair: hair.color, beardColor: beard.color, beard: v.barba, scalp: v.cabelo === 'careca' ? 'nenhum' : v.cabelo === 'calvo' ? 'coroa' : 'todo', girth: shape.girth, legs: shape.legs, belly: shape.belly, fat: shape.fat, outfit: outfitFor(v, shorts.color) },
+          { skin: skin.color, shorts: shorts.color, socks: socks.color, shoes: shoes.color, trim, jersey: this.jerseyTex, sleeve: sleeveFor(v.camisa), stripes: v.camisa === 'listrada', shirtless: v.camisa === 'semCamisa', paint: v.pintura, paintA: this.shirtColor, paintB: trim, hair: hair.color, beardColor: beard.color, beard: v.barba, scalp: v.cabelo === 'careca' ? 'nenhum' : v.cabelo === 'calvo' ? 'coroa' : 'todo', girth: shape.girth, legs: shape.legs, belly: shape.belly, fat: shape.fat, bulge: v.volume / 100, outfit: outfitFor(v, shorts.color) },
         )
       : Object.assign(mat(0xffffff), { map: this.jerseyTex });
     this.allMats.push(skin, this.shirtMat, this.jerseyMat, trimMat, shorts, socks, shoes, hair, eyeMat);

@@ -8,7 +8,7 @@ import { ControlsList } from './controls';
 import { Badge, Key } from './kit';
 import { type RoomEntry, Rooms } from './Rooms';
 import './screens.css';
-import { saveVisual, tabFraming, VisualEditor, type VisualTab } from './VisualEditor';
+import { saveVisual, tabFraming, usePreviewVisual, VisualEditor, type VisualTab } from './VisualEditor';
 
 interface Props {
   user: { name: string; image: string | null };
@@ -71,6 +71,7 @@ export function Home({ user, nick, torcida, visual, stats, daily, joining, error
   // Rascunho do visual: existe enquanto a aba Visual está aberta; a prévia mostra ele ao vivo.
   const [draft, setDraft] = useState<CharacterVisual | null>(null);
   const [tab, setTab] = useState<VisualTab>('corpo');
+  const preview = usePreviewVisual(draft ?? visual, tab);
   const [saving, setSaving] = useState(false);
   const [visualError, setVisualError] = useState<string | null>(null);
   const [panel, setPanel] = useState<'amigos' | 'controles' | null>(null);
@@ -219,7 +220,7 @@ export function Home({ user, nick, torcida, visual, stats, daily, joining, error
             </div>
           </section>
           <section className="stage vs-stage" aria-label="Prévia do lutador">
-            <CharacterPreview team={torcida.team} visual={draft} framing={tabFraming(tab)} />
+            <CharacterPreview team={torcida.team} visual={preview} framing={tabFraming(tab)} />
             <small>Arraste para girar</small>
           </section>
         </div>

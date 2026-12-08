@@ -1,6 +1,7 @@
 import { type CharacterVisual, clampVisual, randomVisual, unlockLevel, VISUAL_OPTIONS, VISUAL_RANGES, type VisualKey, type VisualRangeKey } from '@torcidas/shared';
 import { api } from '../api';
 import type { Framing } from './CharacterPreview';
+import { useRef } from 'react';
 
 const LABELS: Record<VisualKey, string> = {
   pele: 'Pele',
@@ -33,6 +34,7 @@ const RANGES: Record<VisualRangeKey, { nome: string; valor: (n: number) => strin
   altura: { nome: 'Altura', valor: metros, ends: ['Anão', 'Gigante'] },
   peso: { nome: 'Peso', valor: (n) => faixa(n, ['Magro', 'Normal', 'Fortinho', 'Gordo', 'Obeso']), ends: ['Magro', 'Obeso'] },
   musculo: { nome: 'Músculos', valor: (n) => faixa(n, ['Pouco', 'Médio', 'Forte', 'Marombado']), ends: ['Nenhum', 'Marombado'] },
+  volume: { nome: 'Volume', valor: (n) => faixa(n, ['Discreto', 'Normal', 'Avantajado', 'Lendário']), ends: ['Discreto', 'Lendário'] },
 };
 const ALTURA_PRESETS = [115, 150, 170, 185, 200];
 
@@ -43,10 +45,36 @@ export const VISUAL_TABS = [
   { id: 'rosto', nome: 'Rosto', ranges: [], keys: ['barba', 'corBarba', 'sobrancelha', 'pintura', 'oculos'], frame: 'head' },
   { id: 'cabeca', nome: 'Cabeça', ranges: [], keys: ['chapeu', 'corChapeu'], frame: 'hat' },
   { id: 'cima', nome: 'Cima', ranges: [], keys: ['camisa', 'pescoco', 'extra'], frame: 'body' },
-  { id: 'baixo', nome: 'Baixo', ranges: [], keys: ['baixo', 'corBaixo', 'estampaBaixo', 'meia', 'calcado', 'corTenis'], frame: 'legs' },
+  { id: 'baixo', nome: 'Baixo', ranges: ['volume'], keys: ['baixo', 'corBaixo', 'estampaBaixo', 'meia', 'calcado', 'corTenis'], frame: 'legs' },
   { id: 'maos', nome: 'Mãos', ranges: [], keys: ['mao', 'corMao'], frame: 'hands' },
 ] as const satisfies readonly { id: string; nome: string; ranges: readonly VisualRangeKey[]; keys: readonly VisualKey[]; frame: Framing }[];
 export type VisualTab = (typeof VISUAL_TABS)[number]['id'];
+/**
+ * Visual da prévia do editor: tira o que cobre a peça que se está mexendo (chapéu no cabelo, camisa na
+ * parte de baixo, calçado na meia). Só na prévia; o que se salva é o visual inteiro.
+ */
+export function usePreviewVisual(visual: CharacterVisual, tab: VisualTab): CharacterVisual {
+  const prev = useRef(visual);
+  const touched = useRef<string | null>(null);
+  if (prev.current !== visual) {
+    const changed = (Object.keys(visual) as (keyof CharacterVisual)[]).filter((k) => visual[k] !== prev.current[k]);
+    // Sortear muda tudo de uma vez: aí não esconde nada.
+    touched.current = changed.length === 1 ? changed[0]! : null;
+    prev.current = visual;
+  }
+  const lastTab = useRef(tab);
+  if (lastTab.current !== tab) {
+    lastTab.current = tab;
+    touched.current = null;
+  }
+  const k = touched.current;
+  const out = { ...visual };
+  if (tab === 'cabelo') out.chapeu = 'nenhum';
+  if (tab === 'baixo' && (k === 'baixo' || k === 'corBaixo' || k === 'estampaBaixo' || k === 'volume')) out.camisa = 'semCamisa';
+  if (k === 'meia') out.calcado = 'descalco';
+  return out;
+}
+
 /** Enquadramento da prévia para a aba (perto da peça que se está trocando). */
 export const tabFraming = (tab: VisualTab): Framing => VISUAL_TABS.find((x) => x.id === tab)?.frame ?? 'body';
 

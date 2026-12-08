@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { CharacterPreview } from './CharacterPreview';
 import { Badge, Key } from './kit';
-import { saveVisual as putVisual, tabFraming, VisualEditor, type VisualTab } from './VisualEditor';
+import { saveVisual as putVisual, tabFraming, usePreviewVisual, VisualEditor, type VisualTab } from './VisualEditor';
 
 interface Props {
   user: { name: string; image: string | null };
@@ -55,6 +55,7 @@ export function EscolhaTorcida({ user, initialNick, initialTorcida, initialVisua
   const [step, setStep] = useState<Screen>(startStep === 'visual' ? 'visual' : 'perfil');
   const [visual, setVisual] = useState(initialVisual);
   const [tab, setTab] = useState<VisualTab>('corpo');
+  const preview = usePreviewVisual(visual, tab);
   const [torcidaId, setTorcidaId] = useState(initialTorcida ?? '');
   const [nick, setNick] = useState(initialNick ?? '');
   const [check, setCheck] = useState<Check>({ status: 'idle' });
@@ -242,7 +243,7 @@ export function EscolhaTorcida({ user, initialNick, initialTorcida, initialVisua
               </div>
             </section>
             <section className="stage vs-stage" aria-label="Prévia do lutador">
-              <CharacterPreview team={torcida.team} visual={visual} framing={tabFraming(tab)} />
+              <CharacterPreview team={torcida.team} visual={preview} framing={tabFraming(tab)} />
               <small>Arraste para girar</small>
             </section>
           </div>

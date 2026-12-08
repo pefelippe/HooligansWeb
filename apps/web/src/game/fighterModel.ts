@@ -133,6 +133,8 @@ export interface BodyColors {
   belly: number;
   /** Obesidade (0 a 1, do "gordo" ao "obeso"): barriga caída, pneus, peito, pescoço e braços gordos. */
   fat: number;
+  /** Volume na parte de baixo (0 a 1). */
+  bulge: number;
   /** Corte das peças pintadas (camisa, parte de baixo, meia, calçado): ver outfitFor. */
   outfit: Outfit;
 }
@@ -233,6 +235,9 @@ const SHAPE_GLSL = `{
     // Pescoço grosso (a cabeça não muda).
     float neck = smoothstep(1.44, 1.5, b.y) * (1.0 - smoothstep(1.55, 1.6, b.y));
     d.xz += vec2(b.x, b.z + 0.045) * uFat * 0.55 * neck;
+    // Volume na frente da parte de baixo: só o tecido estufa.
+    float gy = (b.y - 0.84) / 0.06, gx = b.x / 0.06;
+    d.z += uBulge * 0.08 * exp(-gy * gy - gx * gx) * smoothstep(0.0, 0.07, b.z);
     // Pernas em volta do próprio eixo; no obeso as coxas abrem um pouco para não se cruzarem.
     float l = 1.0 - smoothstep(0.9, 1.0, b.y);
     d.xz += vec2(b.x - sx * 0.095, b.z) * (uLegs - 1.0) * l;
@@ -252,7 +257,7 @@ const SHAPE_GLSL = `{
 function shapeVertex(s: THREE.WebGLProgramParametersWithUniforms, u: Record<string, THREE.IUniform>): void {
   Object.assign(s.uniforms, u);
   s.vertexShader = s.vertexShader
-    .replace('#include <common>', '#include <common>\nuniform mat4 uBind, uBindInv;\nuniform float uGirth, uLegs, uBelly, uFat;\nuniform vec2 uArm;')
+    .replace('#include <common>', '#include <common>\nuniform mat4 uBind, uBindInv;\nuniform float uGirth, uLegs, uBelly, uFat, uBulge;\nuniform vec2 uArm;')
     .replace('#include <begin_vertex>', `#include <begin_vertex>\n${SHAPE_GLSL}`);
 }
 
@@ -310,6 +315,7 @@ export function bodyMaterial(c: BodyColors): THREE.MeshToonMaterial {
     uLegs: { value: c.legs },
     uBelly: { value: c.belly },
     uFat: { value: c.fat },
+    uBulge: { value: c.bulge },
     uArm: { value: new THREE.Vector2(1.38, -0.03) },
     uSkin: { value: c.skin },
     uShorts: { value: c.shorts },

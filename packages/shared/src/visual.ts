@@ -205,6 +205,8 @@ export const VISUAL_RANGES = {
   altura: { min: 110, max: 200 },
   peso: { min: 0, max: 100 },
   musculo: { min: 0, max: 100 },
+  /** Volume na parte de baixo (só o tecido estufa; não mostra nada). */
+  volume: { min: 0, max: 100 },
 } as const;
 
 export type VisualKey = keyof typeof VISUAL_OPTIONS;
@@ -239,6 +241,7 @@ export const DEFAULT_VISUAL: CharacterVisual = {
   altura: 175,
   peso: 40,
   musculo: 35,
+  volume: 20,
 };
 
 // Perfis salvos antes dos sliders: corpo e altura eram opções.
