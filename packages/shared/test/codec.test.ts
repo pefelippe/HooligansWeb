@@ -30,6 +30,17 @@ function snapshotAfter(ticks: number) {
 }
 
 describe('snapshot binário', () => {
+  it('posição nas bordas da cidade (±350 × ±180 m) volta com erro de até 1 cm', () => {
+    const msg = snapshotAfter(10);
+    msg.fighters[0]!.pos = { x: 345.67, z: -178.91 };
+    msg.fighters[1]!.pos = { x: -349.99, z: 179.99 };
+    const back = decodeSnapshot(encodeSnapshot(msg))!;
+    expect(Math.abs(back.fighters[0]!.pos.x - 345.67)).toBeLessThanOrEqual(0.01);
+    expect(Math.abs(back.fighters[0]!.pos.z + 178.91)).toBeLessThanOrEqual(0.01);
+    expect(Math.abs(back.fighters[1]!.pos.x + 349.99)).toBeLessThanOrEqual(0.01);
+    expect(Math.abs(back.fighters[1]!.pos.z - 179.99)).toBeLessThanOrEqual(0.01);
+  });
+
   it('ida e volta preserva tudo (posição em cm, ângulo em 1e-4 rad)', () => {
     const msg = snapshotAfter(900);
     const back = decodeSnapshot(encodeSnapshot(msg));

@@ -429,3 +429,10 @@
 .h-score.many .h-team { min-height: 38px; padding-top: 4px; padding-bottom: 4px; }
 .h-score.many .h-team b { font-size: 26px; min-width: 30px; }
 .h-score.many .h-team span { font-size: 13px; }
+
+/* Cidade: 13 dominações. Chips menores, em até duas linhas centradas. */
+.h-points.many { flex-wrap: wrap; justify-content: center; gap: 4px; max-width: min(760px, calc(100vw - 420px)); }
+.h-points.many .h-pt { height: 22px; min-width: 0; padding: 0 6px; }
+.h-points.many .h-pt b { font-size: 11px; }
+/* Do lado direito o nome alinha à direita: sem isto ele não encolhe e passa por cima do placar. */
+.h-team.right .h-team-mid span { max-width: 100%; }

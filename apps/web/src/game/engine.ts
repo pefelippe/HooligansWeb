@@ -17,6 +17,7 @@ import {
   type MatchResult,
   type MatchSnapshotInfo,
   Predictor,
+  sedeFacing,
   segmentBoxHit,
   simSedes,
   type RosterEntry,
@@ -267,7 +268,7 @@ export class GameEngine {
     this.throwFx = new ThrowFx(scene);
     this.points?.dispose();
     this.points = new ControlPoints(scene, this.map, w.team);
-    this.yaw = w.team === 0 ? Math.PI / 2 : -Math.PI / 2;
+    this.yaw = sedeFacing(this.map, w.team);
     this.predictor = new Predictor(w.you, {
       sedes: simSedes(this.map),
       arenaHalfSize: Math.max(this.map.halfW, this.map.halfD),

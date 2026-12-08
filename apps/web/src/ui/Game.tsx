@@ -319,7 +319,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
             );
           })()}
           {hud.match.points.length > 0 && (
-            <div className="h-points" title="Dominação: fique no lugar sem rival de pé. Cada uma vale +1 no placar a cada 10 s.">
+            <div className={`h-points ${hud.match.points.length > 6 ? 'many' : ''}`} title="Dominação: fique no lugar sem rival de pé. Cada uma vale +1 no placar a cada 10 s.">
               {hud.match.points.map((p) => {
                 const rel = (t: TeamSide | null) => (t === null ? 'neutral' : t === team ? 'ally' : 'enemy');
                 const filling = p.capTeam !== null && !(p.owner === p.capTeam && p.progress >= 1);

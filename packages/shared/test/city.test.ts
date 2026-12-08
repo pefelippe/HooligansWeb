@@ -24,6 +24,16 @@ describe('cidade', () => {
     }
   });
 
+  it('cada torcida nasce olhando para o portão grande da própria sede', () => {
+    const m = createMatch('t', 3, 60 * 60, 'briga', 'cidade');
+    for (const t of m.teams) {
+      const f = addPlayer(m, { id: `p${t}`, nick: 'p', team: t, bot: false });
+      const door = m.map.sedes[t]!.doors[0]!.outside;
+      const look = { x: Math.sin(f.facing), z: Math.cos(f.facing) };
+      expect(look.x * (door.x - f.pos.x) + look.z * (door.z - f.pos.z), `time ${t}`).toBeGreaterThan(0);
+    }
+  });
+
   it('dominações com nome, livres no rótulo e alcançáveis pelas ruas a partir das duas sedes', () => {
     for (const seed of SEEDS) {
       const map = generateMap(seed, 'cidade');

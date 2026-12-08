@@ -171,6 +171,11 @@ export function createMatch(id: string, seed: number, durationTicks: number = MA
   };
 }
 
+/** Para onde se olha ao nascer: do fundo do galpão para o portão grande. */
+export function sedeFacing(map: GameMap, team: TeamSide): number {
+  return (-(map.sedes[team]?.side ?? (team === 0 ? -1 : 1)) * Math.PI) / 2;
+}
+
 export function teamCount(m: MatchState, team: TeamSide, filter: (r: RosterEntry) => boolean = () => true): number {
   return Object.values(m.roster).filter((r) => r.team === team && filter(r)).length;
 }
@@ -180,7 +185,7 @@ export function addPlayer(m: MatchState, entry: RosterEntry): Fighter {
   if (existing) return existing;
   m.roster[entry.id] = entry;
   const index = m.sim.fighters.length;
-  const f = createFighter({ id: entry.id, team: entry.team, level: entry.level ?? 1, pos: spawnPoint(m.sim, entry.team, index), facing: entry.team === 0 ? Math.PI / 2 : -Math.PI / 2 });
+  const f = createFighter({ id: entry.id, team: entry.team, level: entry.level ?? 1, pos: spawnPoint(m.sim, entry.team, index), facing: sedeFacing(m.map, entry.team) });
   // Entrar já com a proteção de spawn.
   f.protectedUntil = m.sim.tick + 180;
   m.sim.fighters.push(f);
