@@ -12,6 +12,7 @@
     "models": "node scripts/build-models.mjs"
   },
   "dependencies": {
+    "@pixiv/three-vrm": "^3.6.1",
     "@torcidas/shared": "workspace:*",
     "better-auth": "1.7.7",
     "react": "19.3.1",

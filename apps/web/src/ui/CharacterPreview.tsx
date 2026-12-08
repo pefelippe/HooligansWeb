@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { CharacterView } from '../game/character';
 import { fighterAsset, loadFighterModel } from '../game/fighterModel';
+import { loadVrmModel, vrmAsset } from '../game/vrmFighter';
 
 interface Props {
   team: TeamSide;
@@ -39,11 +40,13 @@ export function CharacterPreview({ team, visual, facing, className, still, frami
   const dragging = useRef<number | null>(null);
   const frame = useRef(BODY);
   frame.current = framing === 'head' ? headFrame(visual.altura) : BODY;
-  const [model, setModel] = useState(() => fighterAsset() !== null);
+  const modelKey = () => (vrmAsset() ? 'vrm' : fighterAsset() ? 'glb' : '');
+  const [model, setModel] = useState(modelKey);
 
   useEffect(() => {
     let live = true;
-    void loadFighterModel().then((a) => live && setModel(a !== null));
+    void loadFighterModel().then(() => live && setModel(modelKey()));
+    void loadVrmModel().then(() => live && setModel(modelKey()));
     return () => {
       live = false;
     };

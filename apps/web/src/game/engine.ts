@@ -26,7 +26,8 @@ import {
 } from '@torcidas/shared';
 import * as THREE from 'three';
 import { CharacterView } from './character';
-import { fighterAsset, loadFighterModel } from './fighterModel';
+import { fighterAsset } from './fighterModel';
+import { loadVrmModel, vrmAsset } from './vrmFighter';
 import { CombatFx, type ComicStyle } from './fx';
 import { ThrowFx } from './throwFx';
 import { ControlPoints, POINT_COLORS } from './points';
@@ -162,7 +163,7 @@ export class GameEngine {
     ticket: string,
     private readonly cb: EngineCallbacks,
   ) {
-    void loadFighterModel();
+    void loadVrmModel(); // carrega o fighter.glb também (os clipes vêm dele)
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.setPixelRatio(QUALITY_LEVELS[0].pixelRatio);
     this.renderer.shadowMap.enabled = true;
@@ -1035,7 +1036,7 @@ export class GameEngine {
       // O primeiro snapshot pode chegar antes do roster: quando o roster chega, remonta com nick e visual.
       const r = this.roster[f.id];
       // O modelo glTF chega depois do primeiro snapshot: quando chega, remonta com ele.
-      const key = `${r?.nick ?? ''}|${r?.visual ? JSON.stringify(r.visual) : ''}|${fighterAsset() ? 'glb' : ''}`;
+      const key = `${r?.nick ?? ''}|${r?.visual ? JSON.stringify(r.visual) : ''}|${vrmAsset() ? 'vrm' : fighterAsset() ? 'glb' : ''}`;
       if (v && this.viewKeys.get(f.id) !== key) {
         this.scene.remove(v.root);
         v.dispose();

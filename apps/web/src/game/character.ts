@@ -14,6 +14,7 @@ import {
 import * as THREE from 'three';
 import { pickAnim } from './fighterAnim';
 import { bodyMaterial, fighterAsset, hairAsset, SkinnedFighter } from './fighterModel';
+import { vrmAsset, VrmFighter } from './vrmFighter';
 import { outlineMaterial, toonMaterial } from './toon';
 
 // Boneco humano procedural com juntas (quadril/joelho, ombro/cotovelo). A pose alvo é
@@ -295,7 +296,7 @@ export class CharacterView {
   private readonly jerseyMat: THREE.MeshToonMaterial;
   private readonly jerseyTex: THREE.CanvasTexture;
   /** Corpo glTF; null = boneco procedural. */
-  private readonly skinned: SkinnedFighter | null;
+  private readonly skinned: SkinnedFighter | VrmFighter | null;
   private readonly allMats: THREE.MeshToonMaterial[] = [];
   private readonly outlines: THREE.Mesh[] = [];
   /** Contorno próprio do boneco glTF: muda de cor para mostrar armadura e contra-golpe. */
@@ -378,7 +379,28 @@ export class CharacterView {
     // Regata: ombro e braço de fora (pele) em vez da manga da camisa.
     const sleeve = v.camisa === 'regata' ? skin : this.shirtMat;
 
-    if (asset) {
+    const vrm = asset ? vrmAsset() : null;
+    if (vrm) {
+      // Lutador anime (VRoid): cabelo, rosto e roupa vêm do modelo; o time pinta a camisa.
+      const sk = new VrmFighter(vrm, this.shirtColor);
+      this.skinned = sk;
+      sk.mount('spine_03', this.vest, sk.restPos('spine_03').add(new THREE.Vector3(0, 0.0, 0.02)), new THREE.Quaternion());
+      const vestMat = mat(0x3d4630);
+      this.allMats.push(vestMat);
+      const vest = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.18, 0.4, 14), vestMat);
+      vest.scale.z = 0.72;
+      vest.castShadow = true;
+      this.vest.add(vest);
+      this.vest.visible = false;
+      sk.bone('hand_r')?.add(this.handR);
+      this.handR.position.copy(GRIP_HOLE);
+      this.grip.matrixAutoUpdate = false;
+      this.grip.add(this.weapon);
+      this.root.add(this.grip);
+      this.root.add(this.yawG);
+      this.yawG.add(sk.object);
+      this.yawG.scale.setScalar(scale);
+    } else if (asset) {
       this.outlineBase = allied ? OUTLINE_ALLY.color.getHex() : OUTLINE_ENEMY.color.getHex();
       this.outlineMat = outlineMaterial(this.outlineBase, true);
       // Tronco, pernas e barriga são moldados no shader do corpo; o boneco em si não alarga
@@ -1519,6 +1541,8 @@ export class CharacterView {
     const k = 1 - Math.exp(-dt * 18);
     this.browTilt += (tilt - this.browTilt) * k;
     this.browLift += (lift - this.browLift) * k;
+    if (this.skinned instanceof VrmFighter)
+      this.skinned.setMood(s === 'attack' || s === 'charging' || s === 'shout' ? 'angry' : hurt ? 'surprised' : s === 'downed' || s === 'ko' || s === 'dead' ? 'sad' : 'neutral');
     for (const b of this.brows) {
       b.mesh.rotation.z = b.side * (this.browTilt + this.browBase);
       b.mesh.position.y = this.browLift;
