@@ -1,7 +1,7 @@
 import { type LobbyClientMessage, type LobbyServerMessage, PROTOCOL_VERSION, type RoomInfo, type TeamSide, TORCIDAS } from '@torcidas/shared';
 import { useEffect, useRef, useState } from 'react';
 import { Game } from './Game';
-import { inkOn } from './kit';
+import { Badge, Key } from './kit';
 import './screens.css';
 
 interface Props {
@@ -100,7 +100,6 @@ export function Lobby({ ticket, serverUrl, onLeave }: Props) {
     }
   }
 
-  const myTeam = room.players.find((p) => p.id === you)?.team;
   const team = (t: TeamSide) => {
     const torcida = TORCIDAS[t];
     const players = room.players.filter((p) => p.team === t);
@@ -108,20 +107,20 @@ export function Lobby({ ticket, serverUrl, onLeave }: Props) {
     const max = room.tamanho - players.length;
     const open = Math.max(0, room.tamanho - players.length - bots);
     return (
-      <section key={t} className={`lb-team ${t === myTeam ? 'mine' : ''}`} style={{ ['--c1' as string]: torcida.cores[0], ['--on' as string]: inkOn(torcida.cores[0]) }}>
+      <section key={t} className="lb-team" aria-label={torcida.nome}>
         <header>
+          <Badge torcida={torcida} size={44} />
           <b>{torcida.nome}</b>
           <small>
-            {players.length + bots}/{room.tamanho}
+            {players.length + bots} / {room.tamanho}
           </small>
         </header>
         <ul>
           {players.map((p) => (
-            <li key={p.id}>
-              <i className="avatar" />
+            <li key={p.id} className={p.id === you ? 'me' : ''}>
               <b>{p.nick}</b>
               {p.id === room.liderId && <em className="lb-tag">Líder</em>}
-              {p.id === you && <em className="lb-tag plain">Você</em>}
+              {p.id === you && <em className="lb-tag">Você</em>}
               {isLeader && p.id !== you && (
                 <button className="ghost danger" aria-label={`Expulsar ${p.nick}`} onClick={() => send({ t: 'kick', userId: p.id })}>
                   Expulsar
@@ -129,10 +128,14 @@ export function Lobby({ ticket, serverUrl, onLeave }: Props) {
               )}
             </li>
           ))}
+          {bots > 0 && (
+            <li className="empty">
+              <span>{bots === 1 ? '1 bot' : `${bots} bots`}</span>
+            </li>
+          )}
           {open > 0 && (
             <li className="empty">
-              <i className="avatar" />
-              {open === 1 ? '1 vaga livre' : `${open} vagas livres`}
+              <span>{open === 1 ? '1 vaga livre' : `${open} vagas livres`}</span>
             </li>
           )}
         </ul>
@@ -162,19 +165,16 @@ export function Lobby({ ticket, serverUrl, onLeave }: Props) {
   };
 
   return (
-    <main className="screen lb">
-      <header className="lb-head">
-        <div>
-          <button className="ghost" onClick={leave}>
-            ← Sair da sala
-          </button>
-          <h1>{room.nome}</h1>
-        </div>
+    <main className="screen lb" tabIndex={-1} ref={(el) => el?.focus({ preventScroll: true })} onKeyDown={(e) => e.key === 'Escape' && !(e.target instanceof HTMLInputElement) && leave()}>
+      <header className="topbar">
+        <button className="ghost" data-sound="back" onClick={leave}>
+          <Key>Esc</Key> Sair da sala
+        </button>
+        <h1>{room.nome}</h1>
         <div className="lb-code">
+          Código
           <b>{room.code}</b>
-          <button className="dark" onClick={copyLink}>
-            {copied ? 'Link copiado!' : 'Copiar convite'}
-          </button>
+          <button onClick={copyLink}>{copied ? 'Link copiado!' : 'Copiar convite'}</button>
           {'share' in navigator && (
             <button className="ghost" onClick={() => void shareLink()}>
               Compartilhar
@@ -194,9 +194,15 @@ export function Lobby({ ticket, serverUrl, onLeave }: Props) {
         )}
       </div>
 
-      <div className="lb-teams">{([0, 1] as const).map(team)}</div>
+      <div className="lb-teams">
+        {team(0)}
+        <div className="lb-vs" aria-hidden="true">
+          ×
+        </div>
+        {team(1)}
+      </div>
 
-      <footer className="lb-foot">
+      <footer className="footbar lb-foot">
         {toast && (
           <p className="err" role="alert">
             {toast}
@@ -204,20 +210,20 @@ export function Lobby({ ticket, serverUrl, onLeave }: Props) {
         )}
         {room.fase === 'playing' ? (
           <>
-            <span className="hint">Partida em andamento</span>
+            <span>Partida em andamento</span>
             <button className="btn-go" onClick={() => send({ t: 'rejoin' })}>
               Voltar ao jogo
             </button>
           </>
         ) : isLeader ? (
           <>
-            <span className="hint">Vaga livre fica vazia na partida: use os bots para completar</span>
+            <span>Vaga livre fica vazia na partida: use os bots para completar</span>
             <button className="btn-go" onClick={() => send({ t: 'start' })}>
-              Começar
+              Começar partida
             </button>
           </>
         ) : (
-          <span className="hint">Esperando o líder começar…</span>
+          <span>Esperando o líder começar…</span>
         )}
       </footer>
     </main>

@@ -59,18 +59,20 @@ export function VisualEditor({ visual, onChange, tab, onTab }: Props) {
   const t = VISUAL_TABS.find((x) => x.id === tab)!;
   return (
     <div className="ve">
-      <div className="ve-bar">
-        <div className="seg" role="tablist" aria-label="Partes do visual">
-          {VISUAL_TABS.map((x) => (
-            <button key={x.id} type="button" role="tab" aria-selected={x.id === tab} className={x.id === tab ? 'on' : ''} onClick={() => onTab(x.id)}>
-              {x.nome}
-            </button>
-          ))}
-        </div>
-        <button type="button" onClick={() => onChange(randomVisual(Math.floor(Math.random() * 2 ** 31)))}>
-          Aleatório
-        </button>
+      <div className="ve-tabs" role="tablist" aria-label="Partes do visual" aria-orientation="vertical">
+        {VISUAL_TABS.map((x) => (
+          <button key={x.id} type="button" role="tab" aria-selected={x.id === tab} className={`slant ${x.id === tab ? 'on' : ''}`} onClick={() => onTab(x.id)}>
+            {x.nome}
+          </button>
+        ))}
       </div>
+      <div className="ve-main">
+        <div className="ve-head">
+          <h2>{t.nome}</h2>
+          <button type="button" className="slant" onClick={() => onChange(randomVisual(Math.floor(Math.random() * 2 ** 31)))}>
+            Sortear
+          </button>
+        </div>
       <div className="ve-scroll">
         {t.ranges.map((k) => {
           const r = RANGES[k];
@@ -110,7 +112,7 @@ export function VisualEditor({ visual, onChange, tab, onTab }: Props) {
         {t.keys.map((k) => (
           <fieldset key={k} className="vopt">
             <legend>{LABELS[k]}</legend>
-            <div className="vchoices">
+            <div className={`vchoices ${VISUAL_OPTIONS[k].every((o) => 'cor' in o) ? 'colors' : ''}`}>
               {VISUAL_OPTIONS[k].map((o) => {
                 const on = visual[k] === o.id;
                 const pick = () => onChange({ ...visual, [k]: o.id });
@@ -126,7 +128,8 @@ export function VisualEditor({ visual, onChange, tab, onTab }: Props) {
           </fieldset>
         ))}
       </div>
-      <p className="vnote">Só visual: altura e peso não mudam alcance, velocidade nem área de acerto.</p>
+        <p className="vnote">Só visual: altura e peso não mudam alcance, velocidade nem área de acerto.</p>
+      </div>
     </div>
   );
 }

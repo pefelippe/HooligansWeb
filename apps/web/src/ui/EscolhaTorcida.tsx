@@ -8,7 +8,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { CharacterPreview } from './CharacterPreview';
-import { Crest } from './kit';
+import { Badge, Key } from './kit';
 import { saveVisual as putVisual, tabFraming, VisualEditor, type VisualTab } from './VisualEditor';
 
 interface Props {
@@ -35,6 +35,8 @@ const NICK_ERRORS: Record<string, string> = {
 };
 
 type Step = 'torcida' | 'nick' | 'visual';
+/** Torcida e nick ficam na mesma tela; o visual é a segunda. */
+type Screen = 'perfil' | 'visual';
 
 type Check =
   | { status: 'idle' | 'checking' | 'ok' }
@@ -48,7 +50,7 @@ interface CheckResult {
 }
 
 export function EscolhaTorcida({ user, initialNick, initialTorcida, initialVisual, startStep, onSaved, onCancel, notice }: Props) {
-  const [step, setStep] = useState<Step>(startStep ?? (initialTorcida ? 'nick' : 'torcida'));
+  const [step, setStep] = useState<Screen>(startStep === 'visual' ? 'visual' : 'perfil');
   const [visual, setVisual] = useState(initialVisual);
   const [tab, setTab] = useState<VisualTab>('corpo');
   const [torcidaId, setTorcidaId] = useState(initialTorcida ?? '');
@@ -81,11 +83,6 @@ export function EscolhaTorcida({ user, initialNick, initialTorcida, initialVisua
     };
   }, [nick]);
 
-  function pickTorcida(id: string) {
-    setTorcidaId(id);
-    setStep('nick');
-  }
-
   async function save() {
     if (!torcida || check.status !== 'ok' || saving) return;
     setSaveError(null);
@@ -115,72 +112,55 @@ export function EscolhaTorcida({ user, initialNick, initialTorcida, initialVisua
     else onSaved();
   }
 
-  const stepNum = step === 'torcida' ? 1 : step === 'nick' ? 2 : 3;
   const error = (saveError ?? notice) && (
     <p className="err" role="alert">
       {saveError ?? notice}
     </p>
   );
+  const rivais = torcida?.rivais.map((id) => getTorcida(id)?.nome).filter(Boolean).join(', ');
   return (
-    <main className={`screen ob ${step === 'visual' ? 'hm-editing' : ''}`}>
-      <span className="ob-step">
-        {onCancel ? 'Editar perfil' : `Fala, ${firstName}!`} · {stepNum} de 3
-      </span>
+    <main className="screen ob">
+      <header className="ob-top">
+        <span className="brand">Torcidas</span>
+        <span>
+          {onCancel ? 'Editar perfil' : `Fala, ${firstName}!`} · Passo {step === 'perfil' ? 1 : 2} de 2{onCancel ? '' : ' · Dá para trocar depois.'}
+        </span>
+      </header>
 
-      {step === 'torcida' ? (
-        <>
-          <h1>Escolha sua torcida</h1>
-          <section className="ob-pick" role="radiogroup" aria-label="Torcida">
-            {TORCIDAS.map((t) => (
-              <button
-                key={t.id}
-                role="radio"
-                aria-checked={t.id === torcidaId}
-                className={`ob-team ${t.id === torcidaId ? 'on' : ''}`}
-                style={{ '--c1': t.cores[0], '--c2': t.cores[1] } as React.CSSProperties}
-                onClick={() => pickTorcida(t.id)}
-              >
-                <span className="flag">
-                  <Crest torcida={t} size={80} />
-                </span>
-                <span className="info">
+      {step === 'perfil' ? (
+        <div className="ob-body">
+          <section className="ob-list">
+            <h1>
+              Escolha sua
+              <br />
+              torcida
+            </h1>
+            <div className="ob-teams" role="radiogroup" aria-label="Torcida">
+              {TORCIDAS.map((t) => (
+                <button key={t.id} role="radio" aria-checked={t.id === torcidaId} className={`slant ob-team ${t.id === torcidaId ? 'on' : ''}`} onClick={() => setTorcidaId(t.id)}>
+                  <Badge torcida={t} size={48} />
                   <span>
                     <b>{t.nome}</b>
                     <small>
-                      {t.cidade} · nasce na {t.sede}
+                      {t.cidade} · {t.uf}
                     </small>
                   </span>
-                  <i className="tick" />
-                </span>
-              </button>
-            ))}
-          </section>
-          <p className="hint">Você só enfrenta a torcida rival.</p>
-          {onCancel && (
-            <button className="ghost" onClick={onCancel}>
-              Cancelar
-            </button>
-          )}
-        </>
-      ) : step === 'nick' ? (
-        torcida && (
-          <>
-            <h1>Seu nick</h1>
-            <section className="card ob-card">
-              <div className="ob-chosen">
-                <Crest torcida={torcida} size={40} />
-                <div>
-                  <span className="label">Sua torcida</span>
-                  <b>{torcida.nome}</b>
-                </div>
-                <button className="ghost" onClick={() => setStep('torcida')}>
-                  Trocar
                 </button>
-              </div>
+              ))}
+            </div>
+            <p className="hint">Você só enfrenta a torcida rival.</p>
+          </section>
 
+          <section className="stage" aria-label="Prévia do lutador">
+            <CharacterPreview team={torcida?.team ?? 0} visual={visual} />
+            <small>Arraste para girar</small>
+          </section>
+
+          <section className="ob-side">
+            <div className="card">
               <label className="ob-field">
-                <span className="label">
-                  Nick · {[...nick].length}/{NICK_MAX}
+                <span>
+                  Seu nick · {[...nick].length}/{NICK_MAX}
                 </span>
                 <input
                   autoFocus
@@ -195,7 +175,6 @@ export function EscolhaTorcida({ user, initialNick, initialTorcida, initialVisua
                   onKeyDown={(e) => e.key === 'Enter' && void save()}
                 />
               </label>
-
               <div id="nick-status" className={`nick-status ${check.status}`} aria-live="polite">
                 {check.status === 'idle' && '3 a 16 caracteres: letras, números, ponto, hífen e _'}
                 {check.status === 'checking' && 'Conferindo…'}
@@ -205,43 +184,53 @@ export function EscolhaTorcida({ user, initialNick, initialTorcida, initialVisua
               {check.status === 'error' && check.suggestions.length > 0 && (
                 <div className="suggestions">
                   <small className="hint">Que tal:</small>
-                  {check.suggestions.map((s) => (
-                    <button key={s} onClick={() => setNick(s)}>
-                      {s}
+                  {check.suggestions.map((sug) => (
+                    <button key={sug} onClick={() => setNick(sug)}>
+                      {sug}
                     </button>
                   ))}
                 </div>
               )}
-
-              {error}
-              <div className="ob-row">
-                {onCancel && (
-                  <button className="ghost" onClick={onCancel}>
-                    Cancelar
-                  </button>
-                )}
-                <button className="btn-go" disabled={check.status !== 'ok' || saving} onClick={save}>
-                  {saving ? 'Salvando…' : onCancel ? 'Salvar' : 'Continuar'}
+            </div>
+            {torcida && (
+              <dl className="panel ob-info">
+                <dt>
+                  <b>Sede</b>
+                </dt>
+                <dd>
+                  <span>{torcida.sede}</span>
+                </dd>
+                <dt>
+                  <b>Rival</b>
+                </dt>
+                <dd>
+                  <span>{rivais}</span>
+                </dd>
+              </dl>
+            )}
+            {error}
+            <div className="ob-row">
+              {onCancel && (
+                <button className="ghost" data-sound="back" onClick={onCancel}>
+                  Cancelar
                 </button>
-              </div>
-              {!onCancel && <small className="hint">Dá para trocar depois.</small>}
-            </section>
-          </>
-        )
+              )}
+              <button className="btn-go" disabled={!torcida || check.status !== 'ok' || saving} onClick={save}>
+                {saving ? 'Salvando…' : onCancel ? 'Salvar' : 'Continuar'}
+                <Key>Enter</Key>
+              </button>
+            </div>
+          </section>
+        </div>
       ) : (
         torcida && (
           <div className="vs-layout">
-            <section className="vs-stage" aria-label="Prévia do lutador">
-              <CharacterPreview team={torcida.team} visual={visual} framing={tabFraming(tab)} />
-              <small>Arraste para girar</small>
-            </section>
             <section className="vs-panel" aria-label="Opções do visual">
-              <h1>Seu visual</h1>
               <VisualEditor visual={visual} onChange={setVisual} tab={tab} onTab={setTab} />
               {error}
               <div className="vs-actions">
                 {onCancel && (
-                  <button className="ghost" onClick={onCancel}>
+                  <button className="ghost" data-sound="back" onClick={onCancel}>
                     Cancelar
                   </button>
                 )}
@@ -249,6 +238,10 @@ export function EscolhaTorcida({ user, initialNick, initialTorcida, initialVisua
                   {saving ? 'Salvando…' : onCancel ? 'Salvar' : 'Entrar na torcida'}
                 </button>
               </div>
+            </section>
+            <section className="stage vs-stage" aria-label="Prévia do lutador">
+              <CharacterPreview team={torcida.team} visual={visual} framing={tabFraming(tab)} />
+              <small>Arraste para girar</small>
             </section>
           </div>
         )

@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { TORCIDAS } from '@torcidas/shared';
+import { Fragment, useEffect, useState } from 'react';
 import { authClient } from '../api';
-import { GoogleButton } from './kit';
+import { GoogleButton, initialsOf, inkOn } from './kit';
 import './screens.css';
 
 // O Google volta para cá; em caso de erro o Better Auth acrescenta ?error=<código>.
@@ -35,19 +36,36 @@ export function Login({ initialError }: { initialError: string | null }) {
 
   return (
     <main className="screen ln">
-      <div className="ln-center">
-        <h1 className="plaque">Torcidas</h1>
-        <p>Briga de torcida, 10 contra 10.</p>
-        <GoogleButton onClick={login} disabled={redirecting}>
-          {redirecting ? 'Abrindo o Google…' : 'Entrar com Google'}
-        </GoogleButton>
-        {error && (
-          <p className="err" role="alert">
-            {error}
-          </p>
-        )}
-        <small>Usamos só o seu nome e a sua foto do Google. Nada é postado na sua conta.</small>
-      </div>
+      <section className="ln-side">
+        <span className="ln-tag">Temporada 1 · Fortaleza</span>
+        <h1 className="ln-title">Torcidas</h1>
+        <p>Briga de torcida, 10 contra 10. Domine as praças e derrube o rival.</p>
+        <div className="ln-go">
+          <GoogleButton onClick={login} disabled={redirecting}>
+            {redirecting ? 'Abrindo o Google…' : 'Entrar com Google'}
+          </GoogleButton>
+          {error && (
+            <p className="err" role="alert">
+              {error}
+            </p>
+          )}
+          <small>Usamos só o seu nome e a sua foto do Google. Nada é postado na sua conta.</small>
+        </div>
+      </section>
+      <section className="ln-art" aria-hidden="true">
+        <div className="ln-cards">
+          {TORCIDAS.map((t, i) => (
+            <Fragment key={t.id}>
+              {i > 0 && <i>×</i>}
+              <figure className="ln-crest">
+                <b style={{ background: t.cores[0], color: inkOn(t.cores[0]), borderColor: t.cores[1] }}>{initialsOf(t)}</b>
+                <figcaption>{t.nome}</figcaption>
+              </figure>
+            </Fragment>
+          ))}
+        </div>
+        <div className="ln-banner">O clássico é na rua</div>
+      </section>
     </main>
   );
 }

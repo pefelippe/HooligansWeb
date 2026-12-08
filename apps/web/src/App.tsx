@@ -7,6 +7,7 @@ import { Game } from './ui/Game';
 import { Home } from './ui/Home';
 import { Lobby } from './ui/Lobby';
 import { Login } from './ui/Login';
+import { useMenuSounds } from './ui/menuSound';
 import { type RoomEntry, roomError } from './ui/Rooms';
 
 interface Me {
@@ -56,6 +57,7 @@ function takeLoginError(): string | null {
 }
 
 export function App() {
+  useMenuSounds();
   // undefined: carregando; null: sem sessão (tela de login).
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   /** Editando o perfil: abre na etapa do nick (Editar) ou do visual (Visual). */
@@ -201,6 +203,11 @@ export function App() {
       joining={joining}
       error={error}
       onPlay={play}
+      onCancelPlay={() => {
+        playRun.current++;
+        setJoining(false);
+        setError(null);
+      }}
       onEdit={setEditing}
       onVisualSaved={load}
       onSignOut={signOut}

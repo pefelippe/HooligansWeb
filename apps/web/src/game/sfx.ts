@@ -28,7 +28,10 @@ export type SoundName =
   | 'weaponBreak'
   | 'gunshot'
   | 'explosion'
-  | 'firework';
+  | 'firework'
+  | 'uiMove'
+  | 'uiOk'
+  | 'uiBack';
 
 export interface SoundOpts {
   volume?: number;
@@ -294,6 +297,21 @@ export function playSound(name: SoundName, o: SoundOpts = {}): void {
     case 'buy':
       tone(a, d, t, 0.08, 'square', 1200, 1200, 0.08);
       tone(a, d, t + 0.08, 0.15, 'square', 1800, 1800, 0.08);
+      break;
+    case 'uiMove':
+      // Menu: tique seco ao passar por uma opção.
+      burst(a, d, t, 0.025, 'bandpass', 3200, 0.12, 3);
+      tone(a, d, t, 0.03, 'square', 1500, 1300, 0.025);
+      break;
+    case 'uiOk':
+      // Confirmar: estalo com batida grave, como pisão na arquibancada.
+      tone(a, d, t, 0.09, 'sine', 180, 70, 0.4);
+      burst(a, d, t, 0.05, 'bandpass', 1800, 0.35, 1.2);
+      tone(a, d, t + 0.03, 0.08, 'square', 900, 1400, 0.05);
+      break;
+    case 'uiBack':
+      tone(a, d, t, 0.08, 'triangle', 700, 380, 0.1);
+      burst(a, d, t, 0.03, 'bandpass', 2000, 0.1, 2);
       break;
     case 'deny':
       tone(a, d, t, 0.2, 'square', 200, 150, 0.08);

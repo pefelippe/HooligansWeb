@@ -28,6 +28,18 @@ export function Crest({ torcida, size = 40 }: { torcida: Torcida; size?: number 
   );
 }
 
+/** Escudo quadrado das telas de menu: cor principal, faixa na secundária e as iniciais. */
+export function Badge({ torcida, size = 44 }: { torcida: Torcida; size?: number }) {
+  const [a, b] = torcida.cores;
+  return (
+    <span className="badge" aria-hidden="true" style={{ width: size, height: size, fontSize: size * 0.42, background: a, color: inkOn(a), borderBottomColor: b, borderBottomWidth: Math.max(4, Math.round(size / 8)) }}>
+      {INITIALS[torcida.id] ?? torcida.nome.slice(0, 2)}
+    </span>
+  );
+}
+
+export const initialsOf = (t: Torcida) => INITIALS[t.id] ?? t.nome.slice(0, 2);
+
 /** Cor clara da torcida para luzes e faixas (o preto da Cearalove sumiria no fundo escuro). */
 export function teamGlow(t: Torcida): string {
   const [a, b] = t.cores;

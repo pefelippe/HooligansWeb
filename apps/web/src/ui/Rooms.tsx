@@ -24,7 +24,6 @@ export const roomError = (code: string) => ERRORS[code] ?? code;
 /** Home: salas públicas, criar sala e entrar com código. */
 export function Rooms({ onEnter }: { onEnter: (r: RoomEntry) => void }) {
   const [list, setList] = useState<RoomSummary[] | null>(null);
-  const [creating, setCreating] = useState(false);
   const [nome, setNome] = useState('');
   const [publica, setPublica] = useState(true);
   const [tamanho, setTamanho] = useState<MatchSize>(ROOM.defaultSize);
@@ -61,29 +60,34 @@ export function Rooms({ onEnter }: { onEnter: (r: RoomEntry) => void }) {
 
   return (
     <section className="rooms">
-      <form
-        className="room-code"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void go('/rooms/join', { code });
-        }}
-      >
-        <input value={code} maxLength={6} placeholder="CÓDIGO" aria-label="Código da sala" spellCheck={false} onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} />
-        <button className="dark" disabled={busy || code.length < 6}>
-          Entrar
-        </button>
-      </form>
-
-      {creating ? (
+      <div>
         <form
-          className="room-create"
+          className="card room-join"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void go('/rooms/join', { code });
+          }}
+        >
+          <b className="panel-title">Entrar com código</b>
+          <label className="hint" htmlFor="room-code">
+            O líder da sala vê o código no topo do lobby.
+          </label>
+          <div className="room-code">
+            <input id="room-code" value={code} maxLength={6} placeholder="CÓDIGO" spellCheck={false} onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} />
+            <button disabled={busy || code.length < 6}>Entrar</button>
+          </div>
+        </form>
+
+        <form
+          className="panel room-create"
           onSubmit={(e) => {
             e.preventDefault();
             void go('/rooms', { nome, publica, tamanho });
           }}
         >
-          <label className="ob-field">
-            <span className="label">Nome da sala</span>
+          <b className="panel-title">Criar sala</b>
+          <label className="room-name">
+            <span className="hint">Nome da sala</span>
             <input value={nome} maxLength={ROOM.nameMax} placeholder="ex.: Clássico da firma" onChange={(e) => setNome(e.target.value)} />
           </label>
           <div className="seg" role="radiogroup" aria-label="Visibilidade">
@@ -91,7 +95,7 @@ export function Rooms({ onEnter }: { onEnter: (r: RoomEntry) => void }) {
               Pública
             </button>
             <button type="button" role="radio" aria-checked={!publica} className={!publica ? 'on' : ''} onClick={() => setPublica(false)}>
-              Privada
+              Só com código
             </button>
           </div>
           <div className="seg" role="radiogroup" aria-label="Tamanho da partida">
@@ -108,38 +112,43 @@ export function Rooms({ onEnter }: { onEnter: (r: RoomEntry) => void }) {
           <button className="btn-go" disabled={busy}>
             Criar sala
           </button>
-          <button type="button" className="ghost" onClick={() => setCreating(false)}>
-            Cancelar
-          </button>
         </form>
-      ) : (
-        <button onClick={() => setCreating(true)}>+ Criar sala</button>
-      )}
 
-      {error && (
-        <p className="err" role="alert">
-          {error}
-        </p>
-      )}
+        {error && (
+          <p className="err" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
 
-      <span className="label">Salas abertas</span>
-      <ul className="room-list">
-        {list === null && <li className="empty">Carregando…</li>}
-        {list?.length === 0 && <li className="empty">Nenhuma sala pública agora. Crie uma!</li>}
-        {list?.map((r) => (
-          <li key={r.code}>
-            <div>
-              <b>{r.nome}</b>
-              <small>
-                {r.tamanho}×{r.tamanho} · {r.lider} · {r.total}/{r.tamanho * 2} · {r.fase === 'playing' ? 'em partida' : 'no lobby'}
-              </small>
-            </div>
-            <button className="dark" disabled={busy} onClick={() => void go('/rooms/join', { code: r.code })}>
-              Entrar
-            </button>
-          </li>
-        ))}
-      </ul>
+      <div>
+        <div className="ve-head">
+          <h2 className="panel-title">Salas abertas</h2>
+          <small className="hint">atualiza sozinho</small>
+        </div>
+        <ul className="room-list">
+          {list === null && <li className="empty">Carregando…</li>}
+          {list?.length === 0 && <li className="empty">Nenhuma sala pública agora. Crie uma!</li>}
+          {list?.map((r) => (
+            <li key={r.code}>
+              <button disabled={busy} aria-label={`Entrar na sala ${r.nome}`} onClick={() => void go('/rooms/join', { code: r.code })}>
+                <span>
+                  <b>{r.nome}</b>
+                  <small>líder {r.lider}</small>
+                </span>
+                <small>
+                  {r.tamanho}×{r.tamanho}
+                </small>
+                <span className="room-n">
+                  {r.total}
+                  <small> / {r.tamanho * 2}</small>
+                </span>
+                <span className={`room-st ${r.fase === 'playing' ? 'playing' : ''}`}>{r.fase === 'playing' ? 'Em jogo' : 'No lobby'}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
     </section>
   );
 }
