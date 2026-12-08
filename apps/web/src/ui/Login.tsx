@@ -38,8 +38,10 @@ export function Login({ initialError }: { initialError: string | null }) {
     <main className="screen ln">
       <section className="ln-side">
         <span className="ln-tag">Temporada 1 · Fortaleza</span>
-        <h1 className="ln-title">Torcidas</h1>
-        <p>Briga de torcida, 10 contra 10. Domine as praças e derrube o rival.</p>
+        <h1 className="ln-title">
+          <small>Briga de</small> Torcidas
+        </h1>
+        <p>Torcida contra torcida pelas ruas de Fortaleza. Domine os pontos da cidade e derrube o rival.</p>
         <div className="ln-go">
           <GoogleButton onClick={login} disabled={redirecting}>
             {redirecting ? 'Abrindo o Google…' : 'Entrar com Google'}

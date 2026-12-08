@@ -169,7 +169,7 @@ export function Home({ user, nick, torcida, visual, stats, daily, joining, error
   return (
     <main className="screen hm" onKeyDown={onKey} tabIndex={-1} ref={focusOnMount}>
       <header className="topbar">
-        <span className="brand">Torcidas</span>
+        <span className="brand">Briga de Torcidas</span>
         <Key>Q</Key>
         <nav className="hm-tabs" aria-label="Seções">
           {HOME_TABS.map(([id, nome]) => (
