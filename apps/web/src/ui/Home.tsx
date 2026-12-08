@@ -295,7 +295,7 @@ export function Home({ user, nick, torcida, visual, stats, daily, joining, error
                 <Badge torcida={rival} size={64} />
               </span>
               <h2>Clássico</h2>
-              <small>10 contra 10 · domine as praças A, B e C</small>
+              <small>10 contra 10 · domine os pontos do mapa</small>
             </div>
             <button className="slant on go" onClick={onPlay} disabled={joining}>
               {joining ? 'Procurando…' : 'Partida rápida'}

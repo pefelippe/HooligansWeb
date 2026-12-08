@@ -85,13 +85,13 @@ const summary = {
   hasSelf: last?.t === 'snapshot' && !!last.self && last.self.id === (welcome?.t === 'welcome' ? welcome.you : ''),
   ackSeq: last?.t === 'snapshot' ? last.ackSeq : 0,
   // Pontos de controle e respawn crescente vêm no snapshot.
-  points: last?.t === 'snapshot' ? last.match.points.map((p) => p.id).join('') : '',
+  points: last?.t === 'snapshot' ? last.match.points.map((p) => p.id).join(',') : '',
   respawnTicks: last?.t === 'snapshot' ? last.match.respawnTicks : 0,
 };
 console.log(summary);
 a.ws.close();
 b.ws.close();
 const ok =
-  summary.sameMatch && summary.welcome === 'welcome' && summary.rosterSize === 20 && summary.humans >= 2 && summary.snapshots > 60 && summary.buy === true && summary.weapon === 'soqueira' && Number(summary.movedX) > 3 && endedOk !== false && summary.hasSelf && summary.ackSeq > 100 && summary.points === 'ABC' && summary.respawnTicks >= 300;
+  summary.sameMatch && summary.welcome === 'welcome' && summary.rosterSize === 20 && summary.humans >= 2 && summary.snapshots > 60 && summary.buy === true && summary.weapon === 'soqueira' && Number(summary.movedX) > 3 && endedOk !== false && summary.hasSelf && summary.ackSeq > 100 && summary.points.split(',').length >= 3 && summary.respawnTicks >= 300;
 console.log(ok ? 'SMOKE OK' : 'SMOKE FALHOU');
 process.exit(ok ? 0 : 1);

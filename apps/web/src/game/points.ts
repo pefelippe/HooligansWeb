@@ -1,44 +1,54 @@
-import type { GameMap, MatchSnapshotInfo, TeamSide } from '@torcidas/shared';
+import type { ControlPointDef, GameMap, MatchSnapshotInfo, TeamSide } from '@torcidas/shared';
 import * as THREE from 'three';
 
-// Praças no mundo: piso tingido pelo dono, anel de progresso da captura, letra flutuante e luz.
-// Só a praça quente acende; as frias ficam apagadas e a próxima pisca no aviso.
-// Cores relativas a você: aliado azul, rival vermelho, neutro cinza.
+// Dominações no mundo: o chão do lugar tingido pelo dono, borda na forma do lugar, barra de captura
+// ao longo da borda e o nome flutuando. Sem luz própria (com muitas dominações, cada luz pesa em todo
+// material do mapa). Cores relativas a você: aliado azul, rival vermelho, neutro cinza.
 
 export const POINT_COLORS = { ally: '#4dabf7', enemy: '#ff4d5e', neutral: '#c9ced6' } as const;
 
 type PointInfo = MatchSnapshotInfo['points'][number];
 
+const BORDER = 0.3;
+
 interface PointView {
-  floor: THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>;
-  border: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
-  progress: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
-  letter: THREE.Sprite;
-  light: THREE.PointLight;
-  radius: number;
-  /** Progresso desenhado (quantizado), para só refazer a geometria quando muda. */
-  drawn: number;
+  group: THREE.Group;
+  floorMat: THREE.MeshBasicMaterial;
+  borderMat: THREE.MeshBasicMaterial;
+  /** Barra de captura: tiras sobre a borda, reveladas em ordem (fração do perímetro). */
+  bar: { mesh: THREE.Mesh; from: number; len: number; horiz: boolean; x: number; z: number }[];
+  barMat: THREE.MeshBasicMaterial;
+  perimeter: number;
+  label: THREE.Sprite;
 }
 
-function letterSprite(text: string): THREE.Sprite {
+function nameSprite(text: string): THREE.Sprite {
   const c = document.createElement('canvas');
-  c.width = c.height = 128;
+  c.width = 512;
+  c.height = 96;
   const g = c.getContext('2d');
   if (g) {
-    g.font = '800 96px "Barlow Condensed", Inter, sans-serif';
+    g.font = '800 64px "Barlow Condensed", Inter, sans-serif';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.lineWidth = 10;
-    g.strokeStyle = 'rgba(0,0,0,0.8)';
-    g.strokeText(text, 64, 70);
+    g.strokeStyle = 'rgba(0,0,0,0.85)';
+    g.strokeText(text.toUpperCase(), 256, 52);
     g.fillStyle = '#ffffff';
-    g.fillText(text, 64, 70);
+    g.fillText(text.toUpperCase(), 256, 52);
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
-  s.scale.set(1.6, 1.6, 1);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, fog: false }));
+  s.scale.set(8, 1.5, 1);
   return s;
+}
+
+function flat(w: number, d: number, mat: THREE.Material, x: number, z: number, y: number): THREE.Mesh {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), mat);
+  m.rotation.x = -Math.PI / 2;
+  m.position.set(x, y, z);
+  return m;
 }
 
 export class ControlPoints {
@@ -49,81 +59,88 @@ export class ControlPoints {
     map: GameMap,
     private readonly myTeam: TeamSide,
   ) {
-    for (const cp of map.controlPoints) {
-      const floor = new THREE.Mesh(new THREE.CircleGeometry(cp.radius, 48), new THREE.MeshBasicMaterial({ color: POINT_COLORS.neutral, transparent: true, opacity: 0.16, depthWrite: false }));
-      floor.rotation.x = -Math.PI / 2;
-      floor.position.set(cp.pos.x, 0.018, cp.pos.z);
-      const border = new THREE.Mesh(new THREE.RingGeometry(cp.radius - 0.25, cp.radius, 64), new THREE.MeshBasicMaterial({ color: POINT_COLORS.neutral, transparent: true, opacity: 0.9 }));
-      border.rotation.x = -Math.PI / 2;
-      border.position.set(cp.pos.x, 0.022, cp.pos.z);
-      const progress = new THREE.Mesh(new THREE.RingGeometry(cp.radius + 0.1, cp.radius + 0.55, 64, 1, 0, 0.0001), new THREE.MeshBasicMaterial({ color: POINT_COLORS.ally, transparent: true, opacity: 0.95, side: THREE.DoubleSide }));
-      progress.rotation.x = -Math.PI / 2;
-      progress.position.set(cp.pos.x, 0.026, cp.pos.z);
-      const letter = letterSprite(cp.id);
-      letter.position.set(cp.pos.x, 3.4, cp.pos.z);
-      const light = new THREE.PointLight(POINT_COLORS.neutral, 18, cp.radius * 3);
-      light.position.set(cp.pos.x, 3, cp.pos.z);
-      scene.add(floor, border, progress, letter, light);
-      this.views.set(cp.id, { floor, border, progress, letter, light, radius: cp.radius, drawn: 0 });
+    for (const d of map.controlPoints) this.views.set(d.id, this.build(d));
+  }
+
+  private build(d: ControlPointDef): PointView {
+    const group = new THREE.Group();
+    const floorMat = new THREE.MeshBasicMaterial({ color: POINT_COLORS.neutral, transparent: true, opacity: 0.12, depthWrite: false });
+    const borderMat = new THREE.MeshBasicMaterial({ color: POINT_COLORS.neutral, transparent: true, opacity: 0.85, depthWrite: false });
+    const barMat = new THREE.MeshBasicMaterial({ color: POINT_COLORS.ally, transparent: true, opacity: 0.95, depthWrite: false });
+    const bar: PointView['bar'] = [];
+    let perimeter = 0;
+    for (const r of d.area) {
+      group.add(flat(r.hw * 2, r.hd * 2, floorMat, r.x, r.z, 0.018));
+      // Borda: quatro tiras (norte, leste, sul, oeste), e a barra de captura por cima delas.
+      const edges: [number, number, number, number][] = [
+        [r.hw * 2, BORDER, r.x, r.z - r.hd + BORDER / 2],
+        [BORDER, r.hd * 2, r.x + r.hw - BORDER / 2, r.z],
+        [r.hw * 2, BORDER, r.x, r.z + r.hd - BORDER / 2],
+        [BORDER, r.hd * 2, r.x - r.hw + BORDER / 2, r.z],
+      ];
+      for (const [w, dd, x, z] of edges) {
+        group.add(flat(w, dd, borderMat, x, z, 0.022));
+        const len = Math.max(w, dd);
+        const strip = flat(w + (w > dd ? 0 : 0.2), dd + (w > dd ? 0.2 : 0), barMat, x, z, 0.026);
+        strip.visible = false;
+        group.add(strip);
+        bar.push({ mesh: strip, from: perimeter, len, horiz: w > dd, x, z });
+        perimeter += len;
+      }
     }
+    const label = nameSprite(d.nome);
+    label.position.set(d.label.x, 4.2, d.label.z);
+    group.add(label);
+    this.scene.add(group);
+    return { group, floorMat, borderMat, bar, barMat, perimeter, label };
   }
 
   colorOf(team: TeamSide | null): string {
     return team === null ? POINT_COLORS.neutral : team === this.myTeam ? POINT_COLORS.ally : POINT_COLORS.enemy;
   }
 
-  update(points: readonly PointInfo[], now: number, next: string | null = null): void {
+  update(points: readonly PointInfo[], now: number): void {
     for (const p of points) {
       const v = this.views.get(p.id);
       if (!v) continue;
-      if (!p.active) {
-        // Luz com intensidade 0 em vez de esconder: mudar o número de luzes recompila os materiais.
-        const soon = p.id === next;
-        const pulse = 0.5 + 0.5 * Math.sin(now / 120);
-        v.floor.material.color.set(POINT_COLORS.neutral);
-        v.floor.material.opacity = soon ? 0.05 + 0.1 * pulse : 0.03;
-        v.border.material.color.set(soon ? '#ffffff' : POINT_COLORS.neutral);
-        v.border.material.opacity = soon ? 0.4 + 0.5 * pulse : 0.18;
-        v.light.intensity = 0;
-        v.letter.visible = soon;
-        v.progress.visible = false;
-        v.drawn = 0;
-        continue;
-      }
-      v.light.intensity = 18;
-      v.letter.visible = true;
-      v.border.material.opacity = 0.9;
       const owner = this.colorOf(p.owner);
-      v.floor.material.color.set(owner);
-      v.border.material.color.set(owner);
-      v.light.color.set(owner);
-      // Disputado: o piso pisca.
-      v.floor.material.opacity = p.contested ? 0.16 + 0.14 * (0.5 + 0.5 * Math.sin(now / 90)) : p.owner === null ? 0.12 : 0.22;
-      v.letter.position.y = 3.4 + Math.sin(now / 600) * 0.12;
-      // Anel de progresso só enquanto enche/esvazia (cheio e dono = sem anel extra).
+      v.floorMat.color.set(owner);
+      v.borderMat.color.set(owner);
+      // Disputado: o chão pisca.
+      v.floorMat.opacity = p.contested ? 0.12 + 0.14 * (0.5 + 0.5 * Math.sin(now / 90)) : p.owner === null ? 0.1 : 0.2;
+      v.label.position.y = 4.2 + Math.sin(now / 600) * 0.12;
+      // Barra só enquanto enche/esvazia: revela as tiras da borda em ordem, a última pela metade.
       const showing = p.capTeam !== null && p.progress > 0 && !(p.owner === p.capTeam && p.progress >= 1);
-      const q = showing ? Math.round(p.progress * 64) / 64 : 0;
-      v.progress.visible = q > 0;
-      if (q > 0) v.progress.material.color.set(this.colorOf(p.capTeam));
-      if (q !== v.drawn && q > 0) {
-        v.progress.geometry.dispose();
-        v.progress.geometry = new THREE.RingGeometry(v.radius + 0.1, v.radius + 0.55, 64, 1, Math.PI / 2, -Math.PI * 2 * q);
+      const filled = showing ? p.progress * v.perimeter : 0;
+      if (showing) v.barMat.color.set(this.colorOf(p.capTeam));
+      for (const s of v.bar) {
+        const k = Math.max(0, Math.min(1, (filled - s.from) / s.len));
+        s.mesh.visible = k > 0;
+        if (k <= 0) continue;
+        // A tira cresce de uma ponta: no plano deitado, o X é o X do mundo e o Y é o -Z.
+        const off = (s.len * (1 - k)) / 2;
+        if (s.horiz) {
+          s.mesh.scale.set(k, 1, 1);
+          s.mesh.position.set(s.x - off, 0.026, s.z);
+        } else {
+          s.mesh.scale.set(1, k, 1);
+          s.mesh.position.set(s.x, 0.026, s.z - off);
+        }
       }
-      v.drawn = q;
     }
   }
 
   dispose(): void {
     for (const v of this.views.values()) {
-      this.scene.remove(v.floor, v.border, v.progress, v.letter, v.light);
-      v.floor.geometry.dispose();
-      v.floor.material.dispose();
-      v.border.geometry.dispose();
-      v.border.material.dispose();
-      v.progress.geometry.dispose();
-      v.progress.material.dispose();
-      v.letter.material.map?.dispose();
-      v.letter.material.dispose();
+      this.scene.remove(v.group);
+      v.group.traverse((o) => {
+        if (o instanceof THREE.Mesh) o.geometry.dispose();
+      });
+      v.floorMat.dispose();
+      v.borderMat.dispose();
+      v.barMat.dispose();
+      v.label.material.map?.dispose();
+      v.label.material.dispose();
     }
     this.views.clear();
   }

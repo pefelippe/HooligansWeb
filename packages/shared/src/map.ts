@@ -63,11 +63,51 @@ export interface SedeDef {
   doors: { outside: Vec2; inside: Vec2 }[];
 }
 
-/** Ponto de controle: praça circular livre na avenida. */
+/**
+ * Dominação: um lugar de verdade do mapa (parte norte do estacionamento, a bilheteria...), com nome
+ * e a forma dele em retângulos. Quem fica dentro sem rival de pé domina.
+ */
 export interface ControlPointDef {
-  id: 'A' | 'B' | 'C';
-  pos: Vec2;
-  radius: number;
+  /** Identificador estável (vai no protocolo). */
+  id: string;
+  /** Nome do lugar, como aparece no mundo e no feed. */
+  nome: string;
+  /** Nome curto, para o chip do HUD e o minimapa. */
+  curto: string;
+  /** Forma do lugar: união de retângulos. */
+  area: Rect[];
+  /** Onde fica o nome (no mundo e no minimapa). */
+  label: Vec2;
+}
+
+/** O ponto está dentro da dominação? */
+export function inDominacao(p: Vec2, d: Pick<ControlPointDef, 'area'>): boolean {
+  return d.area.some((r) => inRect(p, r));
+}
+
+/** Dominações do estacionamento médio (150 × 80 m); o grande escala, o pequeno tem as dele. */
+const DOMINACOES_MEDIO: ControlPointDef[] = [
+  { id: 'est-norte', nome: 'Estacionamento Norte', curto: 'Est. Norte', area: [{ x: -29.5, z: 22, hw: 15.5, hd: 14 }], label: { x: -29.5, z: 22 } },
+  { id: 'bilheteria', nome: 'Bilheteria do Castelão', curto: 'Bilheteria', area: [{ x: 0, z: 30.5, hw: 12, hd: 6.5 }], label: { x: 0, z: 30.5 } },
+  { id: 'avenida', nome: 'Avenida Alberto Craveiro', curto: 'Avenida', area: [{ x: 0, z: 0, hw: 12, hd: 7 }], label: { x: 0, z: 0 } },
+  { id: 'espetinho', nome: 'Barracas do Espetinho', curto: 'Espetinho', area: [{ x: 29.5, z: 22, hw: 15.5, hd: 14 }], label: { x: 29.5, z: 22 } },
+  { id: 'est-sul', nome: 'Estacionamento Sul', curto: 'Est. Sul', area: [{ x: 0, z: -31, hw: 22, hd: 7 }], label: { x: 0, z: -31 } },
+];
+const DOMINACOES_PEQUENO: ControlPointDef[] = [
+  { id: 'est-oeste', nome: 'Estacionamento Oeste', curto: 'Est. Oeste', area: [{ x: -19, z: 0, hw: 6, hd: 10 }], label: { x: -19, z: 0 } },
+  { id: 'avenida', nome: 'Avenida Alberto Craveiro', curto: 'Avenida', area: [{ x: 0, z: 0, hw: 8, hd: 6 }], label: { x: 0, z: 0 } },
+  { id: 'espetinho', nome: 'Barracas do Espetinho', curto: 'Espetinho', area: [{ x: 19, z: 0, hw: 6, hd: 10 }], label: { x: 19, z: 0 } },
+];
+
+function dominacoesFor(size: MapSize, W: number, D: number): ControlPointDef[] {
+  if (size === 'pequeno') return DOMINACOES_PEQUENO.map((d) => ({ ...d, area: d.area.map((r) => ({ ...r })), label: { ...d.label } }));
+  const kx = W / MAP_SIZES.medio.halfW;
+  const kz = D / MAP_SIZES.medio.halfD;
+  return DOMINACOES_MEDIO.map((d) => ({
+    ...d,
+    area: d.area.map((r) => ({ x: r.x * kx, z: r.z * kz, hw: r.hw * kx, hd: r.hd * kz })),
+    label: { x: d.label.x * kx, z: d.label.z * kz },
+  }));
 }
 
 export interface GameMap {
@@ -113,8 +153,6 @@ export const MAP_SIZES: Record<MapSize, { halfW: number; halfD: number }> = {
 export function mapSizeFor(teamSize: number): MapSize {
   return teamSize <= 5 ? 'pequeno' : teamSize <= 10 ? 'medio' : 'grande';
 }
-/** Raio da praça de um ponto de controle (m). */
-export const CONTROL_POINT_RADIUS = 9;
 
 /** Galpão: 24 m (x) × 20 m (z), portão grande virado para o centro e um portão em cada lateral. */
 export const GALPAO = { hw: 12, hd: 10, wall: 0.3, height: 6, frontDoor: 7, sideDoor: 4 };
@@ -187,19 +225,13 @@ export function generateMap(seed: number, size: MapSize = 'medio'): GameMap {
   boxes.push({ x: W + 0.5, z: 0, hw: 0.5, hd: D + 1, h: 2.5, kind: 'muro', color: '#7b7f86' });
 
   const sedes: [SedeDef, SedeDef] = [galpao(0, boxes, W), galpao(1, boxes, W)];
-  // No pequeno as 3 praças são menores e mais juntas, para não encostar no portão dos galpões (x = ±29);
-  // as ruas e os quiosques das laterais ficam só nos mapas maiores.
+  // As ruas e os quiosques das laterais ficam só nos mapas maiores.
   const small = size === 'pequeno';
   const PX = small ? 16 : Math.round((28 * W) / 75);
-  const radius = small ? 7 : CONTROL_POINT_RADIUS;
   const sides = small ? [] : [-PX, PX];
-  const controlPoints: ControlPointDef[] = [
-    { id: 'A', pos: { x: -PX, z: 0 }, radius },
-    { id: 'B', pos: { x: 0, z: 0 }, radius },
-    { id: 'C', pos: { x: PX, z: 0 }, radius },
-  ];
-  /** Nada de obstáculo solto dentro das praças (com folga). */
-  const inPlaza = (x: number, z: number, pad = 1.5) => controlPoints.some((cp) => Math.hypot(x - cp.pos.x, z - cp.pos.z) < cp.radius + pad);
+  const controlPoints = dominacoesFor(size, W, D);
+  /** Canteiros da avenida (antigas praças): sem poste, coqueiro ou barraca no meio. */
+  const inPlaza = (x: number, z: number, pad = 1.5) => [-PX, 0, PX].some((px) => Math.hypot(x - px, z) < 6 + pad);
   /** Até onde vão as fileiras: antes da frente dos galpões (x = ±48). */
   const rowEnd = W - 30;
   /** Ruas transversais (cortes nas fileiras), em x: dos lados de cada praça e no meio. */
@@ -213,7 +245,7 @@ export function generateMap(seed: number, size: MapSize = 'medio'): GameMap {
     boxes.push({ x: x + (rand() - 0.5) * 0.3, z: z + (rand() - 0.5) * 0.4, hw: 0.95, hd: 2.2, h: 1.45, kind: 'carro', color: pick(CAR_COLORS) });
   };
   const carRow = (x0: number, x1: number, z: number) => {
-    for (let x = x0; x <= x1; x += 2.7) if (!onStreet(x) && !inPlaza(x, z, 3)) addCar(x, z);
+    for (let x = x0; x <= x1; x += 2.7) if (!onStreet(x)) addCar(x, z);
   };
   // A (oeste) e o sul inteiro: estacionamento.
   for (const z of [-11, -16]) carRow(-rowEnd, -14, z);

@@ -6,29 +6,25 @@ import { createFighter, createSim, equipItem, type SimEvent, type SimState, spaw
 import { addMoney, ECONOMY } from './combat/economy';
 import { type PerTeam, perTeam, TEAM_COUNT, TEAMS, type TeamSide, TICK_RATE, type Vec2 } from './combat/types';
 import { DEFAULT_COMBAT_DATA } from './combat/weapons';
-import { type ControlPointDef, type GameMap, generateMap, inRect, type MapSize } from './map';
+import { type ControlPointDef, type GameMap, generateMap, inDominacao, inRect, type MapSize } from './map';
 import type { CharacterVisual } from './visual';
 
 // Regras da partida 10×10.
-//   briga:     placar por nocautes + praça quente; ganha quem tiver mais no fim do tempo.
+//   briga:     placar por nocautes + dominações; ganha quem tiver mais no fim do tempo.
 //   bandeirão: leve o bandeirão rival para a sua sede (com o seu em casa). Melhor de 3.
 
 export type MatchMode = 'bandeirao' | 'briga';
 
 /**
- * Praça quente (soma ao placar da briga): só uma das praças vale por vez, e ela troca de lugar.
- * O time captura ficando na praça sem inimigo de pé nela; com os dois times dentro, a barra congela.
+ * Dominações (somam ao placar da briga): lugares do mapa com nome. O time domina ficando dentro
+ * sem inimigo de pé; com os dois times dentro, a barra congela.
  */
 export const CONTROL = {
   /** Ticks para capturar sozinho (8 s); mais gente acelera até 2×. */
   captureTicks: 480,
   maxSpeedup: 2,
-  /** A praça quente dominada vale +1 no placar a cada 5 s. */
-  scoreEveryTicks: 300,
-  /** A praça quente muda de lugar a cada 90 s... */
-  rotateTicks: 90 * TICK_RATE,
-  /** ...com aviso da próxima 15 s antes. */
-  warnTicks: 15 * TICK_RATE,
+  /** Cada dominação vale +1 no placar a cada 10 s. */
+  scoreEveryTicks: 600,
   /** Recompensa de quem estava na praça na captura. */
   captureMoney: 100,
   captureRaca: 10,
@@ -36,8 +32,6 @@ export const CONTROL = {
 
 export interface ControlPointState {
   id: ControlPointDef['id'];
-  pos: Vec2;
-  radius: number;
   /** Time dono (ganha pontos), ou null se neutro. */
   owner: TeamSide | null;
   /** Para qual time a barra está enchendo/cheia. */
@@ -46,22 +40,6 @@ export interface ControlPointState {
   progress: number;
   /** Os dois times dentro: congela. */
   contested: boolean;
-  /** É a praça quente agora (só ela captura e pontua). */
-  active: boolean;
-}
-
-/**
- * Praça quente no tick: índice da ativa, da próxima e ticks até a troca. Função pura da seed,
- * então servidor, bots e testes concordam sem guardar estado. Começa na praça do meio e nunca repete.
- */
-export function hotPoint(seed: number, tick: number, n = 3): { active: number; next: number; switchIn: number } {
-  const k = Math.floor(tick / CONTROL.rotateTicks);
-  const switchIn = CONTROL.rotateTicks - (tick % CONTROL.rotateTicks);
-  if (n <= 1) return { active: 0, next: 0, switchIn };
-  let active = Math.min(1, n - 1);
-  const advance = (i: number, j: number) => (i + 1 + (Math.imul(seed ^ (j * 0x9e3779b1), 0x85ebca6b) >>> 0) % (n - 1)) % n;
-  for (let j = 0; j < k; j++) active = advance(active, j);
-  return { active, next: advance(active, k), switchIn };
 }
 
 export const MATCH = {
@@ -123,7 +101,7 @@ export interface MatchState {
   captures: PerTeam;
   /** shortcut: bandeirão é só entre as 2 torcidas (times 0 e 1); polícia fica fora do modo. */
   flags: [FlagState, FlagState];
-  /** Praças A, B, C (só valem na briga; uma quente por vez, ver hotPoint). */
+  /** Dominações, na ordem de `map.controlPoints` (só valem na briga). */
   points: ControlPointState[];
   /** Capturas por jogador. */
   playerCaptures: Record<string, number>;
@@ -134,7 +112,6 @@ export interface MatchState {
 }
 
 export type PointEvent =
-  | { type: 'pointMoved'; tick: number; point: ControlPointDef['id']; from: ControlPointDef['id'] }
   | { type: 'pointCaptured'; tick: number; point: ControlPointDef['id']; team: TeamSide; by: string[] }
   | { type: 'pointLost'; tick: number; point: ControlPointDef['id']; team: TeamSide };
 
@@ -174,7 +151,7 @@ export function createMatch(id: string, seed: number, durationTicks: number = MA
     pointScore: perTeam(),
     captures: perTeam(),
     flags: [flag(0), flag(1)],
-    points: map.controlPoints.map((cp, i, all) => ({ id: cp.id, pos: { ...cp.pos }, radius: cp.radius, owner: null, capTeam: null, progress: 0, contested: false, active: i === hotPoint(seed, 0, all.length).active })),
+    points: map.controlPoints.map((cp) => ({ id: cp.id, owner: null, capTeam: null, progress: 0, contested: false })),
     playerCaptures: {},
     endsAtTick: durationTicks,
     phase: 'playing',
@@ -347,26 +324,18 @@ export function stepMatch(m: MatchState, inputs: Readonly<Record<string, PlayerI
   return events;
 }
 
-/** Praça quente: rodízio, captura, disputa, neutralização e placar a cada 5 s. */
+/** Dominações: captura, disputa, neutralização e placar a cada 10 s. */
 function stepPoints(m: MatchState, events: MatchEvent[]): void {
   const s = m.sim;
   const raca = DEFAULT_COMBAT_DATA.constants.raca.max;
-  const hot = hotPoint(m.seed, s.tick, m.points.length);
-  const from = m.points.find((p) => p.active);
   m.points.forEach((p, i) => {
-    const active = i === hot.active;
-    if (p.active && !active) Object.assign(p, { owner: null, capTeam: null, progress: 0, contested: false });
-    p.active = active;
-  });
-  const to = m.points[hot.active];
-  if (from && to && from !== to) events.push({ type: 'pointMoved', tick: s.tick, point: to.id, from: from.id });
-  for (const p of m.points) {
-    if (!p.active) continue;
+    const def = m.map.controlPoints[i];
+    if (!def) return;
     const inside = perTeam<Fighter[]>(() => []);
-    for (const f of s.fighters) if (isStanding(f) && dist(f.pos, p.pos) <= p.radius) inside[f.team].push(f);
+    for (const f of s.fighters) if (isStanding(f) && inDominacao(f.pos, def)) inside[f.team].push(f);
     const present = TEAMS.filter((t) => inside[t].length > 0);
     p.contested = present.length > 1;
-    if (present.length !== 1) continue;
+    if (present.length !== 1) return;
     const team = present[0] as TeamSide;
     const rate = Math.min(CONTROL.maxSpeedup, 1 + 0.5 * (inside[team].length - 1)) / CONTROL.captureTicks;
     if (p.owner === team) {
@@ -393,10 +362,10 @@ function stepPoints(m: MatchState, events: MatchEvent[]): void {
         events.push({ type: 'pointCaptured', tick: s.tick, point: p.id, team, by: inside[team].map((f) => f.id) });
       }
     }
-  }
+  });
   if (s.tick % CONTROL.scoreEveryTicks === 0) {
     for (const p of m.points) {
-      if (!p.active || p.owner === null) continue;
+      if (p.owner === null) continue;
       m.score[p.owner]++;
       m.pointScore[p.owner]++;
     }

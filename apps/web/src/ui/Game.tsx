@@ -1,4 +1,4 @@
-import { BANDAGEM, BOMBA, COLETE, CONTROL, CURATIVO, DEFAULT_COMBAT_DATA, GAS, type MatchResult, type ShopCategory, shopItems, TICK_RATE, TORCIDAS, type WeaponDef } from '@torcidas/shared';
+import { BANDAGEM, BOMBA, COLETE, CURATIVO, DEFAULT_COMBAT_DATA, GAS, type MatchResult, type ShopCategory, shopItems, TORCIDAS, type WeaponDef } from '@torcidas/shared';
 import { useEffect, useRef, useState } from 'react';
 import { GameEngine, type HudState } from '../game/engine';
 import { CONTROLS, ControlsList } from './controls';
@@ -261,13 +261,14 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
   const sel = ITEMS.find((i) => i.id === pick) ?? ITEMS[0];
   const selWeapon = sel ? DEFAULT_COMBAT_DATA.weapons[sel.id] : undefined;
   const selState = itemState(sel?.id ?? '');
+  const dominacoes = engineRef.current?.dominacoes ?? [];
 
   return (
     <div className="game">
       <canvas ref={canvasRef} className="game-canvas" onClick={() => !shopOpen && !menuOpen && !result && engineRef.current?.requestPointerLock()} />
       {lowHp && <div className="vignette" />}
 
-      {/* Topo: placar de transmissão + pontos de controle */}
+      {/* Topo: placar de transmissão + dominações */}
       {hud?.match && (
         <div
           className="h-top"
@@ -312,30 +313,29 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
               </div>
             );
           })()}
-          {hud.match.points.some((p) => p.active) && (
-            <div className="h-points" title="Praça quente dominada: +1 no placar a cada 5 s. Ela muda de lugar a cada 90 s.">
-              {hud.match.points
-                .filter((p) => p.active)
-                .map((p) => {
-                  const rel = (t: 0 | 1 | null) => (t === null ? 'neutral' : t === team ? 'ally' : 'enemy');
-                  const filling = p.capTeam !== null && !(p.owner === p.capTeam && p.progress >= 1);
-                  return (
-                    <div key={p.id} className={`h-pt ${rel(p.owner)} ${p.contested ? 'contested' : ''}`}>
-                      <b>{p.id}</b>
-                      {filling && <i className={rel(p.capTeam)} style={{ width: `${p.progress * 100}%` }} />}
-                    </div>
-                  );
-                })}
-              <small className="h-hot">
-                Praça quente · troca em {fmtClock(Math.ceil(hud.match.hotSwitchIn / TICK_RATE))}
-              </small>
+          {hud.match.points.length > 0 && (
+            <div className="h-points" title="Dominação: fique no lugar sem rival de pé. Cada uma vale +1 no placar a cada 10 s.">
+              {hud.match.points.map((p) => {
+                const rel = (t: 0 | 1 | null) => (t === null ? 'neutral' : t === team ? 'ally' : 'enemy');
+                const filling = p.capTeam !== null && !(p.owner === p.capTeam && p.progress >= 1);
+                const def = dominacoes.find((d) => d.id === p.id);
+                return (
+                  <div key={p.id} className={`h-pt ${rel(p.owner)} ${p.contested ? 'contested' : ''}`} title={def?.nome}>
+                    <b>{def?.curto ?? p.id}</b>
+                    {filling && <i className={rel(p.capTeam)} style={{ width: `${p.progress * 100}%` }} />}
+                  </div>
+                );
+              })}
             </div>
           )}
-          {hud.match.points.some((p) => p.contested) ? (
-            <small className="h-contested">Praça em disputa</small>
-          ) : (
-            hud.match.hotNext &&
-            hud.match.hotSwitchIn <= CONTROL.warnTicks && <small className="h-contested">Próxima praça: {hud.match.hotNext}</small>
+          {hud.match.points.some((p) => p.contested) && (
+            <small className="h-contested">
+              {hud.match.points
+                .filter((p) => p.contested)
+                .map((p) => dominacoes.find((d) => d.id === p.id)?.curto ?? p.id)
+                .join(', ')}{' '}
+              em disputa
+            </small>
           )}
         </div>
       )}

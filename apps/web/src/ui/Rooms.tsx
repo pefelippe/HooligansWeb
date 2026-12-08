@@ -107,7 +107,7 @@ export function Rooms({ onEnter }: { onEnter: (r: RoomEntry) => void }) {
           </div>
           <small className="hint">
             {publica ? 'Aparece na lista para todo mundo.' : 'Só entra quem tiver o código ou o link.'} Bots completam as vagas.{' '}
-            {tamanho <= 5 ? 'Mapa pequeno, só a praça do meio.' : 'Mapa com 3 praças.'}
+            {tamanho <= 5 ? 'Mapa pequeno, 3 dominações.' : 'Mapa com 5 dominações.'}
           </small>
           <button className="btn-go" disabled={busy}>
             Criar sala

@@ -1,9 +1,9 @@
 import {
   angleDiff,
   Buttons,
-  CONTROL,
   DEFAULT_COMBAT_DATA,
   DEFAULT_CONSTANTS,
+  inDominacao,
   findTraverse,
   dirFromYaw,
   type Fighter,
@@ -333,6 +333,16 @@ export class GameEngine {
     return w.material;
   }
 
+  /** Dominações do mapa (nome e forma), para o HUD. */
+  get dominacoes(): GameMap['controlPoints'] {
+    return this.map?.controlPoints ?? [];
+  }
+
+  /** Nome da dominação para o feed. */
+  private dominacao(id: string): string {
+    return this.map?.controlPoints.find((d) => d.id === id)?.nome ?? id;
+  }
+
   private name(id: string | null): string {
     if (!id) return 'a sede';
     return this.roster[id]?.nick ?? id;
@@ -410,17 +420,13 @@ export class GameEngine {
           break;
         case 'pointCaptured': {
           const mine = e.team === this.welcome?.team;
-          feed(`${mine ? 'Seu time' : 'O rival'} dominou o ponto ${e.point}`, e.by.includes(you));
+          feed(`${mine ? 'Seu time' : 'O rival'} dominou ${this.dominacao(e.point)}`, e.by.includes(you));
           if (e.by.includes(you)) playSound('buy', { volume: 0.8 });
           if (mine) this.fireworks(3);
           break;
         }
-        case 'pointMoved':
-          feed(`Praça quente mudou: agora é a ${e.point}`, true);
-          playSound('uiOk', { volume: 0.9 });
-          break;
         case 'pointLost':
-          feed(`${e.team === this.welcome?.team ? 'Seu time perdeu' : 'O rival perdeu'} o ponto ${e.point}`, e.team === this.welcome?.team);
+          feed(`${e.team === this.welcome?.team ? 'Seu time perdeu' : 'O rival perdeu'} ${this.dominacao(e.point)}`, e.team === this.welcome?.team);
           break;
         case 'ko': {
           const mine = e.target === you || e.killer === you || e.assists.includes(you);
@@ -572,15 +578,14 @@ export class GameEngine {
     const c = DEFAULT_CONSTANTS;
     if (!me || me.state === 'ko' || me.state === 'dead') return { prompts, warnings };
     if (me.state === 'downed') return { prompts, warnings };
-    // Dentro de uma praça: o que está acontecendo com a captura (só a quente vale).
-    const cp = this.map?.controlPoints.find((p) => Math.hypot(p.pos.x - me.pos.x, p.pos.z - me.pos.z) <= p.radius);
+    // Dentro de uma dominação: o que está acontecendo com a captura.
+    const cp = this.map?.controlPoints.find((p) => inDominacao(me.pos, p));
     const st = cp && points.find((p) => p.id === cp.id);
-    if (cp && st && !st.active) prompts.push(`Praça ${cp.id} está fria: vá para a ${points.find((p) => p.active)?.id ?? '?'}`);
-    else if (cp && st) {
-      if (st.contested) warnings.push(`Ponto ${cp.id} disputado: tire o rival da praça`);
-      else if (st.owner === me.team && st.progress >= 1) prompts.push(`Ponto ${cp.id} é do seu time`);
-      else if (st.capTeam === me.team) prompts.push(`Capturando o ponto ${cp.id}: ${Math.round(st.progress * 100)}%`);
-      else prompts.push(`Neutralizando o ponto ${cp.id}: ${Math.round((1 - st.progress) * 100)}%`);
+    if (cp && st) {
+      if (st.contested) warnings.push(`${cp.nome} em disputa: tire o rival daí`);
+      else if (st.owner === me.team && st.progress >= 1) prompts.push(`${cp.nome} é do seu time`);
+      else if (st.capTeam === me.team) prompts.push(`Dominando ${cp.nome}: ${Math.round(st.progress * 100)}%`);
+      else prompts.push(`Neutralizando ${cp.nome}: ${Math.round((1 - st.progress) * 100)}%`);
     }
     const ally = fighters.find(
       (f) => f.team === me.team && f.id !== me.id && f.state === 'downed' && Math.hypot(f.pos.x - me.pos.x, f.pos.z - me.pos.z) <= c.downed.reviveRange,
@@ -627,7 +632,7 @@ export class GameEngine {
 
 
   /** Minimapa redondo centrado em você (norte = estádio). Aliados sempre; inimigos só perto de você ou de um aliado. */
-  private drawMinimap(me: FighterSnapshot | null, fighters: FighterSnapshot[], points: MatchSnapshotInfo['points'], next: string | null = null): void {
+  private drawMinimap(me: FighterSnapshot | null, fighters: FighterSnapshot[], points: MatchSnapshotInfo['points']): void {
     const c = this.minimap;
     const map = this.map;
     if (!c || !map || !this.welcome) return;
@@ -687,44 +692,44 @@ export class GameEngine {
     g.fillStyle = '#0e1116';
     g.fillRect(0, 0, W, H);
     g.drawImage(this.minimapBase, ox, oz);
-    // Pontos de controle: círculo na cor do dono e a letra. Fora da vista, preso na borda (aponta a direção).
+    // Dominações: a forma do lugar na cor do dono e o nome curto. Fora da vista, um ponto na borda.
     for (const p of points) {
       const cp = map.controlPoints.find((x) => x.id === p.id);
       if (!cp) continue;
-      // Praça fria: só um anel apagado; a próxima pisca no aviso.
-      const soon = !p.active && p.id === next && Math.floor(performance.now() / 300) % 2 === 0;
-      if (!p.active && !soon) {
-        g.beginPath();
-        g.arc(px(cp.pos.x), pz(cp.pos.z), 5, 0, Math.PI * 2);
-        g.strokeStyle = 'rgba(201,206,214,0.35)';
-        g.lineWidth = 1;
-        g.stroke();
-        continue;
+      const color = p.owner === null ? POINT_COLORS.neutral : p.owner === this.welcome.team ? POINT_COLORS.ally : POINT_COLORS.enemy;
+      g.fillStyle = color + '44';
+      g.strokeStyle = color;
+      g.lineWidth = p.contested ? 2.5 : 1.2;
+      for (const r of cp.area) {
+        const x0 = px(r.x - r.hw);
+        const y0 = pz(r.z + r.hd);
+        const x1 = px(r.x + r.hw);
+        const y1 = pz(r.z - r.hd);
+        const rx = Math.min(x0, x1);
+        const ry = Math.min(y0, y1);
+        g.fillRect(rx, ry, Math.abs(x1 - x0), Math.abs(y1 - y0));
+        g.strokeRect(rx, ry, Math.abs(x1 - x0), Math.abs(y1 - y0));
       }
-      const color = soon ? '#ffffff' : p.owner === null ? POINT_COLORS.neutral : p.owner === this.welcome.team ? POINT_COLORS.ally : POINT_COLORS.enemy;
-      let cx = px(cp.pos.x);
-      let cy = pz(cp.pos.z);
+      let cx = px(cp.label.x);
+      let cy = pz(cp.label.z);
       const dx = cx - W / 2;
       const dy = cy - H / 2;
       const edge = W / 2 - 10;
-      const out = Math.hypot(dx, dy) > edge;
-      if (out) {
+      if (Math.hypot(dx, dy) > edge) {
         const k = edge / Math.hypot(dx, dy);
         cx = W / 2 + dx * k;
         cy = H / 2 + dy * k;
+        g.beginPath();
+        g.arc(cx, cy, 5, 0, Math.PI * 2);
+        g.fillStyle = color;
+        g.fill();
+        continue;
       }
-      g.beginPath();
-      g.arc(cx, cy, out ? 7 : Math.max(7, cp.radius * sx), 0, Math.PI * 2);
-      g.fillStyle = color + '55';
-      g.fill();
-      g.strokeStyle = color;
-      g.lineWidth = p.contested ? 2.5 : 1.5;
-      g.stroke();
       g.fillStyle = '#fff';
       g.font = '700 9px Inter, sans-serif';
       g.textAlign = 'center';
       g.textBaseline = 'middle';
-      g.fillText(p.id, cx, cy);
+      g.fillText(cp.curto, cx, cy);
     }
     const myTeam = this.welcome.team;
     const allies = fighters.filter((f) => f.team === myTeam && f.state !== 'dead');
@@ -1137,9 +1142,8 @@ export class GameEngine {
       this.camera.lookAt(pivot.x + fwd.x * 3, pivot.y - 0.2, pivot.z + fwd.z * 3);
     }
     this.renderer.render(this.scene, this.camera);
-    const warnNext = sample.match.hotSwitchIn <= CONTROL.warnTicks ? sample.match.hotNext : null;
-    this.points?.update(sample.match.points, now, warnNext);
-    this.drawMinimap(me, sample.fighters, sample.match.points, warnNext);
+    this.points?.update(sample.match.points, now);
+    this.drawMinimap(me, sample.fighters, sample.match.points);
 
     // HUD a ~10 Hz (React não precisa de 60 fps).
     this.hudAcc += dt;

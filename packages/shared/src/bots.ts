@@ -5,8 +5,8 @@ import { BANDAGEM, BOMBA, canBuy, CURATIVO, GAS } from './combat/shop';
 import { canRevive, downedAllyInRange, inSede } from './combat/sim';
 import type { TeamSide, Vec2 } from './combat/types';
 import { DEFAULT_COMBAT_DATA } from './combat/weapons';
-import { findTraverse, inRect } from './map';
-import { CONTROL, type ControlPointState, hotPoint, type MatchState, matchBuy } from './match';
+import { type ControlPointDef, findTraverse, inDominacao, inRect, type Rect } from './map';
+import { type ControlPointState, type MatchState, matchBuy } from './match';
 import { nextRandom } from './rng';
 
 // IA simples com máquina de estados: perseguir, atacar, bloquear ao ver um startup,
@@ -284,24 +284,23 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
   }
 
   // ------------------------------------------------------------ pontos de controle (briga)
-  // Caçadores seguem caçando; o resto disputa os pontos: só para para brigar com quem encostar
-  // ou com inimigo dentro da praça (que impede a captura).
+  // Caçadores seguem caçando; o resto disputa as dominações: só para para brigar com quem encostar
+  // ou com inimigo dentro do lugar (que impede a captura).
   if (m.mode === 'briga' && m.points.length && brain.role !== 'cacador' && brain.mode !== 'recuar') {
-    const goal = pointGoal(m, brain.pointPref);
+    const goal = pointGoal(m, self.team, mySede, brain.pointPref);
     if (goal) {
       const justHit = s.tick - self.lastCombatTick < 45;
       const adjacent = standingEnemies.find((f) => dist(f.pos, self.pos) < (justHit ? 3.5 : 2));
-      const intruder = standingEnemies
-        .filter((f) => dist(f.pos, goal.pos) <= goal.radius + 1)
-        .sort((a, b) => dist(a.pos, self.pos) - dist(b.pos, self.pos))[0];
-      const foe = adjacent ?? (dist(self.pos, goal.pos) < goal.radius + 6 ? intruder : undefined);
+      const intruder = standingEnemies.filter((f) => inDominacao(f.pos, goal)).sort((a, b) => dist(a.pos, self.pos) - dist(b.pos, self.pos))[0];
+      const foe = adjacent ?? (rectsDist(goal.area, self.pos) < 6 ? intruder : undefined);
       if (foe) {
         brain.targetId = foe.id;
         target = foe;
       } else {
-        // Vai para uma vaga dentro da praça (espalhados pela preferência) e segura.
-        const spot = { x: goal.pos.x + Math.cos(brain.aggression * 20) * goal.radius * 0.5, z: goal.pos.z + Math.sin(brain.aggression * 20) * goal.radius * 0.5 };
-        if (dist(self.pos, spot) > 1.2) {
+        // Vai para uma vaga dentro do lugar (espalhados pela preferência) e segura assim que entra.
+        const r = goal.area[brain.pointPref % goal.area.length]!;
+        const spot = { x: r.x + Math.cos(brain.aggression * 20) * r.hw * 0.6, z: r.z + Math.sin(brain.aggression * 20) * r.hd * 0.6 };
+        if (!inDominacao(self.pos, goal)) {
           const wp = waypoint(m, self.pos, spot);
           const far = dist(self.pos, spot) > 8;
           return { ...moveTo(wp), aim: yawTo(self.pos, wp), buttons: far && self.stamina > c.maxStamina * 0.15 ? Buttons.RUN : 0 };
@@ -427,10 +426,20 @@ export function slotsTaken(fighters: readonly Fighter[], self: Fighter, target: 
   return n;
 }
 
-function pointGoal(m: MatchState, pref: number): ControlPointState | undefined {
-  // A praça quente; nos últimos segundos antes da troca, metade dos bots já vai para a próxima.
-  const h = hotPoint(m.seed, m.sim.tick, m.points.length);
-  return m.points[h.switchIn <= CONTROL.warnTicks && pref % 2 === 0 ? h.next : h.active];
+function pointGoal(m: MatchState, team: TeamSide, home: Vec2, pref: number): { pos: Vec2; area: Rect[] } | undefined {
+  // Da dominação mais perto da própria sede para a mais longe; cada bot prefere uma, e vai para outra
+  // se a dele já é do time.
+  const all = m.map.controlPoints.map((d, i) => ({ d, st: m.points[i] })).filter((x): x is { d: ControlPointDef; st: ControlPointState } => !!x.st);
+  const pts = all.sort((a, b) => dist(a.d.label, home) - dist(b.d.label, home));
+  const notOurs = (x: (typeof pts)[number]) => x.st.owner !== team || x.st.contested || x.st.progress < 1;
+  const preferred = pts[pref % Math.max(1, pts.length)];
+  const pick = preferred && notOurs(preferred) ? preferred : (pts.filter(notOurs).sort((a, b) => Math.abs(pts.indexOf(a) - pref) - Math.abs(pts.indexOf(b) - pref))[0] ?? preferred);
+  return pick && { pos: pick.d.label, area: pick.d.area };
+}
+
+/** Distância do ponto até a área (0 dentro). */
+function rectsDist(area: readonly Rect[], p: Vec2): number {
+  return Math.min(...area.map((r) => Math.hypot(Math.max(0, Math.abs(p.x - r.x) - r.hw), Math.max(0, Math.abs(p.z - r.z) - r.hd))));
 }
 
 function nearestEnemyPos(enemies: { pos: Vec2 }[], from: Vec2): Vec2 | undefined {

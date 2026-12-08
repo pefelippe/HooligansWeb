@@ -7,7 +7,6 @@ import {
   bounty,
   DEFAULT_CONSTANTS,
   CONTROL,
-  hotPoint,
   ECONOMY,
   respawnTicksAt,
   enterState,
@@ -335,14 +334,15 @@ describe('respawn crescente', () => {
   });
 });
 
-describe('pontos de controle (briga)', () => {
-  /** Partida sem ninguém; põe lutadores na praça do ponto B. */
+describe('dominações (briga)', () => {
+  /** Partida sem ninguém; põe lutadores na dominação da avenida (vaga livre). */
   function atB(players: { id: string; team: 0 | 1; dx?: number }[]) {
     const m = createMatch('p', 7, 60000);
-    const b = m.points.find((p) => p.id === 'B')!;
+    const b = m.points.find((p) => p.id === 'avenida')!;
+    const at = m.map.controlPoints.find((d) => d.id === 'avenida')!.label;
     for (const pl of players) {
       const f = addPlayer(m, { id: pl.id, nick: pl.id, team: pl.team, bot: false });
-      f.pos = { x: b.pos.x + (pl.dx ?? 0), z: b.pos.z };
+      f.pos = { x: at.x + (pl.dx ?? 0), z: at.z };
       f.protectedUntil = 0;
     }
     return { m, b };
@@ -359,7 +359,7 @@ describe('pontos de controle (briga)', () => {
     expect(one.b.owner).toBeNull();
     const ev = run(one.m, 2);
     expect(one.b.owner).toBe(0);
-    expect(ev.find((e) => e.type === 'pointCaptured')).toMatchObject({ point: 'B', team: 0, by: ['a'] });
+    expect(ev.find((e) => e.type === 'pointCaptured')).toMatchObject({ point: 'avenida', team: 0, by: ['a'] });
     const two = atB([{ id: 'a', team: 0 }, { id: 'c', team: 0, dx: 1 }]);
     run(two.m, Math.ceil(CONTROL.captureTicks / 1.5) + 1);
     expect(two.b.owner).toBe(0);
@@ -383,7 +383,7 @@ describe('pontos de controle (briga)', () => {
     const a = m.sim.fighters.find((f) => f.id === 'a')!;
     a.pos = { x: 300, z: 0 };
     const x = addPlayer(m, { id: 'x', nick: 'x', team: 1, bot: false });
-    x.pos = { ...b.pos };
+    x.pos = { ...m.map.controlPoints.find((d) => d.id === 'avenida')!.label };
     const lost = run(m, CONTROL.captureTicks + 2);
     expect(lost.some((e) => e.type === 'pointLost' && e.team === 0)).toBe(true);
     expect(b.owner).toBeNull();
@@ -391,7 +391,7 @@ describe('pontos de controle (briga)', () => {
     expect(b.owner).toBe(1);
   });
 
-  it('praça quente dominada soma 1 no placar a cada 5 s', () => {
+  it('dominação soma 1 no placar a cada 10 s', () => {
     const { m } = atB([{ id: 'a', team: 0 }]);
     run(m, CONTROL.captureTicks + 2);
     const before = m.score[0];
@@ -400,32 +400,13 @@ describe('pontos de controle (briga)', () => {
     expect(m.pointScore[0]).toBeGreaterThanOrEqual(3);
   });
 
-  it('praça quente: começa no meio, troca a cada 90 s sem repetir e é a mesma para a mesma seed', () => {
-    expect(hotPoint(7, 0).active).toBe(1);
-    for (const seed of [1, 7, 99]) {
-      let prev = hotPoint(seed, 0).active;
-      for (let k = 1; k < 8; k++) {
-        const h = hotPoint(seed, k * CONTROL.rotateTicks);
-        expect(h.active).not.toBe(prev);
-        expect(hotPoint(seed, k * CONTROL.rotateTicks - 1).next).toBe(h.active);
-        expect(hotPoint(seed, k * CONTROL.rotateTicks + 5)).toEqual({ ...h, switchIn: h.switchIn - 5 });
-        prev = h.active;
-      }
-    }
-  });
-
-  it('na troca, a praça antiga zera e para de pontuar; só a quente captura', () => {
+  it('fora da área não captura (dominação é o lugar, não um raio)', () => {
     const { m, b } = atB([{ id: 'a', team: 0 }]);
+    const d = m.map.controlPoints.find((x) => x.id === 'avenida')!;
+    const r = d.area[0]!;
+    m.sim.fighters[0]!.pos = { x: r.x, z: r.z + r.hd + 1.2 };
     run(m, CONTROL.captureTicks + 2);
-    expect(b.owner).toBe(0);
-    const ev = run(m, CONTROL.rotateTicks - m.sim.tick + 1);
-    const moved = ev.find((e) => e.type === 'pointMoved');
-    expect(moved).toMatchObject({ from: 'B' });
-    expect(b).toMatchObject({ active: false, owner: null, progress: 0 });
-    const before = m.score[0];
-    run(m, CONTROL.captureTicks + CONTROL.scoreEveryTicks * 2);
-    expect(b.owner).toBeNull(); // parado na praça fria: não captura
-    expect(m.score[0]).toBe(before);
+    expect(b.owner).toBeNull();
   });
 
   it('sem vitória antecipada: a briga vai até o fim do tempo', () => {

@@ -3,12 +3,12 @@ import type { GasCloud, SimState, Throwable } from './combat/sim';
 import { DEFAULT_COMBAT_DATA } from './combat/weapons';
 import type { PlayerInput } from './combat/input';
 import type { PerTeam, TeamSide, Vec2 } from './combat/types';
-import { hotPoint, type ControlPointState, type MatchEvent, type MatchResult, type MatchState, type RosterEntry } from './match';
+import type { ControlPointState, MatchEvent, MatchResult, MatchState, RosterEntry } from './match';
 import type { MapSize, MatchSize } from './map';
 import type { CharacterVisual } from './visual';
 
 // Protocolo cliente <-> game server (JSON por enquanto; binário depois do marco de netcode).
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
 
 /** Claims do ticket JWT emitido pela API ao entrar na fila. */
 export interface MatchTicketClaims {
@@ -159,18 +159,10 @@ export interface MatchSnapshotInfo {
   phase: MatchState['phase'];
   /** Respawn atual (ticks): cresce ao longo da partida. */
   respawnTicks: number;
-  /** Pontos de controle (a posição vem do mapa). */
-  points: Pick<ControlPointState, 'id' | 'owner' | 'capTeam' | 'progress' | 'contested' | 'active'>[];
-  /** Próxima praça quente e ticks até a troca. */
-  hotNext: ControlPointState['id'] | null;
-  hotSwitchIn: number;
+  /** Dominações (nome e forma vêm do mapa). */
+  points: Pick<ControlPointState, 'id' | 'owner' | 'capTeam' | 'progress' | 'contested'>[];
   /** Parte do placar que veio dos pontos. */
   pointScore: PerTeam;
-}
-
-function hotInfo(m: MatchState): Pick<MatchSnapshotInfo, 'hotNext' | 'hotSwitchIn'> {
-  const h = hotPoint(m.seed, m.sim.tick, m.points.length);
-  return { hotNext: m.points[h.next]?.id ?? null, hotSwitchIn: h.switchIn };
 }
 
 export function toMatchInfo(m: MatchState, ticksLeft: number): MatchSnapshotInfo {
@@ -179,9 +171,8 @@ export function toMatchInfo(m: MatchState, ticksLeft: number): MatchSnapshotInfo
     ticksLeft,
     phase: m.phase,
     respawnTicks: m.sim.respawnTicks,
-    points: m.points.map((p) => ({ id: p.id, owner: p.owner, capTeam: p.capTeam, progress: Math.round(p.progress * 1000) / 1000, contested: p.contested, active: p.active })),
+    points: m.points.map((p) => ({ id: p.id, owner: p.owner, capTeam: p.capTeam, progress: Math.round(p.progress * 1000) / 1000, contested: p.contested })),
     pointScore: m.pointScore,
-    ...hotInfo(m),
   };
 }
 

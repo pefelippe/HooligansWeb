@@ -46,20 +46,28 @@ describe('galpões', () => {
   });
 });
 
-describe('pontos de controle', () => {
-  it('três praças na avenida (perto de cada sede e no meio), livres de obstáculo', () => {
-    for (const seed of SEEDS) {
-      const map = generateMap(seed);
-      expect(map.controlPoints.map((cp) => cp.id)).toEqual(['A', 'B', 'C']);
-      const [a, b, c] = map.controlPoints;
-      expect(a!.pos.x).toBeLessThan(b!.pos.x);
-      expect(b!.pos.x).toBeLessThan(c!.pos.x);
-      // A fica do lado da sede 0 (oeste), C do lado da sede 1.
-      expect(Math.sign(a!.pos.x)).toBe(Math.sign(map.sedes[0].spawn.x));
-      for (const cp of map.controlPoints) {
-        const near = (x: number, z: number, r: number) => Math.hypot(x - cp.pos.x, z - cp.pos.z) < cp.radius + r;
-        expect(map.boxes.filter((bx) => near(Math.max(bx.x - bx.hw, Math.min(cp.pos.x, bx.x + bx.hw)), Math.max(bx.z - bx.hd, Math.min(cp.pos.z, bx.z + bx.hd)), 0))).toEqual([]);
-        expect(map.circles.filter((ci) => near(ci.x, ci.z, ci.r))).toEqual([]);
+describe('dominações', () => {
+  it('lugares com nome, dentro do mapa, fora das sedes e com espaço livre para ficar', () => {
+    for (const size of ['pequeno', 'medio', 'grande'] as const) {
+      for (const seed of SEEDS) {
+        const map = generateMap(seed, size);
+        const ids = map.controlPoints.map((d) => d.id);
+        expect(new Set(ids).size).toBe(ids.length);
+        expect(ids.length).toBeGreaterThanOrEqual(3);
+        for (const d of map.controlPoints) {
+          expect(d.nome.length).toBeGreaterThan(3);
+          for (const r of d.area) {
+            expect(Math.abs(r.x) + r.hw).toBeLessThanOrEqual(map.halfW);
+            expect(Math.abs(r.z) + r.hd).toBeLessThanOrEqual(map.halfD);
+            for (const sd of map.sedes) expect(Math.abs(r.x - sd.area.x) < r.hw + sd.area.hw && Math.abs(r.z - sd.area.z) < r.hd + sd.area.hd).toBe(false);
+          }
+          // Pelo menos 30 m² onde dá para ficar de pé (não é só capô de carro).
+          let free = 0;
+          for (const r of d.area)
+            for (let x = r.x - r.hw + 0.5; x < r.x + r.hw; x += 1)
+              for (let z = r.z - r.hd + 0.5; z < r.z + r.hd; z += 1) if (!map.boxes.some((b) => insideBox({ x, z }, b, 0.35))) free++;
+          expect(free).toBeGreaterThanOrEqual(30);
+        }
       }
     }
   });
@@ -118,23 +126,29 @@ describe('mapa menor (150 × 80 m)', () => {
     return (p) => seen[idx(p)] === 1;
   }
 
-  it('do spawn de cada time dá para chegar a A, B, C e ao galpão rival', () => {
+  const someIn = (ok: (p: Vec2) => boolean, area: { x: number; z: number; hw: number; hd: number }[]) =>
+    area.some((r) => {
+      for (let x = r.x - r.hw + 0.5; x < r.x + r.hw; x += 1) for (let z = r.z - r.hd + 0.5; z < r.z + r.hd; z += 1) if (ok({ x, z })) return true;
+      return false;
+    });
+
+  it('do spawn de cada time dá para chegar a todas as dominações e ao galpão rival', () => {
     for (const seed of SEEDS.slice(0, 3)) {
       const map = generateMap(seed);
       for (const sd of map.sedes) {
         const ok = reachable(map, sd.spawn);
-        for (const cp of map.controlPoints) expect(ok(cp.pos)).toBe(true);
+        for (const cp of map.controlPoints) expect(someIn(ok, cp.area)).toBe(true);
         for (const other of map.sedes) expect(ok(other.spawn)).toBe(true);
       }
     }
   });
 
-  it('pequeno e grande: do spawn dá para chegar às praças e ao galpão rival', () => {
+  it('pequeno e grande: do spawn dá para chegar às dominações e ao galpão rival', () => {
     for (const size of ['pequeno', 'grande'] as const) {
       const map = generateMap(7, size);
       for (const sd of map.sedes) {
         const ok = reachable(map, sd.spawn);
-        for (const cp of map.controlPoints) expect(ok(cp.pos)).toBe(true);
+        for (const cp of map.controlPoints) expect(someIn(ok, cp.area)).toBe(true);
         for (const other of map.sedes) expect(ok(other.spawn)).toBe(true);
       }
     }
@@ -159,7 +173,7 @@ describe('mapas por tamanho de sala (1×1 e 5×5 pequeno, 10×10 médio, 20×20 
   });
 
   for (const size of ['pequeno', 'grande'] as const) {
-    it(`${size}: tudo dentro dos limites, spawn/portões/praças livres e corredores sem obstáculo`, () => {
+    it(`${size}: tudo dentro dos limites, spawn/portões livres e corredores sem obstáculo`, () => {
       for (const seed of [1, 2, 3]) {
         const map = generateMap(seed, size);
         expect(map.halfW).toBe(MAP_SIZES[size].halfW);
@@ -167,7 +181,7 @@ describe('mapas por tamanho de sala (1×1 e 5×5 pequeno, 10×10 médio, 20×20 
           expect(Math.abs(b.x) + b.hw).toBeLessThanOrEqual(map.halfW);
           expect(Math.abs(b.z) + b.hd).toBeLessThanOrEqual(map.halfD);
         }
-        const pts = [...map.sedes.flatMap((sd) => [sd.spawn, sd.flag, ...sd.doors.flatMap((d) => [d.outside, d.inside])]), ...map.controlPoints.map((c) => c.pos)];
+        const pts = [...map.sedes.flatMap((sd) => [sd.spawn, sd.flag, ...sd.doors.flatMap((d) => [d.outside, d.inside])])];
         for (const pt of pts) {
           const p = { ...pt };
           resolveCircleCollision(p, 0.35, map);
@@ -180,11 +194,11 @@ describe('mapas por tamanho de sala (1×1 e 5×5 pequeno, 10×10 médio, 20×20 
     });
   }
 
-  it('pequeno também tem 3 praças, longe do portão dos galpões; grande tem mais fileiras de carro que o médio', () => {
+  it('pequeno tem 3 dominações, longe do portão dos galpões; grande tem mais fileiras de carro que o médio', () => {
     const small = generateMap(1, 'pequeno');
-    expect(small.controlPoints.map((c) => c.id)).toEqual(['A', 'B', 'C']);
+    expect(small.controlPoints).toHaveLength(3);
     const front = small.halfW - GALPAO.hw - 3 - GALPAO.hw;
-    for (const cp of small.controlPoints) expect(Math.abs(cp.pos.x) + cp.radius).toBeLessThan(front - 2);
+    for (const cp of small.controlPoints) for (const r of cp.area) expect(Math.abs(r.x) + r.hw).toBeLessThan(front - 2);
     const cars = (size: 'medio' | 'grande') => generateMap(1, size).boxes.filter((b) => b.kind === 'carro').length;
     expect(cars('grande')).toBeGreaterThan(cars('medio') * 1.5);
   });

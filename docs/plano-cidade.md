@@ -81,3 +81,9 @@ O assalto e a arte do estacionamento (`plano-mundo.md`) continuam valendo e entr
 2. Cidade fixa desenhada ou sorteada a cada partida (proposta: fixa)?
 3. Bairros inspirados em lugares reais de Fortaleza (Beira-Mar, Centro, Parangaba...) ou fictícios?
 4. Areia da orla deixa mais lento?
+
+---
+
+## Status
+
+- **2026-12-08 · Dominações (feito).** Praça quente e praças frias removidas. Os pontos viraram **dominações**: lugares com nome e a forma do lugar em retângulos (`ControlPointDef { id, nome, curto, area, label }`), todas valendo ao mesmo tempo (+1 a cada 10 s). No estacionamento: Estacionamento Norte, Bilheteria do Castelão, Avenida Alberto Craveiro, Barracas do Espetinho, Estacionamento Sul (pequeno: 3). Sem luz própria por dominação. Sem vitória antecipada: a briga vai até o fim do tempo. Protocolo v11.
