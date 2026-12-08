@@ -13,17 +13,23 @@ interface Props {
   className?: string;
   /** Sem arrastar (decorativo). */
   still?: boolean;
-  /** Enquadramento: corpo inteiro ou rosto (editando cabelo, barba, acessório). */
-  framing?: 'body' | 'head';
+  /** Enquadramento: corpo inteiro, rosto, chapéu (mais aberto), pernas ou mãos. */
+  framing?: Framing;
 }
 
 // Câmera (posição e alvo) de cada enquadramento; a troca desliza.
 const BODY = { pos: new THREE.Vector3(0, 1.25, 3.9), look: new THREE.Vector3(0, 1, 0) }; // cabe 2,00 m de pé
-/** Altura da cabeça acompanha a altura do visual (o modelo tem 1,75 m). */
-const headFrame = (altura: number) => ({
-  pos: new THREE.Vector3(0, (1.72 * altura) / 175, 1.35),
-  look: new THREE.Vector3(0, (1.68 * altura) / 175, 0),
-});
+const shot = (y: number, dist: number, lookY = y) => ({ pos: new THREE.Vector3(0, y, dist), look: new THREE.Vector3(0, lookY, 0) });
+export type Framing = 'body' | 'head' | 'hat' | 'legs' | 'hands';
+/** Câmera de cada enquadramento; a altura da cabeça e das mãos acompanha a altura do visual (o modelo tem 1,75 m). */
+function framingShot(f: Framing, altura: number) {
+  const k = altura / 175;
+  if (f === 'head') return shot(1.72 * k, 1.35, 1.68 * k);
+  if (f === 'hat') return shot(1.85 * k, 1.9, 1.78 * k); // cartola e sombrero cabem
+  if (f === 'legs') return shot(0.6, 2.4, 0.5);
+  if (f === 'hands') return shot(1.15 * k, 2.5, 1.05 * k);
+  return BODY;
+}
 
 interface Stage {
   scene: THREE.Scene;
@@ -38,7 +44,7 @@ export function CharacterPreview({ team, visual, facing, className, still, frami
   const yaw = useRef(facing ?? 0.5);
   const dragging = useRef<number | null>(null);
   const frame = useRef(BODY);
-  frame.current = framing === 'head' ? headFrame(visual.altura) : BODY;
+  frame.current = framingShot(framing, visual.altura);
   const modelKey = () => (vrmAsset() ? 'vrm' : fighterAsset() ? 'glb' : '');
   // null = modelos ainda carregando: não monta nada, senão o boneco provisório pisca antes do seu.
   const [model, setModel] = useState<string | null>(null);

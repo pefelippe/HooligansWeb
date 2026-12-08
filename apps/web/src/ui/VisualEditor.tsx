@@ -1,5 +1,6 @@
 import { type CharacterVisual, clampVisual, randomVisual, unlockLevel, VISUAL_OPTIONS, VISUAL_RANGES, type VisualKey, type VisualRangeKey } from '@torcidas/shared';
 import { api } from '../api';
+import type { Framing } from './CharacterPreview';
 
 const LABELS: Record<VisualKey, string> = {
   pele: 'Pele',
@@ -37,17 +38,17 @@ const ALTURA_PRESETS = [115, 150, 170, 185, 200];
 
 /** Abas do editor; a prévia aproxima no rosto fora da aba do corpo. */
 export const VISUAL_TABS = [
-  { id: 'corpo', nome: 'Corpo', ranges: ['altura', 'peso', 'musculo'], keys: ['pele'], head: false },
-  { id: 'cabelo', nome: 'Cabelo', ranges: [], keys: ['cabelo', 'corCabelo'], head: true },
-  { id: 'rosto', nome: 'Rosto', ranges: [], keys: ['barba', 'corBarba', 'sobrancelha', 'pintura', 'oculos'], head: true },
-  { id: 'cabeca', nome: 'Cabeça', ranges: [], keys: ['chapeu', 'corChapeu'], head: true },
-  { id: 'cima', nome: 'Cima', ranges: [], keys: ['camisa', 'pescoco', 'extra'], head: false },
-  { id: 'baixo', nome: 'Baixo', ranges: [], keys: ['baixo', 'corBaixo', 'estampaBaixo', 'meia', 'calcado', 'corTenis'], head: false },
-  { id: 'maos', nome: 'Mãos', ranges: [], keys: ['mao', 'corMao'], head: false },
-] as const satisfies readonly { id: string; nome: string; ranges: readonly VisualRangeKey[]; keys: readonly VisualKey[]; head: boolean }[];
+  { id: 'corpo', nome: 'Corpo', ranges: ['altura', 'peso', 'musculo'], keys: ['pele'], frame: 'body' },
+  { id: 'cabelo', nome: 'Cabelo', ranges: [], keys: ['cabelo', 'corCabelo'], frame: 'head' },
+  { id: 'rosto', nome: 'Rosto', ranges: [], keys: ['barba', 'corBarba', 'sobrancelha', 'pintura', 'oculos'], frame: 'head' },
+  { id: 'cabeca', nome: 'Cabeça', ranges: [], keys: ['chapeu', 'corChapeu'], frame: 'hat' },
+  { id: 'cima', nome: 'Cima', ranges: [], keys: ['camisa', 'pescoco', 'extra'], frame: 'body' },
+  { id: 'baixo', nome: 'Baixo', ranges: [], keys: ['baixo', 'corBaixo', 'estampaBaixo', 'meia', 'calcado', 'corTenis'], frame: 'legs' },
+  { id: 'maos', nome: 'Mãos', ranges: [], keys: ['mao', 'corMao'], frame: 'hands' },
+] as const satisfies readonly { id: string; nome: string; ranges: readonly VisualRangeKey[]; keys: readonly VisualKey[]; frame: Framing }[];
 export type VisualTab = (typeof VISUAL_TABS)[number]['id'];
-/** Enquadramento da prévia para a aba: rosto nas abas de cabeça, corpo inteiro nas outras. */
-export const tabFraming = (tab: VisualTab): 'head' | 'body' => (VISUAL_TABS.find((x) => x.id === tab)?.head ? 'head' : 'body');
+/** Enquadramento da prévia para a aba (perto da peça que se está trocando). */
+export const tabFraming = (tab: VisualTab): Framing => VISUAL_TABS.find((x) => x.id === tab)?.frame ?? 'body';
 
 /** Grava o visual no perfil; devolve a mensagem de erro, ou null se deu certo. */
 export async function saveVisual(visual: CharacterVisual): Promise<string | null> {
