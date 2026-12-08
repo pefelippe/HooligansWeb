@@ -45,12 +45,12 @@
 /* ------------------------------------------------------------ minimapa e feed */
 .h-map { position: absolute; top: 18px; right: 18px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .h-map canvas { display: block; width: 150px; height: 150px; border-radius: 4px; background: rgba(10, 12, 16, 0.88); border: 1px solid rgba(255, 255, 255, 0.14); }
-.h-net { display: flex; align-items: center; gap: 10px; font: 600 11px var(--ui); color: #c9d0da; font-variant-numeric: tabular-nums; text-shadow: 0 1px 2px #000; }
+.h-net { position: absolute; top: 14px; left: 18px; display: flex; align-items: center; gap: 10px; font: 600 11px var(--ui); color: #c9d0da; font-variant-numeric: tabular-nums; text-shadow: 0 1px 2px #000; }
 .h-net button { height: 28px; padding: 0 10px; font-size: 11px; font-weight: 600; background: rgba(10, 12, 16, 0.85); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 4px; }
 .h-net button:hover { background: rgba(255, 77, 94, 0.25); }
 @media (max-width: 760px) { .h-map canvas { width: 110px; height: 110px; } }
 
-.h-feed { position: absolute; right: 18px; top: 212px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; max-width: 320px; pointer-events: none; }
+.h-feed { margin-top: 8px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; max-width: 320px; pointer-events: none; }
 .h-feed div { padding: 5px 10px; font-size: 12px; font-weight: 600; color: var(--text); background: rgba(10, 12, 16, 0.85); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 3px; animation: slidein 0.2s ease-out; }
 .h-feed .mine { color: var(--accent); border-color: var(--accent); }
 @keyframes slidein { from { opacity: 0; transform: translateX(10px); } }
@@ -278,7 +278,7 @@
    Todo cartão do HUD é papel claro com borda de tinta (mesma linguagem das telas e da pausa).
    Os tokens escuros são redefinidos dentro dos cartões, então o texto herdado também fica legível. */
 .game { --ink: #16181d; --paper: #fffdf7; --paper-2: #f1ede4; --cash: #1f8a3a; }
-.h-team, .h-pt, .h-feed div, .h-card, .h-slot, .prompt, .status-banner, .lock-hint, .h-help, .controls, .h-net, .game .chip, .h-shop, .game .panel {
+.h-team, .h-pt, .h-feed div, .h-card, .h-slot, .prompt, .status-banner, .lock-hint, .h-help, .controls, .game .chip, .h-shop, .game .panel {
   --text: var(--ink); --muted: #555b66; --line: rgba(22, 24, 29, 0.14); --line-strong: var(--ink); --danger: #d62839;
   color: var(--ink); background: var(--paper); border: 2px solid var(--ink); backdrop-filter: none; text-shadow: none;
 }
@@ -307,14 +307,13 @@
 
 /* minimapa e rede */
 .h-map canvas { border: 2px solid var(--ink); border-radius: 10px; box-shadow: 4px 4px 0 var(--ink); }
-.h-net { padding: 3px 4px 3px 10px; border-radius: 999px; }
-.h-net button { height: 24px; color: var(--ink); background: transparent; border: 2px solid var(--ink); border-radius: 999px; }
+.h-net button { height: 24px; color: var(--ink); background: var(--paper); border: 2px solid var(--ink); border-radius: 999px; box-shadow: 2px 2px 0 var(--ink); }
 .h-net button:hover { background: #fbe4e6; }
-.h-muted { color: #d62839; }
+.h-muted { color: #ff6b78; }
 
 /* feed */
 .h-feed div { border-radius: 8px; font-weight: 700; }
-.h-feed .mine { background: var(--accent); }
+.h-feed .mine { color: var(--ink); background: var(--accent); }
 
 /* jogador */
 .game .chip { border-radius: 999px; padding: 3px 9px; }

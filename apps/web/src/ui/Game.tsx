@@ -338,28 +338,28 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
         </div>
       )}
 
-      {/* Minimapa + rede */}
-      <div className="h-map">
-        <canvas ref={minimapRef} width={170} height={170} />
-        <div className="h-net">
-          <span>{hud ? `${Math.round(hud.rtt)} ms` : '—'}</span>
-          {hud?.perf && (
-            <span title={`${hud.perf.ms.toFixed(1)} ms · ${hud.perf.calls} draw calls · ${Math.round(hud.perf.tris / 1000)}k triângulos · qualidade ${hud.perf.quality}`}>
-              {hud.perf.fps} fps
-            </span>
-          )}
-          {hud?.muted && <span className="h-muted">Sem efeitos · M</span>}
-          <button onClick={onExit}>Sair</button>
-        </div>
+      {/* Rede e desempenho: canto de cima à esquerda, discreto */}
+      <div className="h-net">
+        <button onClick={onExit}>Sair</button>
+        <span>{hud ? `${Math.round(hud.rtt)} ms` : '—'}</span>
+        {hud?.perf && (
+          <span title={`${hud.perf.ms.toFixed(1)} ms · ${hud.perf.calls} draw calls · ${Math.round(hud.perf.tris / 1000)}k triângulos · qualidade ${hud.perf.quality}`}>
+            {hud.perf.fps} fps
+          </span>
+        )}
+        {hud?.muted && <span className="h-muted">Sem efeitos · M</span>}
       </div>
 
-      {/* Feed de nocautes */}
-      <div className="h-feed">
-        {feed.map((f) => (
-          <div key={f.id} className={f.mine ? 'mine' : ''}>
-            {f.text}
-          </div>
-        ))}
+      {/* Minimapa e, logo abaixo, o feed de nocautes */}
+      <div className="h-map">
+        <canvas ref={minimapRef} width={170} height={170} />
+        <div className="h-feed">
+          {feed.map((f) => (
+            <div key={f.id} className={f.mine ? 'mine' : ''}>
+              {f.text}
+            </div>
+          ))}
+        </div>
       </div>
 
       {/* Mira e indicadores */}
