@@ -382,6 +382,13 @@ export function visualColor(key: 'pele' | 'corCabelo' | 'corTenis', id: string):
   return opt.cor;
 }
 
+/** Cor (hex) das peças de cor livre; null = "cor da torcida" (o boneco resolve pelo time). */
+export function paletteColor(key: 'corBaixo' | 'corChapeu' | 'corMao', id: string): string | null {
+  if (id === 'time') return key === 'corMao' ? '#f2f2f2' : null;
+  const opt = (VISUAL_OPTIONS[key] as readonly { id: string; cor: string }[]).find((o) => o.id === id);
+  return opt && !opt.cor.startsWith('linear') ? opt.cor : null;
+}
+
 /** Cor da barba: a própria ou a do cabelo. */
 export function beardColor(v: CharacterVisual): string {
   return visualColor('corCabelo', v.corBarba === 'igual' ? v.corCabelo : v.corBarba);

@@ -9,12 +9,13 @@ import {
   randomVisual,
   type TeamSide,
   torcidaOfTeam,
+  paletteColor,
   visualColor,
   visualSeed,
 } from '@torcidas/shared';
 import * as THREE from 'three';
 import { pickAnim } from './fighterAnim';
-import { bodyMaterial, fighterAsset, hairAsset, SkinnedFighter } from './fighterModel';
+import { bodyMaterial, fighterAsset, hairAsset, outfitFor, SkinnedFighter, sleeveFor } from './fighterModel';
 import { vrmAsset, VrmFighter } from './vrmFighter';
 import { outlineMaterial, toonMaterial } from './toon';
 
@@ -365,7 +366,9 @@ export class CharacterView {
     const trimMat = mat(trim);
     // Calção e meião: os de sempre para as duas torcidas de origem; as outras usam o par de cores.
     const [shortsColor, socksColor] = team === 0 ? ['#111111', '#111111'] : team === 1 ? ['#f5f5f5', '#e30613'] : [t.cores[1], t.cores[0]];
-    const shorts = mat(new THREE.Color(shortsColor));
+    // Parte de baixo: cor livre ou a da torcida (fralda "da torcida" é branca, claro).
+    const bottomHex = paletteColor('corBaixo', v.corBaixo) ?? (v.baixo === 'fralda' ? '#f4f1e8' : shortsColor);
+    const shorts = mat(new THREE.Color(bottomHex));
     const socks = mat(new THREE.Color(socksColor));
     const shoes = mat(visualColor('corTenis', v.corTenis));
     const hair = mat(visualColor('corCabelo', v.corCabelo));
@@ -376,7 +379,7 @@ export class CharacterView {
     this.jerseyTex = jerseyTexture(t.cores[0], t.cores[1], (h % 98) + 1, nick);
     this.jerseyMat = asset
       ? bodyMaterial(
-          { skin: skin.color, shorts: shorts.color, socks: socks.color, shoes: shoes.color, trim, jersey: this.jerseyTex, sleeve: v.camisa === 'regata' ? 0.21 : v.camisa === 'mangaLonga' ? 0.6 : 0.36, stripes: v.camisa === 'listrada', shirtless: v.camisa === 'semCamisa', paint: v.pintura, paintA: this.shirtColor, paintB: trim, hair: hair.color, beardColor: beard.color, beard: v.barba, scalp: v.cabelo === 'careca' ? 'nenhum' : v.cabelo === 'calvo' ? 'coroa' : 'todo', girth: shape.girth, legs: shape.legs, belly: shape.belly, fat: shape.fat },
+          { skin: skin.color, shorts: shorts.color, socks: socks.color, shoes: shoes.color, trim, jersey: this.jerseyTex, sleeve: sleeveFor(v.camisa), stripes: v.camisa === 'listrada', shirtless: v.camisa === 'semCamisa', paint: v.pintura, paintA: this.shirtColor, paintB: trim, hair: hair.color, beardColor: beard.color, beard: v.barba, scalp: v.cabelo === 'careca' ? 'nenhum' : v.cabelo === 'calvo' ? 'coroa' : 'todo', girth: shape.girth, legs: shape.legs, belly: shape.belly, fat: shape.fat, outfit: outfitFor(v, shorts.color) },
         )
       : Object.assign(mat(0xffffff), { map: this.jerseyTex });
     this.allMats.push(skin, this.shirtMat, this.jerseyMat, trimMat, shorts, socks, shoes, hair, eyeMat);

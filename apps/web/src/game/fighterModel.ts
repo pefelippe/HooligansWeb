@@ -101,6 +101,7 @@ function prepare(scene: THREE.Object3D, anims: THREE.AnimationClip[]): FighterAs
 
 /** Faixas de roupa em metros no espaço do modelo (pose T de ligação, pés em y=0, frente +Z). */
 const OUTFIT = { shoe: 0.09, sock: 0.4, knee: 0.52, hem: 0.97, neck: 1.47, armX: 0.21, armY: 1.2 };
+const OUTFIT_KNEE = OUTFIT.knee;
 /** Pescoço (cilindro vertical): a gola contorna em volta dele até `top`. */
 const COLLAR = { z: -0.045, r: 0.072, top: 1.57 };
 
@@ -132,6 +133,69 @@ export interface BodyColors {
   belly: number;
   /** Obesidade (0 a 1, do "gordo" ao "obeso"): barriga caída, pneus, peito, pescoço e braços gordos. */
   fat: number;
+  /** Corte das peças pintadas (camisa, parte de baixo, meia, calçado): ver outfitFor. */
+  outfit: Outfit;
+}
+
+/** Faixas (m, pose de ligação) e detalhes das peças pintadas no corpo. */
+export interface Outfit {
+  /** Barra da camisa (cropped sobe). */
+  topHem: number;
+  open: boolean;
+  jacket: boolean;
+  ragged: boolean;
+  /** Parte de baixo de botLo a botHi; botCut sobe a perna da cueca/sunga nos lados. */
+  botLo: number;
+  botHi: number;
+  botCut: number;
+  /** 0 lisa, 1 listras, 2 coração, 3 oncinha, 4 xadrez, 5 bolinha. */
+  pattern: number;
+  patternCol: THREE.Color;
+  sockLo: number;
+  sockHi: number;
+  sockStripes: boolean;
+  /** 0 tênis, 1 chinelo, 2 bota, 3 descalço. */
+  shoe: number;
+}
+
+const BAIXO: Record<CharacterVisual['baixo'], [lo: number, hi: number, cut: number]> = {
+  short: [OUTFIT_KNEE, 0.97, 0],
+  bermuda: [0.42, 0.97, 0],
+  calca: [0.09, 0.97, 0],
+  cueca: [0.82, 0.95, 0.06],
+  sambaCancao: [0.68, 0.96, 0],
+  sunga: [0.85, 0.93, 0.045],
+  fralda: [0.78, 1.0, 0.05],
+};
+const ESTAMPA: Record<CharacterVisual['estampaBaixo'], number> = { lisa: 0, listras: 1, coracao: 2, oncinha: 3, xadrez: 4, bolinha: 5 };
+
+/** Corte das peças pelo visual. `bottom` é a cor da parte de baixo (a estampa contrasta com ela). */
+export function outfitFor(v: CharacterVisual, bottom: THREE.Color): Outfit {
+  const [botLo, botHi, botCut] = BAIXO[v.baixo];
+  const lum = bottom.r * 0.3 + bottom.g * 0.59 + bottom.b * 0.11;
+  const contrast = new THREE.Color(lum > 0.55 ? 0x1a1a1a : 0xf4f4f4);
+  const redish = bottom.r > 0.6 && bottom.g < 0.35;
+  const patternCol = v.estampaBaixo === 'coracao' ? new THREE.Color(redish ? 0xffffff : 0xe0283c) : v.estampaBaixo === 'oncinha' ? new THREE.Color(0x2a1a0e) : contrast;
+  return {
+    topHem: v.camisa === 'cropped' ? 1.13 : 0.97,
+    open: v.camisa === 'aberta',
+    jacket: v.camisa === 'jaqueta',
+    ragged: v.camisa === 'abada',
+    botLo,
+    botHi,
+    botCut,
+    pattern: ESTAMPA[v.estampaBaixo],
+    patternCol,
+    sockLo: 0.09,
+    sockHi: v.meia === 'semMeia' ? 0 : v.meia === 'curta' ? 0.15 : 0.4,
+    sockStripes: v.meia === 'listrada',
+    shoe: { tenis: 0, chinelo: 1, bota: 2, descalco: 3 }[v.calcado],
+  };
+}
+
+/** Manga (|x|, m) por modelo de camisa: regata e abadá param no ombro. */
+export function sleeveFor(camisa: CharacterVisual['camisa']): number {
+  return camisa === 'regata' || camisa === 'abada' ? 0.21 : camisa === 'mangaLonga' || camisa === 'jaqueta' ? 0.6 : 0.36;
 }
 
 /**
@@ -260,6 +324,15 @@ export function bodyMaterial(c: BodyColors): THREE.MeshToonMaterial {
     uBeardCol: { value: c.beardColor },
     uBeard: { value: BEARD[c.beard] },
     uScalp: { value: { nenhum: 0, todo: 1, coroa: 2 }[c.scalp] },
+    uTopHem: { value: c.outfit.topHem },
+    uOpen: { value: c.outfit.open ? 1 : 0 },
+    uJacket: { value: c.outfit.jacket ? 1 : 0 },
+    uRagged: { value: c.outfit.ragged ? 1 : 0 },
+    uBot: { value: new THREE.Vector3(c.outfit.botLo, c.outfit.botHi, c.outfit.botCut) },
+    uPattern: { value: c.outfit.pattern },
+    uPatternCol: { value: c.outfit.patternCol },
+    uSock: { value: new THREE.Vector3(c.outfit.sockLo, c.outfit.sockHi, c.outfit.sockStripes ? 1 : 0) },
+    uShoe: { value: c.outfit.shoe },
   };
   m.userData.uniforms = uniforms;
   m.onBeforeCompile = (s) => {
@@ -279,7 +352,10 @@ uniform float uSleeve, uStripes, uScalp, uShirtless;
 uniform int uPaint;
 uniform vec3 uPaintA, uPaintB;
 uniform vec3 uHead, uHair, uBeardCol;
-uniform int uBeard;`,
+uniform int uBeard;
+uniform float uTopHem, uOpen, uJacket, uRagged;
+uniform vec3 uBot, uSock, uPatternCol;
+uniform int uPattern, uShoe;`,
       )
       .replace(
         '#include <map_fragment>',
@@ -290,9 +366,18 @@ uniform int uBeard;`,
   // Gola: acima da linha do ombro a camisa sobe até o pescoço (fora do cilindro do pescoço).
   float nr = length(vec2(vBind.x, vBind.z - ${COLLAR.z.toFixed(3)}));
   bool collar = !arm && y < ${COLLAR.top.toFixed(3)} && nr > ${COLLAR.r.toFixed(3)};
-  bool shirt = arm ? ax < uSleeve : (y >= ${OUTFIT.hem.toFixed(3)} && (y < ${OUTFIT.neck.toFixed(3)} || collar));
+  // Abadá rasgado: barra em zigue-zague.
+  float hem = uTopHem + (uRagged > 0.5 ? 0.04 * abs(fract(vBind.x * 9.0 + (vBind.z > 0.0 ? 0.0 : 0.5)) - 0.5) * 2.0 : 0.0);
+  bool shirt = arm ? ax < uSleeve : (y >= hem && (y < ${OUTFIT.neck.toFixed(3)} || collar));
   if (uShirtless > 0.5) shirt = false;
   bool trimEdge = false;
+  // Camisa aberta: fenda no meio da frente, mais larga embaixo (barriga de fora).
+  bool openEdge = false;
+  if (shirt && !arm && uOpen > 0.5 && vBind.z > 0.0) {
+    float w = 0.025 + 0.07 * clamp((1.45 - y) / 0.45, 0.0, 1.0);
+    if (ax < w) shirt = false;
+    else openEdge = ax < w + 0.014;
+  }
   if (shirt && uSleeve < 0.25 && !arm) {
     // Regata: cava funda nos ombros, alças, decote na frente e nas costas.
     bool strap = ax > 0.06 && ax < 0.155;
@@ -302,6 +387,9 @@ uniform int uBeard;`,
   } else if (shirt) {
     trimEdge = arm ? ax > uSleeve - 0.025 : (y > ${OUTFIT.neck.toFixed(3)} && nr < ${(COLLAR.r + 0.014).toFixed(3)});
   }
+  // Jaqueta: zíper no meio da frente e barra.
+  if (shirt && !arm && uJacket > 0.5) trimEdge = trimEdge || (vBind.z > 0.0 && ax < 0.008) || y < hem + 0.03;
+  if (openEdge) trimEdge = true;
   if (shirt) {
     float v = clamp((y - ${OUTFIT.hem.toFixed(3)}) / ${(OUTFIT.neck - OUTFIT.hem).toFixed(3)}, 0.0, 1.0);
     // Costas: quem olha de trás tem a direita em -X, então u cresce com -x.
@@ -309,10 +397,38 @@ uniform int uBeard;`,
     col = texture2D(uJersey, uv).rgb;
     if (uStripes > 0.5 && !arm && fract(y * 7.0) < 0.35) col = uTrim;
     if (trimEdge) col = uTrim; // gola, punho da manga e borda da regata
-  } else if (y < ${OUTFIT.shoe.toFixed(3)}) col = uShoes;
-  else if (y < ${OUTFIT.sock.toFixed(3)}) col = uSocks;
-  else if (y >= ${OUTFIT.knee.toFixed(3)} && y < ${OUTFIT.hem.toFixed(3)}) col = uShorts;
-  else if (y >= ${OUTFIT.neck.toFixed(3)}) {${FACE_GLSL}}
+  } else {
+    // Calçado: tênis, chinelo (sola e tira no peito do pé), bota ou descalço.
+    bool foot = uShoe == 0 ? y < ${OUTFIT.shoe.toFixed(3)} : uShoe == 2 ? y < 0.24 : uShoe == 1 ? (y < 0.018 || (y > 0.034 && y < 0.052 && vBind.z > 0.0 && vBind.z < 0.1)) : false;
+    // Parte de baixo; cueca e sunga sobem nos lados (perna cavada).
+    float lo = uBot.x + uBot.z * smoothstep(0.04, 0.16, ax);
+    bool bottom = y >= lo && y < uBot.y;
+    bool sock = y >= uSock.x && y < uSock.y;
+    if (foot) col = uShoes;
+    else if (bottom) {
+      col = uShorts;
+      vec2 p = vec2(vBind.z > 0.0 ? vBind.x : -vBind.x, y);
+      if (uPattern == 1 && fract(y * 16.0) < 0.45) col = uPatternCol;
+      else if (uPattern == 2) {
+        vec2 q = (fract(p / 0.06) - 0.5) * 2.8;
+        q.y += 0.35;
+        float h = q.x * q.x + q.y * q.y - 1.0;
+        if (h * h * h - q.x * q.x * q.y * q.y * q.y < 0.0) col = uPatternCol;
+      } else if (uPattern == 3) {
+        vec2 c = floor(p / 0.055);
+        vec2 r = fract(sin(vec2(dot(c, vec2(127.1, 311.7)), dot(c, vec2(269.5, 183.3)))) * 43758.5453);
+        float d = length(fract(p / 0.055) - 0.3 - 0.4 * r);
+        if (d < 0.2) col = d > 0.11 ? uPatternCol : col * 0.78;
+      } else if (uPattern == 4) {
+        vec2 c = floor(p / 0.035);
+        if (mod(c.x + c.y, 2.0) > 0.5) col = mix(col, uPatternCol, 0.55);
+      } else if (uPattern == 5) {
+        vec2 q = fract(p / 0.05) - 0.5;
+        if (dot(q, q) < 0.05) col = uPatternCol;
+      }
+    } else if (sock) col = uSock.z > 0.5 && fract(y * 25.0) < 0.5 ? uTrim : uSocks;
+    else if (y >= ${OUTFIT.neck.toFixed(3)}) {${FACE_GLSL}}
+  }
   diffuseColor.rgb *= col;
 }`,
       );
