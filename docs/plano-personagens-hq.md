@@ -17,6 +17,18 @@ Conferido em screenshots do Chrome headless (página de teste com 6 lutadores, c
 - **Fase 4:** opções novas em `visual.ts`: camisa `mangaLonga` e `semCamisa`, `sobrancelha` (normal, grossa, fina, levantada, monocelha), `pintura` (listras, meio a meio, máscara, nas cores do time), `corTenis` (7 cores; antes era sorteado pelo id) e `extra` (cachecol, munhequeiras, bandeira nas costas). Editor em 4 abas (Corpo, Cabelo, Rosto, Roupa), com o enquadramento definido pela aba (`tabFraming`). Perfil antigo abre igual com os padrões novos (teste em `visual.test.ts`). Os bots também sorteiam as opções novas.
 - **Fase 5 (parcial):** `toonifyScene` troca os materiais PBR do cenário por toon com a mesma cor e textura. O passe de pós (traço por borda e retícula) não foi feito.
 - **Fase 6 (parcial):** squash & stretch no hitstop; estrelinhas girando na cabeça de quem está caído, no chão, nocauteado ou com a guarda quebrada. Linhas de velocidade e poeira não foram feitas.
+- **Guarda-roupa zoeira (2026-12-08, segundo pedido):**
+  - Em `visual.ts`, o `acessorio` foi dividido em `chapeu`, `oculos` e `pescoco`, e entraram as chaves `baixo`, `corBaixo`, `estampaBaixo`, `meia`, `calcado`, `mao`, `corMao` e `corChapeu`. Protocolo v15.
+  - Novas camisas: jaqueta, aberta, cropped e abadá. Novos extras: mochila, pochete, boia e asas.
+  - A peça de cima mantém a cor da torcida; as outras têm cor livre.
+  - O perfil antigo converte `acessorio`. O `randomVisual` mantém os sorteios antigos (fixados em teste). O botão "Sortear zoeira" exagera.
+  - O desbloqueio por nível está pronto, mas desligado: `UNLOCKS_PLANEJADOS` + `PECAS_NOVAS_POR_NIVEL = false`.
+  - Roupas, estampas, meias e calçados são pintados no shader (`Outfit` em `fighterModel.ts`).
+  - Peso alto vira obeso de verdade (`uFat`).
+  - Chapéus, óculos, pescoço, mãos e costas estão em `game/wardrobe.ts`: cada peça é uma malha só, com cor por vértice e um material por lutador.
+  - Medido com 40 lutadores com tudo equipado: 7,0 ms e 953 draw calls (sem peças: 6,1 ms e 673).
+  - O editor tem 7 abas, com enquadramentos de chapéu, pernas e mãos.
+  - Limites: o caminho VRM não tem acessórios, e o boneco provisório (sem glb) só ganha chapéu e óculos.
 - Nome, vida e seta sobem para quem passa de 1,75 m (a cabeça maior cobria a barra).
 - A bandeira nas costas cai 60% pela gravidade a cada quadro (presa rígida ao peito, abria um vão quando a guarda inclinava o tronco).
 - **Falta:** boca e olhos expressivos, passe de pós do cenário, linhas de velocidade e poeira, cortes modelados para o resto, teste numa partida real e medição de FPS com o máximo de lutadores.
