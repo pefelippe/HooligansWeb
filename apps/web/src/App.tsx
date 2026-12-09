@@ -79,13 +79,7 @@ export function App() {
 
   const load = useCallback(async () => {
     try {
-      const m = await api<Me>('/me');
-      // Sessão anônima é só do smoke test; no web, quem tiver uma sobrando volta para o login.
-      if (m.user.anonymous) {
-        await authClient.signOut();
-        return setMe(null);
-      }
-      setMe(m);
+      setMe(await api<Me>('/me'));
     } catch (e) {
       if ((e as Error).message !== 'nao_autenticado') throw e;
       setMe(null);

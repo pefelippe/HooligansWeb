@@ -2,10 +2,10 @@ import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { anonymous } from 'better-auth/plugins';
 import { db, schema } from './db';
-import { env, googleEnabled, isProd } from './env';
+import { env, googleEnabled } from './env';
 
 // Login com Google. Cada conta tem perfil e estatísticas próprios (cookie de sessão).
-// A sessão anônima só existe fora de produção, para o smoke test do game server.
+// Sessão anônima = visitante: joga sem conta e o progresso fica preso ao cookie do navegador.
 export const auth = betterAuth({
   secret: env.BETTER_AUTH_SECRET,
   baseURL: env.BETTER_AUTH_URL,
@@ -14,5 +14,5 @@ export const auth = betterAuth({
   socialProviders: googleEnabled
     ? { google: { clientId: env.GOOGLE_CLIENT_ID!, clientSecret: env.GOOGLE_CLIENT_SECRET!, prompt: 'select_account' } }
     : {},
-  plugins: isProd ? [] : [anonymous()],
+  plugins: [anonymous()],
 });

@@ -34,6 +34,15 @@ export function Login({ initialError }: { initialError: string | null }) {
     );
   }
 
+  async function guest() {
+    setError(null);
+    setRedirecting(true);
+    const r = await authClient.signIn.anonymous();
+    if (!r.error) return window.location.reload();
+    setRedirecting(false);
+    setError(r.error.message ?? 'Não foi possível entrar como visitante');
+  }
+
   return (
     <main className="screen ln">
       <section className="ln-side">
@@ -46,12 +55,15 @@ export function Login({ initialError }: { initialError: string | null }) {
           <GoogleButton onClick={login} disabled={redirecting}>
             {redirecting ? 'Abrindo o Google…' : 'Entrar com Google'}
           </GoogleButton>
+          <button type="button" className="ghost" onClick={guest} disabled={redirecting}>
+            Jogar como visitante (sem conta)
+          </button>
           {error && (
             <p className="err" role="alert">
               {error}
             </p>
           )}
-          <small>Usamos só o seu nome e a sua foto do Google. Nada é postado na sua conta.</small>
+          <small>Usamos só o seu nome e a sua foto do Google. Nada é postado na sua conta. Como visitante, o progresso fica só neste navegador.</small>
         </div>
       </section>
       <section className="ln-art" aria-hidden="true">
