@@ -47,6 +47,7 @@ export interface NetHandlers {
   onRoster(players: RosterEntry[]): void;
   onEvents(events: MatchEvent[]): void;
   onBuyResult(ok: boolean, item: string, reason?: string): void;
+  onChat?(m: Extract<ServerMessage, { t: 'chat' }>): void;
   onMatchEnd(result: MatchResult): void;
   /** `code` < 4000: a rede caiu (dá para voltar sozinho); 4000+: o servidor encerrou de propósito. */
   onClose(reason: string, code: number): void;
@@ -108,6 +109,18 @@ export class GameConnection {
     this.send({ t: 'buy', item });
   }
 
+  chat(text: string, toTeam: boolean): void {
+    this.send({ t: 'chat', text, toTeam });
+  }
+
+  emote(emote: string): void {
+    this.send({ t: 'emote', emote });
+  }
+
+  garage(kind: 'moto' | 'carro'): void {
+    this.send({ t: 'garage', kind });
+  }
+
   equip(item: string): void {
     this.send({ t: 'equip', item });
   }
@@ -128,6 +141,9 @@ export class GameConnection {
         break;
       case 'events':
         this.h.onEvents(msg.events);
+        break;
+      case 'chat':
+        this.h.onChat?.(msg);
         break;
       case 'buyResult':
         this.h.onBuyResult(msg.ok, msg.item, msg.reason);
@@ -212,7 +228,9 @@ export function lerpCars(a: readonly CarInfo[] | undefined, b: CarInfo[] | undef
   return b.map((cb) => {
     const ca = prev.get(cb.id);
     if (!ca || ca.dead !== cb.dead || Math.hypot(cb.x - ca.x, cb.z - ca.z) > 6) return cb;
-    return { ...cb, x: ca.x + (cb.x - ca.x) * alpha, z: ca.z + (cb.z - ca.z) * alpha, yaw: lerpAngle(ca.yaw, cb.yaw, alpha) };
+    const y = ca.y !== undefined || cb.y !== undefined ? { y: (ca.y ?? 0) + ((cb.y ?? 0) - (ca.y ?? 0)) * alpha } : {};
+    const turret = ca.turret !== undefined && cb.turret !== undefined ? { turret: lerpAngle(ca.turret, cb.turret, alpha) } : {};
+    return { ...cb, x: ca.x + (cb.x - ca.x) * alpha, z: ca.z + (cb.z - ca.z) * alpha, ...y, yaw: lerpAngle(ca.yaw, cb.yaw, alpha), ...turret };
   });
 }
 

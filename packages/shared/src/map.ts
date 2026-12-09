@@ -24,15 +24,19 @@ export interface Box {
   z: number;
   hw: number;
   hd: number;
-  /** Altura, só para renderização. */
+  /** Topo (m): colide de `y0` até aqui. */
   h: number;
-  kind: 'carro' | 'onibus' | 'barraca' | 'muro' | 'grade' | 'estadio' | 'galpao' | 'movel' | 'quiosque' | 'barreira' | 'predio' | 'casa' | 'marco' | 'sucata' | 'jangada' | 'agua' | 'banco';
+  /** Base (m), padrão 0: laje, parede do andar de cima e guarda-corpo só colidem de y0 a h (passa-se por baixo). */
+  y0?: number;
+  /** Portão só de membros: esta torcida passa (a pé e de carro); tiro e visão passam para todos (é grade). */
+  onlyTeam?: TeamSide;
+  kind: 'carro' | 'onibus' | 'barraca' | 'muro' | 'grade' | 'estadio' | 'galpao' | 'movel' | 'quiosque' | 'barreira' | 'predio' | 'casa' | 'marco' | 'sucata' | 'jangada' | 'agua' | 'banco' | 'laje' | 'portao';
   /** Marco da cidade (kind 'marco'): qual peça o cliente desenha. */
   marco?: 'coluna' | 'catedral' | 'mercado' | 'iracema' | 'dragao' | 'loja' | 'bomba' | 'trave' | 'estacao' | 'teatro' | 'fonte' | 'palco';
   /** Só colide (o cliente desenha a peça de outro jeito, ex.: as fatias do estádio oval). */
   hidden?: boolean;
   /** Móvel da sede: qual peça (o cliente desenha; aqui só colide). */
-  movel?: 'sofa' | 'mesa' | 'engradados';
+  movel?: 'sofa' | 'mesa' | 'engradados' | 'balcao' | 'sinuca' | 'bateria' | 'prateleira' | 'tv' | 'armario';
   /** Cor (hex), só para renderização. */
   color: string;
   /** Galpão: de qual time é a parede. */
@@ -66,6 +70,10 @@ export interface SedeDef {
   area: Rect;
   /** Pontos logo fora e logo dentro de cada portão (navegação dos bots). */
   doors: { outside: Vec2; inside: Vec2 }[];
+  /** Garagem (pátio na frente do portão): ali a torcida tira moto ou carro; yaw = virado para a rua. Só na cidade. */
+  garage?: Rect & { yaw: number };
+  /** Sede duplex: o lote inteiro (o cliente desenha com duplexLayout e duplexPoint). */
+  duplex?: Rect;
 }
 
 /**
@@ -138,7 +146,49 @@ export interface GameMap {
   /** Cidade: grafo de ruas para os bots (nós e próximo salto do menor caminho). */
   nav?: NavGraph;
   /** Cidade: onde os carros dirigíveis nascem (e voltam depois de destruídos). */
-  carSpawns?: { x: number; z: number; yaw: number; kind?: 'carro' | 'moto' }[];
+  carSpawns?: { x: number; z: number; yaw: number; kind?: import('./cars').VehicleKind; /** Fixo da sede desta torcida (pintado nas cores dela). */ team?: TeamSide }[];
+  /** Cidade: água (mar, lagoa, lago). Dentro do retângulo, a faixa de `raso` m da borda dá pé; o resto é fundo (nada). */
+  water?: Water[];
+  /** Cidade: limite norte (m) quando o mar passa da borda do mapa. Quem nada longe é segurado aqui (correnteza). */
+  northZ?: number;
+}
+
+export type Water = Rect & { raso: number };
+export type WaterDepth = 'raso' | 'fundo' | null;
+
+/** Profundidade da água no ponto: null em terra, raso na faixa da margem, fundo no meio. */
+export function waterAt(water: readonly Water[] | undefined, p: Vec2): WaterDepth {
+  if (!water) return null;
+  for (const w of water) {
+    const ex = w.hw - Math.abs(p.x - w.x);
+    const ez = w.hd - Math.abs(p.z - w.z);
+    if (ex >= 0 && ez >= 0) return Math.min(ex, ez) > w.raso ? 'fundo' : 'raso';
+  }
+  return null;
+}
+
+/** O segmento a→b passa pela água funda (para os bots não traçarem rota por dentro dela). */
+export function segmentCrossesDeep(water: readonly Water[] | undefined, a: Vec2, b: Vec2): boolean {
+  if (!water) return false;
+  const d = { x: b.x - a.x, z: b.z - a.z };
+  return water.some((w) => {
+    const box: Box = { x: w.x, z: w.z, hw: w.hw - w.raso, hd: w.hd - w.raso, h: 1, kind: 'agua', color: '' };
+    const span = rayBox(a, d, box, 0.5);
+    return !!span && span[0] <= 1 && span[1] >= 0;
+  });
+}
+
+/** Margem mais perto de quem está na água: um ponto 2 m fora da borda do retângulo, saindo pelo lado mais curto. */
+export function shoreFrom(water: readonly Water[] | undefined, p: Vec2): Vec2 | null {
+  const w = water?.find((r) => Math.abs(p.x - r.x) <= r.hw && Math.abs(p.z - r.z) <= r.hd);
+  if (!w) return null;
+  const sides = [
+    { d: p.x - (w.x - w.hw), to: { x: w.x - w.hw - 2, z: p.z } },
+    { d: w.x + w.hw - p.x, to: { x: w.x + w.hw + 2, z: p.z } },
+    { d: p.z - (w.z - w.hd), to: { x: p.x, z: w.z - w.hd - 2 } },
+    { d: w.z + w.hd - p.z, to: { x: p.x, z: w.z + w.hd + 2 } },
+  ].sort((a, b) => a.d - b.d);
+  return sides[0]!.to;
 }
 
 export type GroundKind = 'asfalto' | 'calcada' | 'areia' | 'grama' | 'agua' | 'praca' | 'terra' | 'concreto';
@@ -425,11 +475,12 @@ export function segmentBoxHit(boxes: readonly Box[], a: Vec3, b: Vec3): number {
   let best = 1;
   for (const i of boxesNear(boxes, Math.min(a.x, b.x), Math.min(a.z, b.z), Math.max(a.x, b.x), Math.max(a.z, b.z))) {
     const box = boxes[i]!;
+    if (box.onlyTeam !== undefined) continue; // portão de grade: não tapa tiro, visão nem câmera
     let t0 = 0;
     let t1 = best;
     const slabs: [number, number, number, number][] = [
       [a.x, d.x, box.x - box.hw, box.x + box.hw],
-      [a.y, d.y, 0, box.h],
+      [a.y, d.y, box.y0 ?? 0, box.h],
       [a.z, d.z, box.z - box.hd, box.z + box.hd],
     ];
     let hit = true;
@@ -461,7 +512,19 @@ export const STEP_UP = 0.3;
 /** Topo mais alto (acima do chão) que dá para escalar: carro sim; barraca, quiosque e grade não. */
 export const CLIMB_MAX = 1.6;
 
-type Solids = Pick<GameMap, 'boxes' | 'circles' | 'halfW' | 'halfD'>;
+/** Altura do corpo: caixa com a base acima da cabeça (laje do andar de cima) não encosta. */
+export const BODY_H = 1.8;
+
+/** A caixa não encosta em quem tem o pé em `y`: topo até o degrau, ou base acima da cabeça. */
+const clears = (b: Box, y: number) => b.h <= y + STEP_UP || (b.y0 ?? 0) >= y + BODY_H;
+
+/** O que a simulação precisa do mapa: colisão, bordas e água. */
+export type Solids = Pick<GameMap, 'boxes' | 'circles' | 'halfW' | 'halfD' | 'water' | 'northZ'>;
+
+/** Colisão da simulação a partir do mapa (mesmo objeto no servidor e na predição). */
+export function mapCollision(map: GameMap): Solids {
+  return { boxes: map.boxes, circles: map.circles, halfW: map.halfW, halfD: map.halfD, water: map.water, northZ: map.northZ };
+}
 
 /** Altura do chão debaixo do ponto: o topo mais alto alcançável (até `y + STEP_UP`) com o ponto em cima. */
 export function groundHeight(boxes: readonly Box[], p: Vec2, y: number): number {
@@ -476,9 +539,10 @@ export function groundHeight(boxes: readonly Box[], p: Vec2, y: number): number 
 /**
  * Empurra um círculo (lutador) para fora dos obstáculos. Determinístico.
  * Caixa com o topo abaixo do pé (`y`) não colide: dá para andar em cima do carro.
+ * Laje acima da cabeça também não; `team` passa pelo portão de membros da própria sede.
  * Devolve quanto empurrou (m), para detectar o impacto contra a parede.
  */
-export function resolveCircleCollision(pos: Vec2, radius: number, map: Solids, y = 0): number {
+export function resolveCircleCollision(pos: Vec2, radius: number, map: Solids, y = 0, team?: number): number {
   const x0 = pos.x;
   const z0 = pos.z;
   const near = () => boxesNear(map.boxes, pos.x - radius, pos.z - radius, pos.x + radius, pos.z + radius);
@@ -486,7 +550,7 @@ export function resolveCircleCollision(pos: Vec2, radius: number, map: Solids, y
   for (let k = 0; k < cand.length; k++) {
     const i = cand[k]!;
     const b = map.boxes[i]!;
-    if (b.h <= y + STEP_UP) continue;
+    if (clears(b, y) || (b.onlyTeam !== undefined && b.onlyTeam === team)) continue;
     // Descarte rápido: longe da caixa.
     if (Math.abs(pos.x - b.x) > b.hw + radius || Math.abs(pos.z - b.z) > b.hd + radius) continue;
     const cx = Math.max(b.x - b.hw, Math.min(b.x + b.hw, pos.x));
@@ -526,7 +590,7 @@ export function resolveCircleCollision(pos: Vec2, radius: number, map: Solids, y
     pos.z = c.z + (dz / d) * min;
   }
   pos.x = Math.max(-map.halfW + radius, Math.min(map.halfW - radius, pos.x));
-  pos.z = Math.max(-map.halfD + radius, Math.min(map.halfD - radius, pos.z));
+  pos.z = Math.max(-map.halfD + radius, Math.min((map.northZ ?? map.halfD) - radius, pos.z));
   return Math.hypot(pos.x - x0, pos.z - z0);
 }
 
@@ -572,7 +636,7 @@ export function findTraverse(map: Solids, p: Vec2, level: number, dir: Vec2, r: 
   const reach = t.probe + r;
   for (const i of boxesNear(map.boxes, p.x - reach, p.z - reach, p.x + reach, p.z + reach)) {
     const b = map.boxes[i]!;
-    if (b.h <= level + STEP_UP) continue;
+    if (clears(b, level)) continue;
     const span = rayBox(p, dir, b, r);
     if (!span || span[0] > t.probe || span[1] < 0 || span[0] >= tIn) continue;
     hit = b;

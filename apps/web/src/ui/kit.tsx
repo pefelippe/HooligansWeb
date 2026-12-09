@@ -8,35 +8,28 @@ export function Key({ children, wide }: { children: ReactNode; wide?: boolean })
   return <kbd className={`key ${wide ? 'wide' : ''}`}>{children}</kbd>;
 }
 
-const INITIALS: Record<string, string> = { cearalove: 'CL', 'lions-do-pici': 'LP' };
+const INITIALS: Record<string, string> = { cearalove: 'CL', 'lions-do-pici': 'LP', 'bonde-da-jacarecanga': 'BJ', 'galera-de-messejana': 'GM' };
 
-/** Escudo da torcida: listras nas cores e as iniciais. */
-export function Crest({ torcida, size = 40 }: { torcida: Torcida; size?: number }) {
-  const [a, b] = torcida.cores;
-  return (
-    <span
-      className="crest"
-      style={{
-        width: size,
-        height: size * 1.12,
-        fontSize: size * 0.36,
-        background: `repeating-linear-gradient(90deg, ${a} 0 ${size / 5}px, ${b} ${size / 5}px ${(size / 5) * 2}px)`,
-      }}
-    >
-      <b style={{ background: a }}>{INITIALS[torcida.id] ?? torcida.nome.slice(0, 2)}</b>
-    </span>
-  );
-}
+export const SHIELD = 'M4 4H96V60C96 88 74 104 50 112C26 104 4 88 4 60Z';
 
-/** Escudo quadrado das telas de menu: cor principal, faixa na secundária e as iniciais. */
+/** Escudo da torcida: brasão na cor principal, faixa e contorno na secundária, estrela e sigla. */
 export function Badge({ torcida, size = 44 }: { torcida: Torcida; size?: number }) {
   const [a, b] = torcida.cores;
+  const small = size < 30; // pequeno demais para a estrela: contorno mais grosso e sigla maior
   return (
-    <span className="badge" aria-hidden="true" style={{ width: size, height: size, fontSize: size * 0.42, background: a, color: inkOn(a), borderBottomColor: b, borderBottomWidth: Math.max(4, Math.round(size / 8)) }}>
-      {INITIALS[torcida.id] ?? torcida.nome.slice(0, 2)}
-    </span>
+    <svg className="shield" width={size} height={size * 1.16} viewBox="0 0 100 116" aria-hidden="true">
+      <path d={SHIELD} fill={a} />
+      <path d="M4 4H96V28H4Z" fill={b} />
+      {!small && <polygon points="50,9 52,14 57.5,14.3 53.2,17.6 54.6,23 50,20 45.4,23 46.8,17.6 42.5,14.3 48,14" fill={a} />}
+      <path d={SHIELD} fill="none" stroke={b} strokeWidth={small ? 6 : 4} />
+      <text x="50" y={small ? 86 : 82} textAnchor="middle" fontSize={small ? 46 : 42} fill={inkOn(a)} style={{ fontFamily: "Anton, 'Arial Narrow', sans-serif" }}>
+        {initialsOf(torcida)}
+      </text>
+    </svg>
   );
 }
+
+export const Crest = Badge;
 
 export const initialsOf = (t: Torcida) => INITIALS[t.id] ?? t.nome.slice(0, 2);
 

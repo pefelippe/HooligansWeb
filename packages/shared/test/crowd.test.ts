@@ -26,22 +26,90 @@ describe('anti-bolinho', () => {
     expect(b.protectedUntil).toBeGreaterThan(s.tick);
   });
 
-  it('fúria: cheia no cerco, explode e derruba quem está perto', () => {
+  it('fúria enche no x1 ao apanhar e ao bater; no cerco enche mais rápido', () => {
+    const solo = duel();
+    const ev = run(solo.s, solo.data, 12, (t) => ({ a: inp(tap(LIGHT, 1, t), FACE_PLUS_Z), b: inp(0, FACE_MINUS_Z) }));
+    const dealt = ofType(ev, 'hit')[0]!.damage;
+    expect(fighter(solo.s, 'b').fury).toBeCloseTo(dealt * c.fury.perDamageSolo);
+    expect(fighter(solo.s, 'a').fury).toBeCloseTo(dealt * c.fury.perDamageDealt);
+
+    const gank = duel();
+    fighter(gank.s, 'b').damagedBy = { x: 0 }; // outro atacante acabou de bater
+    const ev2 = run(gank.s, gank.data, 12, (t) => ({ a: inp(tap(LIGHT, 1, t), FACE_PLUS_Z), b: inp(0, FACE_MINUS_Z) }));
+    expect(fighter(gank.s, 'b').fury).toBeCloseTo(ofType(ev2, 'hit')[0]!.damage * c.fury.perDamage);
+    expect(c.fury.perDamage).toBeGreaterThan(c.fury.perDamageSolo);
+  });
+
+  it('fúria cheia fica pronta: avisa uma vez, não explode sozinha nem esvazia', () => {
     const { s, data } = duel();
     const b = fighter(s, 'b');
     b.fury = c.fury.max - 1;
-    b.damagedBy = { x: 0 }; // outro atacante acabou de bater
+    b.damagedBy = { x: 0 };
     const ev = run(s, data, 12, (t) => ({ a: inp(tap(LIGHT, 1, t), FACE_PLUS_Z), b: inp(0, FACE_MINUS_Z) }));
-    expect(ofType(ev, 'fury')[0]?.hit).toEqual(['a']);
-    expect(fighter(s, 'a').state).toBe('knockdown');
-    expect(b.fury).toBe(0);
-    expect(b.furyArmorUntil).toBeGreaterThan(s.tick);
+    expect(ofType(ev, 'furyReady').map((e) => e.fighter)).toEqual(['b']);
+    expect(ofType(ev, 'furyStart')).toHaveLength(0);
+    expect(fighter(s, 'a').state).not.toBe('knockdown');
+    run(s, data, 600);
+    expect(b.fury).toBe(c.fury.max);
   });
 
-  it('fúria não enche no x1', () => {
+  it('botão da fúria só ativa com a barra cheia', () => {
     const { s, data } = duel();
-    run(s, data, 12, (t) => ({ a: inp(tap(LIGHT, 1, t), FACE_PLUS_Z), b: inp(0, FACE_MINUS_Z) }));
-    expect(fighter(s, 'b').fury).toBe(0);
+    const b = fighter(s, 'b');
+    b.fury = c.fury.max - 5;
+    const ev = run(s, data, 5, (t) => ({ b: inp(tap(Buttons.FURY, 1, t), FACE_MINUS_Z) }));
+    expect(ofType(ev, 'furyStart')).toHaveLength(0);
+    expect(b.fury).toBe(c.fury.max - 5);
+    expect(b.furyArmorUntil).toBe(0);
+  });
+
+  it('ativar: explosão derruba quem está perto e o modo fúria dura 6 s', () => {
+    const { s, data } = duel();
+    const b = fighter(s, 'b');
+    b.fury = c.fury.max;
+    const ev = run(s, data, c.fury.ticks + 5, (t) => ({ b: inp(tap(Buttons.FURY, 1, t), FACE_MINUS_Z) }));
+    const start = ofType(ev, 'furyStart')[0]!;
+    expect(start.hit).toEqual(['a']);
+    expect(ofType(ev, 'furyEnd')[0]?.tick).toBe(start.tick + c.fury.ticks);
+    expect(c.fury.ticks).toBe(6 * 60);
+    expect(b.fury).toBe(0);
+    expect(b.furyArmorUntil).toBe(0);
+  });
+
+  it('caído na fúria: ela acaba na hora', () => {
+    const { s, data } = duel({ rules: { downed: true } });
+    const b = fighter(s, 'b');
+    b.furyArmorUntil = 1000;
+    b.hp = 1;
+    const ev = run(s, data, 12, (t) => ({ a: inp(tap(LIGHT, 1, t), FACE_PLUS_Z), b: inp(0, FACE_MINUS_Z) }));
+    expect(b.state).toBe('downed');
+    expect(ofType(ev, 'furyEnd').map((e) => e.fighter)).toEqual(['b']);
+    expect(b.furyArmorUntil).toBe(0);
+  });
+
+  it('a explosão da fúria derruba', () => {
+    const { s, data } = duel();
+    fighter(s, 'b').fury = c.fury.max;
+    run(s, data, 2, (t) => ({ b: inp(tap(Buttons.FURY, 1, t), FACE_MINUS_Z) }));
+    expect(fighter(s, 'a').state).toBe('knockdown');
+  });
+
+  it('combo da fúria conta os acertos, bate mais forte e zera sem acertar', () => {
+    const base = duel();
+    const normal = ofType(run(base.s, base.data, 12, (t) => ({ a: inp(tap(LIGHT, 1, t), FACE_PLUS_Z) })), 'hit')[0]!;
+    expect(normal.furyCombo).toBeUndefined();
+
+    const { s, data } = duel();
+    const a = fighter(s, 'a');
+    a.furyArmorUntil = 1000; // no modo fúria
+    const ev = run(s, data, 40, (t) => ({ a: inp(tap(LIGHT, 1, t) | tap(LIGHT, 10, t), FACE_PLUS_Z) }));
+    const hits = ofType(ev, 'hit');
+    expect(hits.map((h) => h.furyCombo)).toEqual([1, 2]);
+    expect(hits[0]!.damage).toBeCloseTo(normal.damage * (1 + c.fury.damageBonus));
+    expect(a.furyCombo).toBe(2);
+    expect(a.fury).toBe(0); // no modo fúria não enche
+    run(s, data, c.fury.comboWindow + 1);
+    expect(a.furyCombo).toBe(0);
   });
 
   it('fila de ataque: conta aliados engajados mais perto do alvo', () => {

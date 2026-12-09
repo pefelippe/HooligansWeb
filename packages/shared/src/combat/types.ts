@@ -261,6 +261,21 @@ export interface CombatConstants {
   };
   /** Fôlego: regenera fora de combate até um teto. */
   breath: { delay: number; perTick: number; cap: number };
+  /**
+   * Água. Raso: anda mais devagar e não corre. Fundo: nada (sem golpes nem itens), gasta o ar; Shift é a
+   * braçada forte (mais rápida, gasta mais). Fora do fundo o ar volta; acabou, perde vida de tempos em tempos.
+   */
+  agua: {
+    rasoSpeedMultiplier: number;
+    swimSpeed: number;
+    strokeSpeed: number;
+    ar: number;
+    arPerTick: number;
+    strokeArMultiplier: number;
+    arRefillPerTick: number;
+    drownEvery: number;
+    drownDamage: number;
+  };
   /** Caído: `hp` é a vida de caído (golpes inimigos tiram dela até o KO). */
   downed: {
     ticks: number;
@@ -291,8 +306,25 @@ export interface CombatConstants {
   hitSlow: { ticks: number; speedMultiplier: number };
   /** Quebra-trava: depois de `hits` golpes seguidos (cada um até `window` ticks do anterior), fica intocável até sair do atordoamento + `protectTicks`. */
   stunBreak: { hits: number; window: number; protectTicks: number };
-  /** Fúria (anti-cerco): enche ao apanhar de 2+ atacantes; cheia, explode derrubando quem está perto e dá armadura. */
-  fury: { max: number; perDamage: number; radius: number; knockback: number; armorTicks: number; decayDelay: number; decayPerTick: number };
+  /**
+   * Fúria manual: enche ao apanhar (`perDamage` no cerco, `perDamageSolo` no x1) e ao bater (`perDamageDealt`).
+   * Cheia fica pronta (não esvazia); o botão FURY explode derrubando quem está perto e liga o modo fúria
+   * por `ticks`: armadura, +`damageBonus` de dano e `hitstopBonus` de hitstop. `comboWindow`: o combo zera sem acerto.
+   */
+  fury: {
+    max: number;
+    perDamage: number;
+    perDamageSolo: number;
+    perDamageDealt: number;
+    radius: number;
+    knockback: number;
+    ticks: number;
+    damageBonus: number;
+    hitstopBonus: number;
+    comboWindow: number;
+    decayDelay: number;
+    decayPerTick: number;
+  };
   /** Anti-gank: janela em que atacantes distintos contam. */
   gankWindow: number;
   /** Multiplicador por número de atacantes recentes (índice = atacantes - 1). */

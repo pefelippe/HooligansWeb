@@ -12,6 +12,7 @@ import {
   isAlive,
   isInvulnerable,
   isStanding,
+  isSwimming,
   timedTransition,
 } from './fsm';
 import { angleDiff, dirFromYaw, dist, hitboxOverlaps, relativeAngleDeg, turnToward, yawTo } from './geometry';
@@ -19,7 +20,7 @@ import { Buttons, NEUTRAL_INPUT, type PlayerInput, sanitizeInput } from './input
 import type { CombatConstants, CombatData, MoveDef, TeamSide, Vec2, WeaponDef } from './types';
 import { TICK_RATE } from './types';
 import { DEFAULT_COMBAT_DATA } from './weapons';
-import { findTraverse, type GameMap, groundHeight, type Mover, moverTraverse, pushOutOfMover, resolveCircleCollision, segmentBoxHit, type TraversePlan } from '../map';
+import { findTraverse, groundHeight, type Mover, moverTraverse, pushOutOfMover, resolveCircleCollision, segmentBoxHit, type Solids, type TraversePlan, waterAt } from '../map';
 
 // Simulação de combate com tick fixo de 60 Hz. Determinística: mesmo estado + mesmos
 // inputs = mesmo resultado. Roda igual no servidor (autoritativo), no cliente
@@ -37,6 +38,8 @@ export interface Sede {
 export interface SimRules {
   /** HP 0 deixa caído (pode ser levantado ou finalizado) em vez de KO direto. */
   downed?: boolean;
+  /** Todo mundo nasce (e renasce) com todas as armas, trocando na roda. */
+  allWeapons?: boolean;
 }
 
 export interface SimState {
@@ -48,7 +51,7 @@ export interface SimState {
   /** Tempo de respawn atual (ticks). A partida aumenta conforme avança; lab e testes usam a constante. */
   respawnTicks: number;
   /** Obstáculos do mapa (opcional: o combat lab roda numa arena vazia). Estático. */
-  collision?: Pick<GameMap, 'boxes' | 'circles' | 'halfW' | 'halfD'>;
+  collision?: Solids;
   rules?: SimRules;
   /** Bombas e gás em voo (opcional: a predição do cliente não carrega). */
   throwables?: Throwable[];
@@ -88,6 +91,8 @@ export type SimEvent =
       armored: boolean;
       knockdown: boolean;
       counter: boolean;
+      /** Golpe no modo fúria: o combo de fúria do atacante contando este acerto. */
+      furyCombo?: number;
     }
   | { type: 'block'; tick: number; attacker: string; target: string; move: string; chip: number; staminaDrain: number }
   | { type: 'parry'; tick: number; attacker: string; target: string; move: string }
@@ -105,7 +110,11 @@ export type SimEvent =
   | { type: 'ko'; tick: number; target: string; killer: string | null; assists: string[] }
   | { type: 'respawn'; tick: number; fighter: string }
   | { type: 'stunbreak'; tick: number; fighter: string }
-  | { type: 'fury'; tick: number; fighter: string; hit: string[] }
+  /** Fúria cheia: pronta para ativar. */
+  | { type: 'furyReady'; tick: number; fighter: string }
+  /** Ativou a fúria: explosão (`hit` = derrubados) e começa o modo fúria. */
+  | { type: 'furyStart'; tick: number; fighter: string; hit: string[] }
+  | { type: 'furyEnd'; tick: number; fighter: string }
   | { type: 'throw'; tick: number; fighter: string; kind: Throwable['kind'] }
   | { type: 'explosion'; tick: number; fighter: string; pos: Vec2; hit: string[] }
   | { type: 'gas'; tick: number; fighter: string; pos: Vec2 }
@@ -209,6 +218,10 @@ export function createFighter(nf: NewFighter, data: CombatData = DEFAULT_COMBAT_
     lastHitTakenTick: NEVER,
     fury: 0,
     furyArmorUntil: 0,
+    furyCombo: 0,
+    furyComboTick: 0,
+    water: null,
+    ar: c.agua.ar,
   };
 }
 
@@ -359,9 +372,13 @@ function advance(s: SimState, f: Fighter, data: CombatData, events: SimEvent[]):
 
   const dt = 1 / TICK_RATE;
   switch (f.state) {
-    case 'idle':
-      translate(f, f.moveDir, (f.running ? c.runSpeed : f.aiming ? c.aimWalkSpeed : c.walkSpeed) * (f.carrying ? c.flag.carrierSpeed : 1) * (s.tick < f.slowUntil ? c.hitSlow.speedMultiplier : 1) * dt);
+    case 'idle': {
+      // Nadando: braçada (Shift = forte); no raso, anda devagar.
+      const a = c.agua;
+      const base = f.water === 'fundo' ? (f.running ? a.strokeSpeed : a.swimSpeed) : (f.running ? c.runSpeed : f.aiming ? c.aimWalkSpeed : c.walkSpeed) * (f.water === 'raso' ? a.rasoSpeedMultiplier : 1);
+      translate(f, f.moveDir, base * (f.carrying ? c.flag.carrierSpeed : 1) * (s.tick < f.slowUntil ? c.hitSlow.speedMultiplier : 1) * dt);
       break;
+    }
     case 'block':
       translate(f, f.moveDir, c.blockWalkSpeed * dt);
       break;
@@ -507,8 +524,21 @@ function fighterById(s: SimState, id: string | null): Fighter | null {
   return id ? (s.fighters.find((o) => o.id === id) ?? null) : null;
 }
 
+/**
+ * Mochila inicial: por enquanto todo mundo nasce com todas as armas (troca na roda, Z), cada uma nova.
+ * shortcut: sem economia de armas; quando a loja voltar a vender arma, volta a ser só os punhos.
+ */
+export function giveAllWeapons(f: Fighter, data: CombatData = DEFAULT_COMBAT_DATA): void {
+  f.durability = freshDurability(data.weapons[f.weapon]);
+  f.bag = Object.values(data.weapons)
+    .filter((w) => w.id !== f.weapon)
+    .map((w) => ({ id: w.id, durability: freshDurability(w) }));
+}
+
 function respawn(s: SimState, f: Fighter, data: CombatData, events: SimEvent[]): void {
   const c = data.constants;
+  // Volta com o arsenal completo (as que quebraram também).
+  if (s.rules?.allWeapons) giveAllWeapons(f, data);
   f.pos = spawnPoint(s, f.team, s.fighters.indexOf(f));
   f.vel = { x: 0, z: 0 };
   f.momentum = 0;
@@ -519,6 +549,8 @@ function respawn(s: SimState, f: Fighter, data: CombatData, events: SimEvent[]):
   f.groundedTick = s.tick;
   f.hp = c.maxHp;
   f.stamina = c.maxStamina;
+  f.ar = c.agua.ar;
+  f.water = null;
   f.protectedUntil = s.tick + c.spawnProtectionTicks;
   f.lastCombatTick = s.tick;
   f.buffer = null;
@@ -556,6 +588,10 @@ function processInput(s: SimState, f: Fighter, input: PlayerInput, data: CombatD
     return;
   }
   f.moveDir = { x: input.moveX, z: input.moveZ };
+  if (isSwimming(f)) {
+    swimInput(f, input);
+    return;
+  }
 
   // Arremessável na mão: o clique esquerdo arremessa em vez de bater.
   if (f.inHand && pressed & Buttons.LIGHT) pressed = (pressed & ~Buttons.LIGHT) | (f.inHand === 'bomba' ? Buttons.THROW_BOMB : Buttons.THROW_GAS);
@@ -577,6 +613,8 @@ function processInput(s: SimState, f: Fighter, input: PlayerInput, data: CombatD
   if (f.lockTarget && (!target || !isAlive(target) || dist(target.pos, f.pos) > c.lockOnRange * 1.25)) f.lockTarget = null;
   const desiredYaw = target && f.lockTarget ? yawTo(f.pos, target.pos) : input.aim;
 
+  // Fúria vale até apanhando (hitstun, hitstop): é a saída do cerco.
+  if (pressed & Buttons.FURY && f.fury >= c.fury.max && f.state !== 'traverse') activateFury(s, f, data, events);
   if (f.hitstop > 0) return;
   // Bandagem: instantânea, fora da fila de ações (não interrompe andar nem bloquear).
   if (pressed & Buttons.QUICK_HEAL && isActionable(f) && f.bandagens > 0 && s.tick >= f.bandagemReadyTick && f.hp < c.maxHp) {
@@ -593,7 +631,7 @@ function processInput(s: SimState, f: Fighter, input: PlayerInput, data: CombatD
   const moving = Math.hypot(input.moveX, input.moveZ) > 0.1;
   // Mirar: só com arma de fogo na mão (não com arremessável); não corre.
   f.aiming = !!(held & Buttons.AIM) && !!weaponOf(f, data).municao && !f.inHand;
-  f.running = (f.state === 'idle' || f.state === 'healing') && moving && !!(held & Buttons.RUN) && !f.aiming && f.stamina >= 1 && s.tick >= f.slowUntil;
+  f.running = (f.state === 'idle' || f.state === 'healing') && moving && !!(held & Buttons.RUN) && !f.aiming && f.stamina >= 1 && s.tick >= f.slowUntil && f.water !== 'raso';
   if (f.running && f.state === 'healing') {
     f.stamina = Math.max(0, f.stamina - c.runStaminaPerTick);
     f.lastStaminaSpendTick = s.tick;
@@ -702,6 +740,7 @@ function processInput(s: SimState, f: Fighter, input: PlayerInput, data: CombatD
       f.facing = yawTo(f.pos, ally.pos);
       if (f.stateTick >= c.downed.reviveTicks) {
         ally.hp = c.downed.reviveHp;
+        ally.ar = c.agua.ar; // levantado na beira da água não afoga de novo na hora
         ally.downedBy = null;
         ally.protectedUntil = s.tick + c.downed.reviveProtection;
         ally.lastCombatTick = s.tick;
@@ -717,6 +756,19 @@ function processInput(s: SimState, f: Fighter, input: PlayerInput, data: CombatD
     default:
       break;
   }
+}
+
+/** Nadando: só se mexe (Shift = braçada forte, sem gastar estamina). Golpe, item, arma, pulo e esquiva ficam para fora d'água. */
+function swimInput(f: Fighter, input: PlayerInput): void {
+  f.buffer = null;
+  f.aiming = false;
+  if (f.state === 'block' || f.state === 'charging' || f.state === 'healing' || f.state === 'reviving') {
+    f.reviveTarget = null;
+    enterState(f, 'idle');
+  }
+  const moving = Math.hypot(input.moveX, input.moveZ) > 0.1;
+  f.running = f.state === 'idle' && moving && !!(input.buttons & Buttons.RUN);
+  if (f.state === 'idle' && moving) f.facing = Math.atan2(input.moveX, input.moveZ);
 }
 
 function lockCandidates(s: SimState, f: Fighter, data: CombatData): Fighter[] {
@@ -1107,8 +1159,14 @@ function applyHit(s: SimState, { attacker: a, target: t, move: m }: PendingHit, 
   t.damagedBy[a.id] = s.tick;
   addRaca(a, dealt * c.raca.perDamageDealt, data);
   addRaca(t, dealt * c.raca.perDamageTaken, data);
-  a.hitstop = t.hitstop = def.hitstop;
+  const furyOn = s.tick < a.furyArmorUntil;
+  a.hitstop = t.hitstop = def.hitstop + (furyOn ? c.fury.hitstopBonus : 0);
   a.money = addMoney(a.money, ECONOMY.hit);
+  // Antes do golpe fatal: o acerto que nocauteia também conta no combo e enche a fúria de quem bateu.
+  if (furyOn) {
+    a.furyCombo = a.furyCombo > 0 && s.tick - a.furyComboTick <= c.fury.comboWindow ? a.furyCombo + 1 : 1;
+    a.furyComboTick = s.tick;
+  } else addFury(s, a, dealt * c.fury.perDamageDealt, data, events);
 
   const lastSegment = def.multiHit ? Math.floor((def.active - 1) / def.multiHit.interval) : 0;
   const finalBlow = !!def.multiHit?.finalKnockdown && m.segment === lastSegment;
@@ -1120,7 +1178,7 @@ function applyHit(s: SimState, { attacker: a, target: t, move: m }: PendingHit, 
     else enterState(t, 'hitstun', counter ? Math.max(def.hitstun, c.counter.minHitstun) : def.hitstun);
   }
   if (def.bleed) for (let i = 0; i < (def.bleedStacks ?? 1); i++) addBleed(t, a.id, data);
-  events.push({ type: 'hit', tick: s.tick, attacker: a.id, target: t.id, move: def.id, damage: dealt, backstab, armored, knockdown, counter });
+  events.push({ type: 'hit', tick: s.tick, attacker: a.id, target: t.id, move: def.id, damage: dealt, backstab, armored, knockdown, counter, ...(furyOn ? { furyCombo: a.furyCombo } : {}) });
   wearWeapon(s, a, data, events);
   if (t.hp <= 0) {
     lethal(s, t, a, data, events);
@@ -1144,15 +1202,24 @@ function afterHitTaken(s: SimState, t: Fighter, attackerId: string, dealt: numbe
     }
   }
   t.lastHitTakenTick = s.tick;
-  // Fúria só enche no cerco (outro atacante bateu há pouco).
-  if (recentAttackers(t, attackerId, s.tick, data) > 0) t.fury = Math.min(c.fury.max, t.fury + dealt * c.fury.perDamage);
-  if (t.fury >= c.fury.max && isStanding(t)) furyBurst(s, t, data, events);
+  // Fúria: no cerco (outro atacante bateu há pouco) enche bem mais rápido que no x1.
+  addFury(s, t, dealt * (recentAttackers(t, attackerId, s.tick, data) > 0 ? c.fury.perDamage : c.fury.perDamageSolo), data, events);
 }
 
-function furyBurst(s: SimState, t: Fighter, data: CombatData, events: SimEvent[]): void {
+/** Enche a fúria (não no modo fúria); avisa uma vez quando fica cheia. */
+function addFury(s: SimState, f: Fighter, amount: number, data: CombatData, events: SimEvent[]): void {
+  const max = data.constants.fury.max;
+  if (amount <= 0 || f.fury >= max || s.tick < f.furyArmorUntil) return;
+  f.fury = Math.min(max, f.fury + amount);
+  if (f.fury >= max) events.push({ type: 'furyReady', tick: s.tick, fighter: f.id });
+}
+
+/** Botão da fúria (cheia): explode derrubando quem está perto e liga o modo fúria. */
+function activateFury(s: SimState, t: Fighter, data: CombatData, events: SimEvent[]): void {
   const c = data.constants;
   t.fury = 0;
-  t.furyArmorUntil = s.tick + c.fury.armorTicks;
+  t.furyArmorUntil = s.tick + c.fury.ticks;
+  t.furyCombo = 0;
   t.comboHits = 0;
   if (t.state === 'hitstun' || t.state === 'staggered' || t.state === 'blockstun') enterState(t, 'idle');
   const hit: string[] = [];
@@ -1162,7 +1229,7 @@ function furyBurst(s: SimState, t: Fighter, data: CombatData, events: SimEvent[]
     knockAway(e, t.pos, c.fury.knockback, data);
     hit.push(e.id);
   }
-  events.push({ type: 'fury', tick: s.tick, fighter: t.id, hit });
+  events.push({ type: 'furyStart', tick: s.tick, fighter: t.id, hit });
 }
 
 /** Roda: armas que você tem (na ordem da loja) e depois os arremessáveis com estoque. */
@@ -1274,6 +1341,7 @@ function rawDamage(a: Fighter, t: Fighter, m: ActiveMove, tick: number, data: Co
   const counter = tick <= a.counterUntil;
   if (counter) dmg *= c.counter.damageMultiplier;
   if (tick <= a.buffUntil) dmg *= 1 + c.shout.damageBonus;
+  if (tick < a.furyArmorUntil) dmg *= 1 + c.fury.damageBonus;
   if (t.carrying) dmg *= c.flag.carrierDamageTaken; // quem carrega o bandeirão aguenta mais
   return { damage: dmg * gankMultiplier(t, a.id, tick, data), backstab, counter };
 }
@@ -1394,6 +1462,13 @@ function knockOut(s: SimState, t: Fighter, killer: Fighter | null, data: CombatD
 
 function endOfTick(s: SimState, f: Fighter, data: CombatData, events: SimEvent[]): void {
   const c = data.constants;
+  // Fim da fúria (tempo ou nocaute) e do combo dela; roda antes do retorno de quem não está de pé.
+  if (f.furyCombo > 0 && s.tick - f.furyComboTick > c.fury.comboWindow) f.furyCombo = 0;
+  if (f.furyArmorUntil > 0 && (s.tick >= f.furyArmorUntil || f.state === 'downed' || f.state === 'ko' || f.state === 'dead')) {
+    f.furyArmorUntil = 0;
+    f.furyCombo = 0;
+    events.push({ type: 'furyEnd', tick: s.tick, fighter: f.id });
+  }
   if (!isStanding(f)) return;
   if (s.clouds?.length && inGas(s, f, data)) {
     const g = c.throwables.gas;
@@ -1421,6 +1496,20 @@ function endOfTick(s: SimState, f: Fighter, data: CombatData, events: SimEvent[]
     }
   }
 
+  // Ar: gasta nadando no fundo (mais na braçada forte), volta fora dele. Sem ar, afoga aos poucos.
+  const a = c.agua;
+  if (f.water === 'fundo') {
+    f.ar = Math.max(0, f.ar - a.arPerTick * (f.running ? a.strokeArMultiplier : 1));
+    if (f.ar <= 0 && s.tick % a.drownEvery === 0) {
+      f.hp -= a.drownDamage;
+      f.lastCombatTick = s.tick; // senão o fôlego fora de combate cura o afogamento
+      if (f.hp <= 0) {
+        lethal(s, f, null, data, events);
+        return;
+      }
+    }
+  } else f.ar = Math.min(a.ar, f.ar + a.arRefillPerTick);
+
   const core = inSedeCore(s, f, data);
   const sede = inSede(s, f, data);
   if (core && core.team !== f.team && s.tick >= f.protectedUntil) {
@@ -1433,7 +1522,7 @@ function endOfTick(s: SimState, f: Fighter, data: CombatData, events: SimEvent[]
     f.hp = Math.min(c.maxHp, f.hp + c.sedeHealPerTick);
   }
 
-  if (f.fury > 0 && s.tick - f.lastHitTakenTick > c.fury.decayDelay) f.fury = Math.max(0, f.fury - c.fury.decayPerTick);
+  if (f.fury > 0 && f.fury < c.fury.max && s.tick - f.lastCombatTick > c.fury.decayDelay) f.fury = Math.max(0, f.fury - c.fury.decayPerTick);
 
   // Fôlego: fora de combate por um tempo, recupera devagar até o teto.
   if (s.tick - f.lastCombatTick >= c.breath.delay && f.hp < c.breath.cap) {
@@ -1473,10 +1562,12 @@ function separate(s: SimState, data: CombatData, events: SimEvent[]): void {
   for (const f of fs) {
     if (!isAlive(f) || f.state === 'traverse') continue;
     if (s.collision) {
-      const pushed = resolveCircleCollision(f.pos, data.constants.hurtRadius, s.collision, f.y);
+      const pushed = resolveCircleCollision(f.pos, data.constants.hurtRadius, s.collision, f.y, f.team);
       if (pushed > 0.02) splat(s, f, data, events);
       f.ground = groundOf(s, f);
       if (f.y < f.ground) f.y = f.ground; // degrau
+      // Em cima de algo (sucata, píer) não está na água.
+      f.water = f.y < 0.5 ? waterAt(s.collision.water, f.pos) : null;
     }
     if (!isAirborne(f)) {
       f.groundedTick = s.tick;

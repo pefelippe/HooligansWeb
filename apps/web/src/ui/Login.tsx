@@ -1,7 +1,7 @@
 import { TORCIDAS } from '@torcidas/shared';
 import { Fragment, useEffect, useState } from 'react';
 import { authClient } from '../api';
-import { GoogleButton, initialsOf, inkOn } from './kit';
+import { Badge, GoogleButton } from './kit';
 import './screens.css';
 
 // O Google volta para cá; em caso de erro o Better Auth acrescenta ?error=<código>.
@@ -48,7 +48,7 @@ export function Login({ initialError }: { initialError: string | null }) {
       <section className="ln-side">
         <span className="ln-tag">Temporada 1 · Fortaleza</span>
         <h1 className="ln-title">
-          <small>Briga de</small> Torcidas
+          <small>Briga de Torcida</small> Hooligans
         </h1>
         <p>Torcida contra torcida pelas ruas de Fortaleza. Domine os pontos da cidade e derrube o rival.</p>
         <div className="ln-go">
@@ -72,7 +72,7 @@ export function Login({ initialError }: { initialError: string | null }) {
             <Fragment key={t.id}>
               {i > 0 && <i>×</i>}
               <figure className="ln-crest">
-                <b style={{ background: t.cores[0], color: inkOn(t.cores[0]), borderColor: t.cores[1] }}>{initialsOf(t)}</b>
+                <Badge torcida={t} size={110} />
                 <figcaption>{t.nome}</figcaption>
               </figure>
             </Fragment>

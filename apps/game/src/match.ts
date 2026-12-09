@@ -1,3 +1,4 @@
+import { pickBotName } from './botNames';
 import {
   addPlayer,
   type BotBrain,
@@ -9,6 +10,9 @@ import {
   leader,
   MATCH,
   matchBuy,
+  cleanChat,
+  matchEmote,
+  matchGarage,
   matchEquip,
   type MatchResult,
   type MatchState,
@@ -95,6 +99,7 @@ export const RECONNECT_TICKS = 60 * 60;
 export class GameMatch {
   readonly state: MatchState;
   private readonly clients = new Map<string, MatchClient>();
+  private readonly chatTimes = new Map<string, number[]>();
   /** Quem cada cliente está vendo (para a histerese do interesse). */
   private readonly visible = new Map<string, Set<string>>();
   private readonly inputs = new Map<string, InputQueue>();
@@ -183,7 +188,8 @@ export class GameMatch {
 
   private addBot(team: TeamSide): void {
     const id = `bot-${team}-${this.botSeq++}`;
-    addPlayer(this.state, { id, nick: `Bot ${this.botSeq}`, team, bot: true });
+    const taken = new Set(Object.values(this.state.roster).map((r) => r.nick));
+    addPlayer(this.state, { id, nick: pickBotName(taken), team, bot: true });
     const slot = this.botSlot[team]++ % this.maxPerTeam;
     this.brains.set(id, createBrain(id, this.seed * 1000 + slot));
   }
@@ -350,6 +356,29 @@ export class GameMatch {
   equip(userId: string, item: string): void {
     const r = matchEquip(this.state, userId, item);
     if (r) this.clients.get(userId)?.send({ t: 'buyResult', ok: r.ok, item, ...(r.ok ? {} : { reason: r.reason }) });
+  }
+
+  /** Chat: até 3 mensagens a cada 5 s por jogador; para a torcida, só quem é do time recebe. */
+  chat(userId: string, raw: string, toTeam: boolean): void {
+    const r = this.state.roster[userId];
+    const text = cleanChat(raw);
+    if (!r || r.bot || !text || this.kicked.has(userId)) return;
+    const now = Date.now();
+    const recent = (this.chatTimes.get(userId) ?? []).filter((t) => now - t < 5000);
+    if (recent.length >= 3) return;
+    recent.push(now);
+    this.chatTimes.set(userId, recent);
+    const msg: ServerMessage = { t: 'chat', from: userId, nick: r.nick, team: r.team, text, toTeam };
+    for (const [id, c] of this.clients) if (!toTeam || this.state.roster[id]?.team === r.team) c.send(msg);
+  }
+
+  emote(userId: string, emote: string): void {
+    matchEmote(this.state, userId, emote);
+  }
+
+  garage(userId: string, kind: 'moto' | 'carro'): void {
+    const r = matchGarage(this.state, userId, kind);
+    this.clients.get(userId)?.send({ t: 'buyResult', ok: r.ok, item: kind, ...(r.ok ? {} : { reason: r.reason }) });
   }
 
   buy(userId: string, item: string): void {

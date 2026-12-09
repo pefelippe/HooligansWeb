@@ -301,26 +301,30 @@ const SPECIAL_BASE: Omit<MoveDef, 'id'> = {
 };
 const special = (o: MoveOverrides) => move(SPECIAL_BASE, o);
 
-/** Especial de cada arma (tecla R, gasta Raça). */
+/**
+ * Combo de cada arma (tecla R, gasta Raça): golpes encadeados com armadura; o último derruba.
+ * O efeito da arma (sangrar, atordoar, não bloqueável) vale em cada golpe da sequência.
+ */
 const SPECIALS: Record<string, MoveDef> = {
-  // Sequência de rua: 5 socos com armadura, o último derruba.
+  // Sequência de rua: socos alternados e o último (um chute, no desenho) derruba.
   punhos: special({ id: 'punhos.esp', startup: 6, active: 25, recovery: 22, damage: 5, hitstun: 14, knockback: 1, hitstop: 2, armorTicks: 31, lunge: 1.2, multiHit: { interval: 5, finalKnockdown: true }, hitbox: { shape: 'arc', range: 1.15, halfAngleDeg: 50 } }),
   soqueira: special({ id: 'soqueira.esp', startup: 6, active: 25, recovery: 22, damage: 7, hitstun: 14, knockback: 1, hitstop: 2, armorTicks: 31, lunge: 1.2, multiHit: { interval: 5, finalKnockdown: true }, hitbox: { shape: 'arc', range: 1.15, halfAngleDeg: 50 } }),
-  // Garrafada: por cima, atordoa. A garrafa quebra no acerto (durabilidade 1).
-  garrafa: special({ id: 'garrafa.esp', startup: 10, damage: 26, stunTicks: 75, hitbox: { shape: 'arc', range: 1.3, halfAngleDeg: 40 } }),
-  caco: special({ id: 'caco.esp', startup: 12, damage: 16, stunTicks: 50, bleed: true, bleedStacks: 2, hitbox: { shape: 'arc', range: 1.2, halfAngleDeg: 40 } }),
-  // Corte profundo: 3 sangramentos de uma vez.
-  faca: special({ id: 'faca.esp', startup: 8, damage: 12, bleed: true, bleedStacks: 3, hitbox: { shape: 'arc', range: 1.25, halfAngleDeg: 70 } }),
-  // Estocada fatal: sempre conta como pelas costas.
-  punhal: special({ id: 'punhal.esp', startup: 12, damage: 14, backstabMultiplier: 2.5, alwaysBackstab: true, lunge: 0.9, hitbox: { shape: 'capsule', from: 0.2, to: 1.5, radius: 0.22 } }),
-  // Varredura: arco largo e baixo, derruba.
-  cassetete: special({ id: 'cassetete.esp', startup: 12, damage: 18, knockdown: true, hitbox: { shape: 'arc', range: 1.8, halfAngleDeg: 75 } }),
-  // Rodada: giro de 360°.
-  taco: special({ id: 'taco.esp', startup: 16, active: 8, recovery: 32, damage: 16, knockback: 7, hitbox: { shape: 'arc', range: 2.0, halfAngleDeg: 180 } }),
-  // Martelada: não dá para bloquear.
-  pistola: special({ id: 'pistola.esp', startup: 10, damage: 18, knockdown: true, hitbox: { shape: 'arc', range: 1.3, halfAngleDeg: 50 } }),
-  revolver: special({ id: 'revolver.esp', startup: 10, damage: 18, knockdown: true, hitbox: { shape: 'arc', range: 1.3, halfAngleDeg: 50 } }),
-  barra: special({ id: 'barra.esp', startup: 26, active: 5, recovery: 36, damage: 30, knockback: 5, knockdown: true, unblockable: true, armorTicks: 24, hitbox: { shape: 'arc', range: 2, halfAngleDeg: 35 } }),
+  // Garrafadas: cada uma atordoa um pouco; a garrafa quebra no primeiro acerto (durabilidade 1).
+  garrafa: special({ id: 'garrafa.esp', startup: 8, active: 24, recovery: 24, multiHit: { interval: 8, finalKnockdown: true }, damage: 11, stunTicks: 30, armorTicks: 32, hitstun: 18, knockback: 1, hitbox: { shape: 'arc', range: 1.3, halfAngleDeg: 45 } }),
+  caco: special({ id: 'caco.esp', startup: 8, active: 24, recovery: 24, multiHit: { interval: 8, finalKnockdown: true }, damage: 7, stunTicks: 24, bleed: true, armorTicks: 32, hitstun: 18, knockback: 1, hitbox: { shape: 'arc', range: 1.2, halfAngleDeg: 45 } }),
+  // Facadas rápidas: cada uma abre um sangramento.
+  faca: special({ id: 'faca.esp', startup: 6, active: 24, recovery: 24, multiHit: { interval: 8, finalKnockdown: true }, damage: 6, bleed: true, armorTicks: 30, hitstun: 18, knockback: 1, hitbox: { shape: 'arc', range: 1.25, halfAngleDeg: 70 } }),
+  // Estocadas: sempre contam como pelas costas.
+  punhal: special({ id: 'punhal.esp', startup: 10, active: 24, recovery: 24, multiHit: { interval: 8, finalKnockdown: true }, damage: 6, backstabMultiplier: 2.5, alwaysBackstab: true, lunge: 0.9, armorTicks: 34, hitstun: 18, knockback: 1, hitbox: { shape: 'capsule', from: 0.2, to: 1.5, radius: 0.22 } }),
+  // Cacetadas em arco largo.
+  cassetete: special({ id: 'cassetete.esp', startup: 10, active: 24, recovery: 24, multiHit: { interval: 8, finalKnockdown: true }, damage: 8, armorTicks: 34, hitstun: 18, knockback: 1.5, hitbox: { shape: 'arc', range: 1.8, halfAngleDeg: 75 } }),
+  // Rodadas: giros de 360°.
+  taco: special({ id: 'taco.esp', startup: 14, active: 30, recovery: 30, multiHit: { interval: 10, finalKnockdown: true }, damage: 8, knockback: 3, armorTicks: 44, hitstun: 20, hitbox: { shape: 'arc', range: 2.0, halfAngleDeg: 180 } }),
+  // Coronhadas.
+  pistola: special({ id: 'pistola.esp', startup: 8, active: 24, recovery: 24, multiHit: { interval: 8, finalKnockdown: true }, damage: 8, armorTicks: 32, hitstun: 18, knockback: 1, hitbox: { shape: 'arc', range: 1.3, halfAngleDeg: 50 } }),
+  revolver: special({ id: 'revolver.esp', startup: 8, active: 24, recovery: 24, multiHit: { interval: 8, finalKnockdown: true }, damage: 8, armorTicks: 32, hitstun: 18, knockback: 1, hitbox: { shape: 'arc', range: 1.3, halfAngleDeg: 50 } }),
+  // Marretadas lentas que não dá para bloquear.
+  barra: special({ id: 'barra.esp', startup: 20, active: 30, recovery: 36, multiHit: { interval: 10, finalKnockdown: true }, damage: 13, knockback: 2, unblockable: true, armorTicks: 50, hitstun: 22, hitbox: { shape: 'arc', range: 2, halfAngleDeg: 35 } }),
 };
 
 /** Voadora: Q no ar. */
@@ -526,6 +530,8 @@ export const DEFAULT_CONSTANTS: CombatConstants = {
     gas: { radius: 3.2, ticks: 360, staminaPerTick: 0.4, coughEvery: 90, coughTicks: 36 },
   },
   breath: { delay: 360, perTick: 0.15, cap: 90 },
+  // Ar: 18 s nadando (9 s de braçada forte), volta cheio em ~3 s fora do fundo; sem ar, 10 de vida a cada meio segundo.
+  agua: { rasoSpeedMultiplier: 0.6, swimSpeed: 2.2, strokeSpeed: 3.4, ar: 100, arPerTick: 100 / (18 * 60), strokeArMultiplier: 2, arRefillPerTick: 100 / (3 * 60), drownEvery: 30, drownDamage: 10 },
   downed: { ticks: 900, hp: 45, reviveTicks: 150, reviveRange: 1.6, reviveHp: 50, reviveProtection: 90, reviveMoney: 75, combatLockTicks: 300, enemyBlockRange: 6 },
   knockdownTicks: 45,
   getUpTicks: 20,
@@ -536,7 +542,7 @@ export const DEFAULT_CONSTANTS: CombatConstants = {
   gankMultipliers: [1, 0.7, 0.5, 0.35, 0.3],
   hitSlow: { ticks: 90, speedMultiplier: 0.55 },
   stunBreak: { hits: 4, window: 45, protectTicks: 30 },
-  fury: { max: 100, perDamage: 1.5, radius: 3.2, knockback: 9, armorTicks: 120, decayDelay: 240, decayPerTick: 0.15 },
+  fury: { max: 100, perDamage: 1.5, perDamageSolo: 0.6, perDamageDealt: 0.3, radius: 3.2, knockback: 9, ticks: 360, damageBonus: 0.15, hitstopBonus: 3, comboWindow: 72, decayDelay: 240, decayPerTick: 0.15 },
   assistWindow: 600,
   koFallTicks: 60,
   // Respawn cresce com a partida: 5 s no começo, 20 s no fim.

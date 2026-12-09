@@ -28,12 +28,16 @@ const ANIMS = {
     'Idle_Loop', 'Walk_Loop', 'Jog_Fwd_Loop', 'Sprint_Loop', 'Jump_Start', 'Jump_Loop', 'Jump_Land',
     'Punch_Jab', 'Punch_Cross', 'Sword_Attack', 'Sword_Idle', 'Roll', 'Hit_Chest', 'Hit_Head', 'Death01',
     'Crouch_Idle_Loop', 'Fixing_Kneeling', 'Spell_Simple_Shoot', 'Pistol_Shoot',
+    // Pilotando a moto e provocações.
+    'Driving_Loop', 'Sitting_Idle_Loop', 'Dance_Loop', 'Idle_Talking_Loop',
   ],
   'Universal Animation Library 2[Standard]/Unreal-Godot/UAL2_Standard.glb': [
     'Hit_Knockback', 'LayToIdle', 'Melee_Hook', 'Sword_Block', 'Sword_Regular_A', 'Sword_Regular_B', 'Sword_Regular_C',
     'Sword_Heavy_Combo', 'Sword_Dash', 'Shield_OneShot', 'Consume', 'Idle_Shield_Break',
     // Travessias e carrinho.
     'ClimbUp_1m', 'NinjaJump_Start', 'NinjaJump_Land', 'Slide_Start', 'Slide_Loop', 'Slide_Exit', 'OverhandThrow',
+    // Provocações.
+    'Idle_FoldArms_Loop', 'Idle_No_Loop', 'Yes', 'Zombie_Scratch',
   ],
 };
 
@@ -89,9 +93,8 @@ for (const [file, keep] of Object.entries(ANIMS)) {
       const path = ch.getTargetPath();
       const useless = path === 'scale' || (path === 'translation' && bone?.getName() !== 'pelvis') || bone?.getName().includes('_leaf');
       if (!bone || bone.getName() === 'root' || useless) {
-        const smp = ch.getSampler();
-        smp?.getOutput()?.dispose();
-        smp?.dispose();
+        // A saída pode ser de outro canal também: quem sobrar órfão sai no prune() do fim.
+        ch.getSampler()?.dispose();
         ch.dispose();
         continue;
       }
@@ -105,7 +108,6 @@ for (const [file, keep] of Object.entries(ANIMS)) {
           v[i] = rest[0];
           v[i + 1] = rest[1];
         }
-        outp.dispose();
         ch.getSampler().setOutput(doc.createAccessor().setType('VEC3').setArray(v).setBuffer(body.listBuffers()[0]));
       }
     }

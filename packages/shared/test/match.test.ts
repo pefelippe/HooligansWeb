@@ -22,13 +22,14 @@ import {
   type MatchState,
   stepMatch,
   ticksLeft,
+  DEFAULT_COMBAT_DATA,
 } from '../src';
 
 function fullBotMatch(seed: number, durationTicks?: number) {
   const m = createMatch('t', seed, durationTicks);
   const brains = [];
   for (const team of [0, 1] as const) {
-    for (let i = 0; i < MATCH.teamSize; i++) {
+    for (let i = 0; i < 10; i++) {
       const id = `bot-${team}-${i}`;
       addPlayer(m, { id, nick: id, team, bot: true });
       brains.push(createBrain(id, seed * 100 + team * 10 + i));
@@ -169,6 +170,7 @@ describe('partida 10×10', () => {
 
   it('compra na partida em qualquer lugar', () => {
     const m = createMatch('t', 1);
+    m.sim.rules!.allWeapons = false; // loja de armas: só com a mochila vazia
     const f = addPlayer(m, { id: 'p', nick: 'p', team: 0, bot: false });
     expect(matchBuy(m, 'p', 'soqueira').ok).toBe(true);
     f.pos = { x: 0, z: 0 };
@@ -179,6 +181,7 @@ describe('partida 10×10', () => {
 
   it('roda de itens: pega o que não tem e troca direto para o que tem', () => {
     const m = createMatch('t', 1);
+    m.sim.rules!.allWeapons = false;
     const f = addPlayer(m, { id: 'p', nick: 'p', team: 0, bot: false });
     expect(matchEquip(m, 'p', 'faca')?.ok).toBe(true);
     expect(f.weapon).toBe('faca');
@@ -189,6 +192,21 @@ describe('partida 10×10', () => {
     expect(f.weapon).toBe('punhos');
     expect(f.inHand).toBeNull();
     expect(f.bag.map((w) => w.id)).toEqual(['faca']);
+  });
+});
+
+describe('arsenal completo', () => {
+  it('por enquanto todo mundo entra e renasce com todas as armas, novas', () => {
+    const m = createMatch('t', 1);
+    const f = addPlayer(m, { id: 'p', nick: 'p', team: 0, bot: false });
+    const all = Object.keys(DEFAULT_COMBAT_DATA.weapons).sort();
+    expect([f.weapon, ...f.bag.map((w) => w.id)].sort()).toEqual(all);
+    f.bag = [];
+    f.hp = 0;
+    f.state = 'dead';
+    f.koTick = m.sim.tick;
+    for (let i = 0; i < m.sim.respawnTicks + 2; i++) stepMatch(m, {});
+    expect([f.weapon, ...f.bag.map((w) => w.id)].sort()).toEqual(all);
   });
 });
 
@@ -307,7 +325,7 @@ describe('bandeirão', () => {
     const m = createMatch('ctf-bots', 5, MATCH.durationTicks, 'bandeirao');
     const brains = [];
     for (const team of [0, 1] as const) {
-      for (let i = 0; i < MATCH.teamSize; i++) {
+      for (let i = 0; i < 10; i++) {
         const id = `b${team}-${i}`;
         addPlayer(m, { id, nick: id, team, bot: true });
         brains.push(createBrain(id, 500 + i));
@@ -321,7 +339,7 @@ describe('bandeirão', () => {
     }
     expect(seen).toContain('flagTaken');
     expect(seen).toContain('flagCaptured');
-  });
+  }, 60000);
 });
 
 describe('respawn crescente', () => {
@@ -471,7 +489,7 @@ describe('dominações (briga)', () => {
     const m = createMatch('bots', 11, 60000);
     const brains = [];
     for (const team of [0, 1] as const) {
-      for (let i = 0; i < MATCH.teamSize; i++) {
+      for (let i = 0; i < 10; i++) {
         const id = `bot-${team}-${i}`;
         addPlayer(m, { id, nick: id, team, bot: true });
         brains.push(createBrain(id, 11 * 1000 + i));

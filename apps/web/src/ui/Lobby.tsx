@@ -89,7 +89,7 @@ export function Lobby({ ticket, serverUrl, onLeave }: Props) {
 
   async function shareLink() {
     // Cancelar a janela de compartilhar também cai no catch: não é erro.
-    await navigator.share({ title: `Briga de Torcidas · ${room?.nome ?? 'sala'}`, text: `Entra na minha sala (código ${room?.code})`, url: link }).catch(() => {});
+    await navigator.share({ title: `Hooligans · ${room?.nome ?? 'sala'}`, text: `Entra na minha sala (código ${room?.code})`, url: link }).catch(() => {});
   }
 
   async function copyLink() {

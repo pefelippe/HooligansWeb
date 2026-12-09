@@ -15,7 +15,8 @@ import {
   type VRMHumanBoneName,
   type VRMSpringBoneJointSettings,
 } from '@pixiv/three-vrm';
-import type { AnimPick, ClipInfo } from './fighterAnim';
+import { AnimDriver } from './animDriver';
+import type { AnimPick, ClipInfo, Motion } from './fighterAnim';
 import { loadFighterModel } from './fighterModel';
 
 // Lutador anime (VRoid/VRM): o arquivo do artista em public/models/fighter.vrm. Sem ele o jogo usa o
@@ -255,7 +256,7 @@ export class VrmFighter {
   private readonly model: THREE.Object3D;
   private readonly mixer: THREE.AnimationMixer;
   private readonly asset: VrmAsset;
-  private current: THREE.AnimationAction | null = null;
+  private readonly driver: AnimDriver;
   private readonly frames = new Map<string, THREE.Object3D>();
   private readonly raw = new Map<string, THREE.Object3D>();
   private readonly tuckBones: [THREE.Object3D, number][];
@@ -344,6 +345,7 @@ export class VrmFighter {
     this.constraints.setInitState();
     this.springs.setInitState();
     this.mixer = new THREE.AnimationMixer(this.model);
+    this.driver = new AnimDriver(this.mixer, a.clips, this.object, (n) => this.raw.get(n));
     const tuck: [string, number][] = [['thigh_r', -1.5], ['calf_r', 1.7], ['thigh_l', -0.5], ['calf_l', 0.9], ['lowerarm_l', -0.7], ['lowerarm_r', -0.7]];
     this.tuckBones = tuck.flatMap(([n, ang]) => {
       const b = this.raw.get(n);
@@ -394,40 +396,16 @@ export class VrmFighter {
     this.mood = m;
   }
 
-  apply(pick: AnimPick, dt: number): void {
-    for (const [bone, q] of this.overridden) bone.quaternion.copy(q);
+  apply(pick: AnimPick, dt: number, motion?: Motion): void {
+    for (let i = this.overridden.length - 1; i >= 0; i--) this.overridden[i]![0].quaternion.copy(this.overridden[i]![1]);
     this.overridden.length = 0;
-    const clip = this.asset.clips.get(pick.clip);
-    if (clip) {
-      const action = this.mixer.clipAction(clip);
-      if (action !== this.current) {
-        const fade = pick.time === undefined ? 0.18 : 0.07;
-        action.reset().setEffectiveWeight(1).play();
-        if (this.current) {
-          action.fadeIn(fade);
-          this.current.fadeOut(fade);
-        }
-        this.current = action;
-      }
-      if (pick.time === undefined) action.timeScale = pick.speed;
-      else {
-        action.timeScale = 0;
-        action.time = Math.min(pick.time, clip.duration - 1e-3);
-      }
-    }
-    this.mixer.update(dt);
-    if (pick.tuck || pick.kick) {
+    this.driver.apply(pick, dt, motion);
+    if (pick.tuck) {
       this.object.updateMatrixWorld(true);
       this.object.getWorldQuaternion(_r);
       _x.set(1, 0, 0).applyQuaternion(_r);
     }
     if (pick.tuck) for (const [bone, a] of this.tuckBones) this.rotateWorld(bone, _r.setFromAxisAngle(_x, a * pick.tuck));
-    const thigh = this.raw.get('thigh_r');
-    if (pick.kick && thigh) {
-      this.rotateWorld(thigh, _r.setFromAxisAngle(_x, -1.45 * pick.kick));
-      const hip = this.raw.get('spine_01');
-      if (hip) this.rotateWorld(hip, _r.setFromAxisAngle(_x, 0.3 * pick.kick));
-    }
     this.object.updateMatrixWorld(true);
     this.constraints.update();
     if (!this.settled) {

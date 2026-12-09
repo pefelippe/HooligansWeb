@@ -124,7 +124,7 @@ export function EscolhaTorcida({ user, initialNick, initialTorcida, initialVisua
   return (
     <main className="screen ob">
       <header className="ob-top">
-        <span className="brand">Briga de Torcidas</span>
+        <span className="brand">Hooligans</span>
         <span>
           {onCancel ? 'Editar perfil' : `Fala, ${firstName}!`} · Passo {step === 'perfil' ? 1 : 2} de 2{onCancel ? '' : ' · Dá para trocar depois.'}
         </span>

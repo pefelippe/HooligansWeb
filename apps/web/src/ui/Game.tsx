@@ -1,9 +1,10 @@
-import { BANDAGEM, BOMBA, COLETE, CURATIVO, DEFAULT_COMBAT_DATA, GAS, type MatchResult, type ShopCategory, shopItems, type TeamSide, torcidaOfTeam, TORCIDAS, type WeaponDef } from '@torcidas/shared';
-import { useEffect, useRef, useState } from 'react';
-import { GameEngine, type HudState } from '../game/engine';
-import { playSound } from '../game/sfx';
+import { BANDAGEM, BOMBA, CHAT_MAX, cityPlace, COLETE, CURATIVO, DEFAULT_COMBAT_DATA, GAS, inDominacao, type MatchResult, type ShopCategory, shopItems, type TeamSide, torcidaOfTeam, TORCIDAS, type WeaponDef } from '@torcidas/shared';
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react';
+import { type FeedEntry, GameEngine, type HudState } from '../game/engine';
+import { getVolume, playSound, setVolume, type VolumeKind } from '../game/sfx';
+import { reduceFlashes, setReduceFlashes } from '../game/feedback';
 import { CONTROLS, ControlsList } from './controls';
-import { Crest, inkOn, ItemIcon, Key, Meter, teamGlow } from './kit';
+import { Badge, Crest, inkOn, ItemIcon, Key, Meter, teamGlow } from './kit';
 import './hud.css';
 import './markers.css';
 import { type MatchProgress, ResultProgress } from './ResultProgress';
@@ -17,14 +18,75 @@ const CATEGORIES: [ShopCategory, string][] = [
   ['fogo', 'Armas de fogo'],
   ['equipamento', 'Equipamento'],
 ];
-/** Roda de itens (Z): punhos, as armas da loja, os arremessáveis e o colete. */
-const WHEEL = [{ id: 'punhos', nome: 'Punhos' }, ...ITEMS.filter((i) => i.tipo === 'arma'), ...ITEMS.filter((i) => [BOMBA.id, GAS.id, COLETE.id].some((id) => id === i.id))];
+/** Roda de armas (Z): no mínimo 8 fatias, as que sobram ficam vazias. */
+const WHEEL_MIN = 8;
+/** Armas que você tem (na ordem da roda do mouse, como o wheelOf do servidor) e os arremessáveis com estoque. */
+function wheelItems(me: { weapon: string; bag: string[]; bombas: number; gases: number }): string[] {
+  return [...Object.keys(DEFAULT_COMBAT_DATA.weapons).filter((id) => id === me.weapon || me.bag.includes(id)), ...(me.bombas > 0 ? [BOMBA.id] : []), ...(me.gases > 0 ? [GAS.id] : [])];
+}
 /** Fatia da roda para onde o mouse aponta (0 = topo, sentido horário), ou -1 no centro. */
-function wheelSlice(v: { x: number; y: number }): number {
+function wheelSlice(v: { x: number; y: number }, n: number): number {
   if (Math.hypot(v.x, v.y) < 30) return -1;
   const a = (Math.atan2(v.x, -v.y) + 2 * Math.PI) % (2 * Math.PI);
-  return Math.round(a / ((2 * Math.PI) / WHEEL.length)) % WHEEL.length;
+  return Math.round(a / ((2 * Math.PI) / n)) % n;
 }
+/** Geometria da roda (px num quadrado de 640): fatias com vão de 6 px, anel de 128 a 290. */
+const RW = { c: 320, r: 128, R: 290 };
+function wheelPaths(n: number): { d: string; icon: { x: number; y: number }; arc: string }[] {
+  const step = (2 * Math.PI) / n;
+  const pt = (rad: number, a: number) => `${(RW.c + rad * Math.sin(a)).toFixed(1)} ${(RW.c - rad * Math.cos(a)).toFixed(1)}`;
+  return Array.from({ length: n }, (_, i) => {
+    const a0 = (i - 0.5) * step;
+    const a1 = (i + 0.5) * step;
+    const go = 3 / RW.R;
+    const gi = 3 / RW.r;
+    const mid = (RW.R + RW.r) / 2;
+    return {
+      d: `M${pt(RW.R, a0 + go)}A${RW.R} ${RW.R} 0 0 1 ${pt(RW.R, a1 - go)}L${pt(RW.r, a1 - gi)}A${RW.r} ${RW.r} 0 0 0 ${pt(RW.r, a0 + gi)}Z`,
+      icon: { x: RW.c + mid * Math.sin(i * step), y: RW.c - mid * Math.cos(i * step) },
+      arc: `M${pt(RW.R + 12, a0 + 0.04)}A${RW.R + 12} ${RW.R + 12} 0 0 1 ${pt(RW.R + 12, a1 - 0.04)}`,
+    };
+  });
+}
+const THROW_NAME: Record<string, string> = { bomba: 'Bomba', gas: 'Gás' };
+const itemName = (id: string) => THROW_NAME[id] ?? DEFAULT_COMBAT_DATA.weapons[id]?.nome ?? id;
+/** Uma linha sobre o item na roda (mesmos fatos da loja). */
+function itemHint(id: string): string {
+  if (id === BOMBA.id) return `Clique arremessa: derruba quem estiver a ${C.throwables.bomba.radius} m.`;
+  if (id === GAS.id) return 'Clique arremessa: nuvem que deixa o rival lento.';
+  const w = DEFAULT_COMBAT_DATA.weapons[id];
+  if (!w) return '';
+  return w.municao ? `${w.municao} balas, sem recarga. Botão direito mira.` : w.durabilidade ? `Aguenta ${w.durabilidade} golpes.` : 'Não quebra.';
+}
+
+/** Ícones de traço (24×24) do HUD: status, local, dinheiro, jogadores. */
+const HUD_ICONS: Record<string, string> = {
+  vida: 'M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z',
+  colete: 'M12 3l7 3v5c0 4.6-3 8.4-7 10-4-1.6-7-5.4-7-10V6Z',
+  folego: 'M13 3L5 14h6l-1 7 8-11h-6Z',
+  raca: 'M12 3c1 4 5 5.5 5 10a5 5 0 0 1-10 0c0-2.2 1-3.6 2-4.6.3 1.6 1 2.6 2 2.6 0-3 .2-5.6 1-8Z',
+  furia: 'M12 2v6M12 16v6M2 12h6M16 12h6M5 5l4 4M15 15l4 4M19 5l-4 4M9 15l-4 4',
+  ar: 'M12 4v7M12 11l-3 2M12 11l3 2M8.5 7.5C5 8 4 12 4 16c0 2 1 3 2.5 3S9 17 9 15v-4M15.5 7.5C19 8 20 12 20 16c0 2-1 3-2.5 3S15 17 15 15v-4',
+  pin: 'M12 21s-6-6.2-6-11a6 6 0 0 1 12 0c0 4.8-6 11-6 11ZM12 7.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4',
+  grana: 'M3 6h18v12H3zM12 9.4a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2',
+  gente: 'M9 5a3 3 0 1 0 0 6 3 3 0 0 0 0-6M3 19c.6-3.4 3-5 6-5s5.4 1.6 6 5M16 5.5a3 3 0 0 1 0 5.6M18 14.4c1.6.6 2.6 2 3 4.6',
+  relogio: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 8v4l3 2',
+  ok: 'M5 12.5l4.5 4.5L19 7.5',
+  alerta: 'M12 4l9 16H3ZM12 10v4M12 17v.5',
+};
+function HudIcon({ name, size = 18 }: { name: string; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={HUD_ICONS[name]} />
+    </svg>
+  );
+}
+/** Cartões de aviso (topo à direita): título e ícone por tipo. */
+const TOAST: Record<'ally' | 'enemy' | 'cash', { title: string; icon: string }> = {
+  ally: { title: 'Dominação', icon: 'ok' },
+  enemy: { title: 'Sob ataque', icon: 'alerta' },
+  cash: { title: 'Renda', icon: 'ok' },
+};
 const CHANNEL_LABEL: Record<string, string> = { healing: 'Aplicando curativo', reviving: 'Levantando aliado' };
 
 const REASONS: Record<string, string> = {
@@ -35,7 +97,12 @@ const REASONS: Record<string, string> = {
   nivel: 'Seu nível ainda não libera esse item',
   morto: 'Caído não compra: espere ser levantado ou renascer',
   partida_encerrada: 'A partida acabou',
+  fora_da_garagem: 'Só dá para tirar veículo na garagem da sua sede',
+  espera: 'Espere um pouco para tirar outro veículo',
+  limite_torcida: 'Sua torcida já tem veículos demais na rua',
+  sem_vaga: 'Garagem lotada: tire os veículos do pátio',
 };
+const VEHICLE_NAME: Record<string, string> = { moto: 'Moto', carro: 'Carro' };
 
 /** Atributos de 0 a 1 para os cards da loja. */
 function weaponStats(w: WeaponDef) {
@@ -74,14 +141,22 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const minimapRef = useRef<HTMLCanvasElement>(null);
   const [bigMap, setBigMap] = useState(false);
+  // Barra de itens: some sozinha; 1–5 ou a roda do mouse mostram por 2,5 s.
+  const [hotbar, setHotbar] = useState(false);
+  const hotbarTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const engineRef = useRef<GameEngine | null>(null);
   const [hud, setHud] = useState<HudState | null>(null);
-  const [feed, setFeed] = useState<{ id: number; text: string; mine: boolean }[]>([]);
+  /** Chat (topo à esquerda): sistema (nocautes, dominações) e as mensagens dos jogadores. */
+  const [chat, setChat] = useState<FeedEntry[]>([]);
+  /** Digitando no chat (Enter abre): para todos ou só para a torcida (Tab troca). */
+  const [talk, setTalk] = useState<{ toTeam: boolean; text: string } | null>(null);
+  const talkRef = useRef(false);
   const [shopOpen, setShopOpen] = useState(false);
-  const [scoreboard, setScoreboard] = useState(false);
   const [toast, setToast] = useState<{ text: string; ok: boolean } | null>(null);
-  /** Aviso grande de dominação/renda (o mais novo substitui). */
-  const [notice, setNotice] = useState<{ id: number; text: string; kind: 'ally' | 'enemy' | 'cash' } | null>(null);
+  /** Avisos de dominação/renda: cartões no topo à direita (até 3). */
+  const [notices, setNotices] = useState<{ id: number; text: string; kind: 'ally' | 'enemy' | 'cash' }[]>([]);
+  /** Tab segurado: placar. */
+  const [board, setBoard] = useState(false);
   const markerRef = useRef<HTMLDivElement>(null);
   const [result, setResult] = useState<MatchResult | null>(null);
   const [closed, setClosed] = useState<string | null>(null);
@@ -95,12 +170,19 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
     return () => clearTimeout(t);
   }, [autoReconnect]);
   const [hitDirs, setHitDirs] = useState<{ id: number; angle: number; power: number }[]>([]);
+  /** Flash verde da cura e faixa "FÚRIA PRONTA" (id troca = anima de novo). */
+  const [healFlash, setHealFlash] = useState(0);
+  const [furyBanner, setFuryBanner] = useState(0);
+  const [vols, setVols] = useState(() => ({ sfx: getVolume('sfx'), music: getVolume('music'), alert: getVolume('alert') }));
+  const [lessFlash, setLessFlash] = useState(reduceFlashes);
   // Nas 3 primeiras partidas os comandos já começam abertos (H esconde).
   const [showControls, setShowControls] = useState(firstMatches);
   const [pick, setPick] = useState(ITEMS[0]?.id ?? '');
   const [cat, setCat] = useState<ShopCategory>('branca');
   const shopOpenRef = useRef(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [garageOpen, setGarageOpen] = useState(false);
+  const garageRef = useRef(false);
   // Painel abrindo (loja ou menu): vush.
   useEffect(() => {
     if (shopOpen || menuOpen) playSound('uiWhoosh', { volume: 0.8 });
@@ -112,6 +194,8 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
   const [sens, setSens] = useState(1);
   const [wheel, setWheel] = useState<{ x: number; y: number } | null>(null);
   const wheelRef = useRef<{ x: number; y: number } | null>(null);
+  /** O que está na roda agora (o callback do engine é criado uma vez só). */
+  const wheelItemsRef = useRef<string[]>([]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -128,14 +212,23 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
     let noticeId = 0;
     const engine = new GameEngine(canvas, serverUrl, ticket, {
       onHud: setHud,
+      onPulse: (kind) => {
+        const id = Date.now();
+        if (kind === 'heal') {
+          if (!reduceFlashes()) setHealFlash(id);
+          return;
+        }
+        setFuryBanner(id);
+        setTimeout(() => setFuryBanner((b) => (b === id ? 0 : b)), 1500);
+      },
       onNotice: (text, kind) => {
         const id = ++noticeId;
-        setNotice({ id, text, kind });
-        setTimeout(() => setNotice((n) => (n?.id === id ? null : n)), 2600);
+        setNotices((n) => [{ id, text, kind }, ...n].slice(0, 3));
+        setTimeout(() => setNotices((n) => n.filter((x) => x.id !== id)), 4000);
       },
       onFeed: (e) => {
-        setFeed((f) => [e, ...f].slice(0, 2));
-        setTimeout(() => setFeed((f) => f.filter((x) => x.id !== e.id)), 6000);
+        setChat((f) => [...f, e].slice(-6));
+        setTimeout(() => setChat((f) => f.filter((x) => x.id !== e.id)), e.from ? 15000 : 8000);
       },
       onHitFrom: (angle, damage) => {
         const id = ++hitId;
@@ -151,7 +244,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
         setTimeout(() => setHitDirs((h) => h.filter((x) => x.id !== id)), 700);
       },
       onBuyResult: (ok, item, reason) => {
-        const nome = ITEMS.find((i) => i.id === item)?.nome ?? item;
+        const nome = ITEMS.find((i) => i.id === item)?.nome ?? VEHICLE_NAME[item] ?? item;
         setToast({ text: ok ? `Pegou: ${nome}` : (REASONS[reason ?? ''] ?? reason ?? 'Compra negada'), ok });
         setTimeout(() => setToast(null), 2200);
       },
@@ -170,17 +263,23 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
         if (open && document.pointerLockElement) document.exitPointerLock();
         if (!open) engine.requestPointerLock();
       },
-      onScoreboard: setScoreboard,
+      onGarage: () => openGarage(),
       onBigMap: setBigMap,
+      onHotbar: () => {
+        setHotbar(true);
+        clearTimeout(hotbarTimer.current);
+        hotbarTimer.current = setTimeout(() => setHotbar(false), 2500);
+      },
       onMenu: () => openMenu(),
       onWheel: (v, commit) => {
         const last = wheelRef.current;
         wheelRef.current = v;
         setWheel(v);
-        const i = last ? wheelSlice(last) : -1;
-        const it = WHEEL[i];
-        if (commit && it) engine.equip(it.id);
+        const items = wheelItemsRef.current;
+        const id = last ? items[wheelSlice(last, Math.max(WHEEL_MIN, items.length))] : undefined;
+        if (commit && id) engine.equip(id);
       },
+      onScoreboard: setBoard,
       onClose: (reason, code) => {
         setClosed(reason);
         setDropped(code < 4000);
@@ -196,7 +295,11 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
   // Esc: fecha a loja; senão abre/fecha o menu. Com o mouse preso o Esc chega como "perdeu o lock" (onMenu).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.repeat) return;
+      if (e.repeat || talkRef.current) return;
+      if (garageRef.current && (e.key === 'Escape' || e.code === 'KeyE')) return closeGarage();
+      if (e.key === 'Enter' && !shopOpen && !menuOpen && !resultRef.current && engineRef.current?.inputEnabled) return openTalk();
+      if (e.key !== 'Escape') return;
+      if (engineRef.current?.closeBigMap()) return;
       if (shopOpen) closeShop();
       // O mesmo Esc pode chegar como tecla logo depois de soltar o lock: não fecha o menu que acabou de abrir.
       else if (menuOpen) {
@@ -209,7 +312,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
 
   // shortcut: o menu não pausa a partida (é online), só tira o controle; poderia avisar o time no futuro.
   function openMenu() {
-    if (menuOpenRef.current || shopOpenRef.current || resultRef.current) return;
+    if (menuOpenRef.current || shopOpenRef.current || garageRef.current || resultRef.current) return;
     menuOpenRef.current = true;
     menuAt.current = performance.now();
     setMenuKeys(false);
@@ -217,6 +320,44 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
     const engine = engineRef.current;
     if (engine) engine.inputEnabled = false;
     if (document.pointerLockElement) document.exitPointerLock();
+  }
+
+  // Chat: enquanto digita o boneco para (as teclas vão para o campo) e o mouse fica solto.
+  function openTalk() {
+    talkRef.current = true;
+    setTalk({ toTeam: false, text: '' });
+    const engine = engineRef.current;
+    if (engine) engine.inputEnabled = false;
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+
+  function closeTalk(send: boolean) {
+    if (send && talk?.text.trim()) engineRef.current?.say(talk.text, talk.toTeam);
+    talkRef.current = false;
+    setTalk(null);
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.inputEnabled = true;
+    engine.requestPointerLock();
+  }
+
+  // Garagem da sede (E no pátio): escolhe moto ou carro; o servidor confere a regra e responde no toast.
+  function openGarage() {
+    if (garageRef.current || menuOpenRef.current || shopOpenRef.current || resultRef.current) return;
+    garageRef.current = true;
+    setGarageOpen(true);
+    const engine = engineRef.current;
+    if (engine) engine.inputEnabled = false;
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+
+  function closeGarage() {
+    garageRef.current = false;
+    setGarageOpen(false);
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.inputEnabled = true;
+    engine.requestPointerLock();
   }
 
   function closeMenu() {
@@ -260,7 +401,10 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
   };
   const nick = (id: string) => hud?.roster[id]?.nick ?? id;
   const weapon = me ? DEFAULT_COMBAT_DATA.weapons[me.weapon] : undefined;
-  const lowHp = !!me && me.hp < C.maxHp * 0.3 && me.state !== 'ko' && me.state !== 'dead';
+  const lowHp = !!me && !!hud?.danger && me.state !== 'ko' && me.state !== 'dead';
+  // Perigo 0..1 (35% de vida → 5%) para a borda vermelha e a dessaturação.
+  const perigo = lowHp && me ? Math.max(0.25, Math.min(1, (0.35 - me.hp / C.maxHp) / 0.3)) : 0;
+  const furyReady = !!me && me.fury >= C.fury.max && !me.furyMode;
   const myTorcida = TORCIDAS[team];
   // Loja: estado de compra de cada item (mesmas regras do servidor, só para o botão).
   // Loja em qualquer lugar; só caído no chão não compra.
@@ -299,128 +443,260 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
   const selState = itemState(sel?.id ?? '');
   const dominacoes = engineRef.current?.dominacoes ?? [];
   const teams: TeamSide[] = engineRef.current?.teams ?? [0, 1];
-  const rival = teams.find((t) => t !== team) ?? 1;
+
+  const items = me ? wheelItems(me) : [];
+  wheelItemsRef.current = items;
+  const slices = Math.max(WHEEL_MIN, items.length);
+  const paths = useMemo(() => wheelPaths(slices), [slices]);
+  const wheelOpen = !!wheel && !!me;
+  const hudHidden = shopOpen || menuOpen || !!result;
+  // Dominação no topo: a que você pisa ou a que seu time está enchendo.
+  const dom = (() => {
+    if (!me || !hud?.match) return null;
+    const capId = hud.match.capturing?.[team] ?? null;
+    // Dentro de veículo não domina (o servidor não conta): a barra só mostra a que seu time está enchendo.
+    const def = (hud.inVehicle ? undefined : dominacoes.find((d) => inDominacao(me.pos, d))) ?? dominacoes.find((d) => d.id === capId);
+    const p = def && hud.match.points.find((x) => x.id === def.id);
+    if (!def || !p) return null;
+    const pct = Math.round(p.progress * 100);
+    const mine = p.owner === team && (p.capTeam === null || p.capTeam === team) && p.progress >= 1;
+    // Barra do rival esvaziando com o seu time no ponto: você está neutralizando, não ele dominando.
+    const draining = p.capTeam !== null && p.capTeam !== team && capId === p.id;
+    const enemy = p.contested || (p.capTeam !== null && p.capTeam !== team && !draining);
+    const label = p.contested ? 'em disputa' : mine ? 'do seu time' : p.capTeam === team ? `dominando · ${pct}%` : draining ? `neutralizando · ${100 - pct}%` : p.capTeam !== null ? `rival dominando · ${pct}%` : 'fique no ponto';
+    const color = p.capTeam === null ? 'transparent' : p.capTeam === team ? 'var(--hud-acc)' : teamGlow(torcidaOfTeam(p.capTeam));
+    return { def, p, pct, label, color, enemy };
+  })();
+  const place = me && engineRef.current?.isCity ? cityPlace(me.pos) : null;
+  const placeNear = me && dominacoes.find((d) => inDominacao(me.pos, d))?.nome;
 
   return (
-    <div className="game">
-      <canvas ref={canvasRef} className="game-canvas" onClick={() => !shopOpen && !menuOpen && !result && engineRef.current?.requestPointerLock()} />
-      {lowHp && <div className="vignette" />}
+    <div className={`game${wheelOpen ? ' wheel-open' : ''}${hud?.respawnIn != null && !result ? ' ko-on' : ''}`}>
+      <canvas
+        ref={canvasRef}
+        className="game-canvas"
+        style={perigo ? { filter: `saturate(${(1 - 0.4 * perigo).toFixed(2)})` } : undefined}
+        onClick={() => !shopOpen && !menuOpen && !result && engineRef.current?.requestPointerLock()}
+      />
+      {lowHp && <div className={`vignette${hud?.danger === 2 ? ' crit' : ''}${lessFlash ? ' still' : ''}`} style={{ '--perigo': perigo.toFixed(2), '--bpm': Math.round(hud?.bpm ?? 70) } as CSSProperties} />}
+      {/* Fúria: tela inteira tingida de vermelho (o perigo fica só nas bordas). */}
+      <div className={`fury-tint${me?.furyMode ? ' on' : ''}`} />
+      {healFlash > 0 && <div key={healFlash} className="heal-flash" onAnimationEnd={() => setHealFlash(0)} />}
+      {furyBanner > 0 && !hudHidden && (
+        <div className={`fury-banner${lessFlash ? ' still' : ''}`}>
+          FÚRIA PRONTA · <Key>B</Key>
+        </div>
+      )}
+      {me?.furyMode && me.furyCombo >= 2 && !hudHidden && (
+        <div key={me.furyCombo} className={`fury-combo${lessFlash ? ' still' : ''}`} style={{ fontSize: `${Math.min(88, 40 + me.furyCombo * 5)}px` }}>
+          ×{me.furyCombo}
+        </div>
+      )}
 
-      {/* Topo: placar de transmissão + dominações */}
-      {hud?.match && (
-        <div
-          className="h-top"
-          style={{
-            ['--ally' as string]: teamGlow(TORCIDAS[team]),
-            ['--ally-ink' as string]: inkOn(teamGlow(TORCIDAS[team])),
-            ['--enemy' as string]: teamGlow(torcidaOfTeam(rival)),
-            ['--enemy-ink' as string]: inkOn(teamGlow(torcidaOfTeam(rival))),
-          }}
-        >
-          <div className={`h-score ${teams.length > 2 ? 'many' : ''}`}>
-            {/* Com 4 torcidas: duas de cada lado do relógio, uma em cima da outra. */}
-            {teams.map((t, k) => (
-              <div key={t} title={torcidaOfTeam(t).nome} className={`h-team ${k % 2 === 0 ? 'left' : 'right'} ${team === t ? 'mine' : ''}`} style={{ ['--tc' as string]: teamGlow(torcidaOfTeam(t)), gridRow: Math.floor(k / 2) + 1 }}>
-                <Crest torcida={torcidaOfTeam(t)} size={22} />
-                <div className="h-team-mid">
-                  <span>
-                    {torcidaOfTeam(t).nome}
-                    {team === t && <small> · você</small>}
-                  </span>
-                  <div className="h-pips" title="De pé / no chão">
-                    {hud.fighters
-                      .filter((f) => f.team === t)
-                      .map((f) => (
-                        <i key={f.id} className={`${isDown(f.state) ? 'down' : ''}${f.id === hud.you ? ' me' : ''}`} />
-                      ))}
-                  </div>
-                </div>
-                <b>{hud.match!.score[t]}</b>
-              </div>
-            ))}
-            {secs !== null && (
-              <div className={`h-clock ${secs <= 60 ? 'urgent' : ''}`}>
-                <b>{fmtClock(secs)}</b>
-                <small>{secs <= 60 ? 'Último minuto' : hud.match.scoreToWin ? `Primeiro a ${hud.match.scoreToWin}` : 'Tempo'}</small>
-              </div>
-            )}
-          </div>
-          {teams.length === 2 && (() => {
-            const [a, b] = hud.match.score;
-            const share = a + b > 0 ? a / (a + b) : 0.5;
-            return (
-              <div className="h-tug" style={{ ['--t0' as string]: teamGlow(TORCIDAS[0]), ['--t1' as string]: teamGlow(TORCIDAS[1]) }}>
-                <i style={{ width: `${share * 100}%` }} />
-              </div>
-            );
-          })()}
-          {/* Dominações ficam no minimapa; aqui só as que estão em disputa. */}
-          {hud.match.points.some((p) => p.contested) && (
-            <small className="h-contested">
-              {hud.match.points
-                .filter((p) => p.contested)
-                .map((p) => dominacoes.find((d) => d.id === p.id)?.curto ?? p.id)
-                .join(', ')}{' '}
-              em disputa
-            </small>
+      {/* Dominação: marcadores na tela (o engine move a cada quadro) */}
+      <div className="h-markers" ref={markerRef} hidden={hudHidden} />
+
+      {/* Topo à esquerda: chat. Por enquanto só o sistema fala (nocautes, dominações). */}
+      {(chat.length > 0 || talk) && !hudHidden && (
+        <section className={`hx-chat${talk ? ' typing' : ''}`} aria-label="Chat" aria-live="polite">
+          {chat.map((m) => (
+            <p key={m.id}>
+              {m.from ? (
+                <span className="hx-tag" style={{ background: teamGlow(torcidaOfTeam(m.from.team)), color: inkOn(teamGlow(torcidaOfTeam(m.from.team))) }}>
+                  {m.from.nick}
+                  {m.from.toTeam ? ' · torcida' : ''}
+                </span>
+              ) : m.mine ? (
+                <span className="hx-tag" style={{ background: teamGlow(myTorcida), color: inkOn(teamGlow(myTorcida)) }}>
+                  Torcida
+                </span>
+              ) : (
+                <span className="hx-tag sys">Sistema</span>
+              )}
+              {m.text}
+            </p>
+          ))}
+          {talk && (
+            <label className="hx-talk">
+              <span className={`hx-tag${talk.toTeam ? '' : ' sys'}`}>{talk.toTeam ? 'Torcida' : 'Todos'}</span>
+              <input
+                autoFocus
+                maxLength={CHAT_MAX}
+                value={talk.text}
+                placeholder="Fala aí… (Tab: todos / torcida)"
+                onChange={(e) => setTalk({ ...talk, text: e.target.value })}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === 'Enter') closeTalk(true);
+                  else if (e.key === 'Escape') closeTalk(false);
+                  else if (e.key === 'Tab') {
+                    e.preventDefault();
+                    setTalk({ ...talk, toTeam: !talk.toTeam });
+                  }
+                }}
+                onBlur={() => closeTalk(false)}
+              />
+            </label>
           )}
-        </div>
+        </section>
       )}
 
-      {/* Dominação: marcadores na tela (o engine move a cada quadro) e o aviso grande */}
-      <div className="h-markers" ref={markerRef} hidden={shopOpen || menuOpen || !!result} />
-      {notice && !result && !shopOpen && !menuOpen && (
-        <div key={notice.id} className={`h-notice ${notice.kind}`}>
-          {notice.text}
-        </div>
-      )}
-
-      {/* Rede e desempenho: canto de cima à esquerda, discreto */}
-      <div className="h-net">
-        <button onClick={exit}>Sair</button>
-        <span>{hud ? `${Math.round(hud.rtt)} ms` : '—'}</span>
-        {hud?.perf && (
-          <span title={`${hud.perf.ms.toFixed(1)} ms · ${hud.perf.calls} draw calls · ${Math.round(hud.perf.tris / 1000)}k triângulos · qualidade ${hud.perf.quality}`}>
-            {hud.perf.fps} fps
+      {/* Topo no meio: dominação em andamento */}
+      {dom && !hudHidden && (
+        <div className={`hx-dom${dom.enemy ? ' enemy' : ''}`}>
+          <b>{dom.def.nome}</b>
+          <span>
+            <i>
+              <i style={{ width: `${dom.pct}%`, background: dom.color }} />
+            </i>
+            {dom.label}
           </span>
-        )}
-        {hud?.muted && <span className="h-muted">Sem efeitos · M</span>}
-      </div>
+        </div>
+      )}
 
-      {/* Minimapa e, logo abaixo, o feed de nocautes */}
-      <div className={`h-map${bigMap ? ' big' : ''}`}>
-        <canvas ref={minimapRef} width={200} height={200} />
-        <div className="h-feed">
-          {feed.map((f) => (
-            <div key={f.id} className={f.mine ? 'mine' : ''}>
-              {f.text}
+      {/* Topo à direita: dinheiro, jogadores, relógio, rede; avisos embaixo */}
+      {me && !hudHidden && (
+        <div className="hx-tr">
+          <div className="hx-chips">
+            <span className="hx-chip cash" title="Dinheiro: nocautes, dominações e renda dos locais do seu time">
+              <HudIcon name="grana" />${me.money}
+              {gain && (
+                <em key={gain.id} className="h-gain">
+                  +${gain.v}
+                </em>
+              )}
+            </span>
+            <span className="hx-chip" title="Jogadores na partida">
+              <HudIcon name="gente" />
+              {hud?.fighters.length ?? 0}
+            </span>
+            {secs !== null && (
+              <span className={`hx-chip${secs <= 60 ? ' urgent' : ''}`} title={hud?.match?.scoreToWin ? `Primeiro a ${hud.match.scoreToWin}` : 'Tempo'}>
+                <HudIcon name="relogio" />
+                {fmtClock(secs)}
+              </span>
+            )}
+            <span className="hx-chip net">
+              {hud ? `${Math.round(hud.rtt)} ms` : '—'}
+              {hud?.perf && <span title={`${hud.perf.ms.toFixed(1)} ms · ${hud.perf.calls} draw calls · ${Math.round(hud.perf.tris / 1000)}k triângulos · qualidade ${hud.perf.quality}`}> · {hud.perf.fps} fps</span>}
+              {hud?.muted && <span className="h-muted"> · sem efeitos</span>}
+            </span>
+          </div>
+          {notices.map((n) => (
+            <div key={n.id} className={`hx-toast ${n.kind}`}>
+              <span className="hx-toast-ico">
+                <HudIcon name={TOAST[n.kind].icon} />
+              </span>
+              <div>
+                <small>{TOAST[n.kind].title}</small>
+                <p>{n.text}</p>
+              </div>
+              <i />
             </div>
           ))}
         </div>
+      )}
+
+      {/* Direita: status em quadrados que enchem de baixo para cima; efeitos ativos em cima */}
+      {me && !hudHidden && (
+        <div className="hx-status">
+          <div className="h-chips">
+            {me.buffed && <span className="chip gold">Grito</span>}
+            {me.counter && <span className="chip gold">Contra-golpe</span>}
+            {me.bleeding > 0 && <span className="chip red">Sangrando ×{me.bleeding}</span>}
+            {me.invulnerable && me.state !== 'dodge' && <span className="chip blue">Protegido</span>}
+            {me.slowed && <span className="chip red">Lento</span>}
+            {me.furyMode && <span className="chip red">Fúria</span>}
+          </div>
+          {(
+            [
+              ['vida', 'Vida', me.state === 'downed' ? 0 : me.hp / C.maxHp, lowHp ? `low${lessFlash ? ' still' : ''}` : ''],
+              ['colete', 'Colete', me.colete / C.colete.hp, me.colete > 0 ? '' : 'off'],
+              ['folego', 'Fôlego', me.stamina / C.maxStamina, ''],
+              ['raca', `Raça · R combo${me.raca >= C.raca.shoutCost ? ' · G grito' : ''}`, me.raca / C.raca.max, me.raca >= C.raca.shoutCost ? 'full' : me.raca >= C.raca.specialCost ? 'ready' : ''],
+              // Ar: só nadando no fundo.
+              ...(me.water === 'fundo' ? ([['ar', 'Ar: nadando no fundo ele acaba; sem ar, você se afoga. Fora do fundo, volta', me.ar / C.agua.ar, me.water === 'fundo' && me.ar < C.agua.ar * 0.3 ? 'low' : '']] as const) : []),
+              ...(me.fury > 0 || me.furyMode
+                ? ([['furia', 'Fúria: enche apanhando (mais no cerco) e batendo; cheia, B solta: derruba quem está perto e dá 6 s de fúria', me.furyMode ? 1 : me.fury / C.fury.max, me.furyMode ? 'on' : furyReady ? `fury-ready${lessFlash ? ' still' : ''}` : '']] as const)
+                : []),
+            ] as const
+          ).map(([k, title, v, mod]) => (
+            <div key={k} className={`hx-sq ${k} ${mod}`} title={title}>
+              <span style={{ height: `${Math.max(0, Math.min(1, v)) * 100}%` }} />
+              <HudIcon name={k} size={24} />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Embaixo à esquerda: onde você está e o minimapa. Com M, o mapa inteiro. */}
+      <div className={`h-map${bigMap ? ' big' : ''}`} hidden={hudHidden && !bigMap}>
+        {bigMap ? (
+          <header className="hx-maphead">
+            <div>
+              <small>
+                Mapa · <Key>M</Key> fecha
+              </small>
+              <h2>{engineRef.current?.isCity ? 'Fortaleza' : 'Mapa'}</h2>
+            </div>
+            <ul>
+              <li>
+                <Badge torcida={myTorcida} size={18} />
+                Sede de torcida
+              </li>
+              <li>
+                <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="10" fill="#fff" />
+                  <path d="M8 18V6l8 3-8 3" fill="#141821" stroke="#141821" strokeWidth="1.6" />
+                </svg>
+                Dominação
+              </li>
+              <li>
+                <i className="lg-av" />
+                Avenida
+              </li>
+              <li>
+                <i className="lg-sq" style={{ background: '#7fb069' }} />
+                Parque e praça
+              </li>
+              <li>
+                <i className="lg-sq" style={{ background: '#4f9bd1' }} />
+                Água
+              </li>
+              <li>
+                <i className="lg-dot" style={{ background: '#ffd166' }} />
+                Você
+              </li>
+              <li>
+                <i className="lg-dot" style={{ background: '#4dabf7' }} />
+                Aliado
+              </li>
+              <li>
+                <i className="lg-dot" style={{ background: '#ff5c5c' }} />
+                Inimigo
+              </li>
+            </ul>
+          </header>
+        ) : (
+          place && (
+            <div className="hx-loc">
+              <span>
+                <HudIcon name="pin" />
+              </span>
+              <b>{place.bairro}</b>
+              <small>· {placeNear ?? place.perto}</small>
+            </div>
+          )
+        )}
+        <canvas ref={minimapRef} width={300} height={210} />
       </div>
 
       {/* Mira e indicadores */}
       {hud?.pointerLocked && <div className={`crosshair${hud.aiming ? ' aim' : ''}`} />}
-      {/* Dentro de uma dominação: anel de captura em volta da mira. */}
-      {(() => {
-        if (!me || !hud?.match) return null;
-        const def = dominacoes.find((d) => d.area.some((r) => Math.abs(me.pos.x - r.x) <= r.hw && Math.abs(me.pos.z - r.z) <= r.hd));
-        const p = def && hud.match.points.find((x) => x.id === def.id);
-        if (!def || !p) return null;
-        const capColor = p.capTeam === null ? 'transparent' : p.capTeam === team ? 'var(--hud-acc)' : teamGlow(torcidaOfTeam(p.capTeam));
-        const pct = Math.round(p.progress * 100);
-        const mine = p.owner === team && (p.capTeam === null || p.capTeam === team) && p.progress >= 1;
-        const label = p.contested ? 'Em disputa' : mine ? 'Dominado' : p.capTeam === team ? `Capturando ${pct}%` : p.capTeam !== null ? `Rival capturando ${pct}%` : 'Fique no ponto';
-        return (
-          <>
-            <div className={`h-ring${p.contested ? ' contested' : ''}`} style={{ background: `conic-gradient(${capColor} 0 ${pct}%, rgba(255,255,255,0.16) ${pct}% 100%)` }} />
-            <div className="h-capture">
-              <b>{def.curto}</b>
-              <small className={p.contested || (p.capTeam !== null && p.capTeam !== team) ? 'enemy' : ''}>{label}</small>
-            </div>
-          </>
-        );
-      })()}
+      {/* Dentro de uma dominação: anel de captura em volta da mira (o nome e o % ficam no topo). */}
+      {dom && me && !hud?.inVehicle && inDominacao(me.pos, dom.def) && (
+        <div className={`h-ring${dom.p.contested ? ' contested' : ''}`} style={{ background: `conic-gradient(${dom.color} 0 ${dom.pct}%, rgba(255,255,255,0.16) ${dom.pct}% 100%)` }} />
+      )}
       {hud?.lockTargetNick && <div className="lock-tag">Alvo · {hud.lockTargetNick}</div>}
       {hitDirs.map((h) => (
         <div key={h.id} className="hitdir" style={{ transform: `translate(-50%, -50%) rotate(${-h.angle}rad) scale(${0.8 + h.power * 0.5})` }}>
@@ -428,117 +704,6 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
           <i style={{ opacity: h.power }} />
         </div>
       ))}
-
-      {/* Jogador: vida, fôlego, raça */}
-      {me && (
-        <div className="h-player" style={{ ['--tc' as string]: teamGlow(myTorcida) }}>
-          <div className="h-chips">
-            {me.buffed && <span className="chip gold">Grito</span>}
-            {me.counter && <span className="chip gold">Contra-golpe</span>}
-            {me.bleeding > 0 && <span className="chip red">Sangrando ×{me.bleeding}</span>}
-            {me.invulnerable && me.state !== 'dodge' && <span className="chip blue">Protegido</span>}
-            {me.slowed && <span className="chip red">Lento</span>}
-            {me.armored && me.fury === 0 && me.state !== 'attack' && me.state !== 'charging' && me.state !== 'shout' && <span className="chip gold">Fúria</span>}
-          </div>
-          <div className={`h-card ${lowHp ? 'low' : ''}`}>
-          <div className="h-id">
-            <Crest torcida={myTorcida} size={18} />
-            <b>{nick(me.id)}</b>
-            <small>{myTorcida.nome}</small>
-          </div>
-          <div className="h-vitals">
-            <b className={`h-hpnum ${lowHp ? 'low' : ''}`}>{me.state === 'downed' ? 'CAÍDO' : Math.ceil(me.hp)}</b>
-            <div className="h-bars">
-              {me.colete > 0 && <Meter kind="armor" value={me.colete} max={C.colete.hp} />}
-              <Meter kind="hp" value={me.state === 'downed' ? 0 : me.hp} max={C.maxHp} />
-              <Meter kind="st" value={me.stamina} max={C.maxStamina} />
-            </div>
-          </div>
-          <div className="h-raca">
-            <small>Raça</small>
-            <Meter kind={`raca ${me.raca >= C.raca.shoutCost ? 'full' : me.raca >= C.raca.specialCost ? 'ready' : ''}`} value={me.raca} max={C.raca.max} marks={[C.raca.specialCost]} />
-            <span className={`h-abil ${me.raca >= C.raca.specialCost ? 'on' : ''}`}>
-              <Key>R</Key> Especial
-            </span>
-            <span className={`h-abil ${me.raca >= C.raca.shoutCost ? 'on' : ''}`}>
-              <Key>G</Key> Grito
-            </span>
-          </div>
-          {me.fury > 0 && (
-            <div className="h-fury" title="Enche quando você apanha de 2 ou mais ao mesmo tempo. Cheia, explode e derruba quem estiver perto.">
-              <small>Fúria</small>
-              <Meter kind="fury" value={me.fury} max={C.fury.max} />
-            </div>
-          )}
-          </div>
-        </div>
-      )}
-
-      {/* Itens: curativo, bandagem, colete, arma */}
-      {me && (
-        <div className="h-items">
-          <div className="h-cash" title="Dinheiro: nocautes, dominações e renda dos locais do seu time">
-            <i className="h-coin">$</i>
-            <b>{me.money}</b>
-          </div>
-          {gain && (
-            <em key={gain.id} className="h-gain">
-              +${gain.v}
-            </em>
-          )}
-          <div className="h-row-items">
-          <div className={`h-slot use ${me.curativos > 0 ? '' : 'off'}`}>
-            <div className="h-slot-top">
-              <Key>4</Key>
-              <span>×{me.curativos}</span>
-            </div>
-            <ItemIcon id="curativo" size={24} />
-            <b>Curativo</b>
-          </div>
-          <div className={`h-slot use ${me.bandagens > 0 ? '' : 'off'}`}>
-            <div className="h-slot-top">
-              <Key>5</Key>
-              <span>×{me.bandagens}</span>
-            </div>
-            <ItemIcon id="bandagem" size={24} />
-            <b>Bandagem</b>
-          </div>
-          {me.colete > 0 && (
-            <div className="h-slot use armor">
-              <div className="h-slot-top">
-                <span>{me.colete}</span>
-              </div>
-              <ItemIcon id="colete" size={24} />
-              <b>Colete</b>
-            </div>
-          )}
-          <div className={`h-slot weapon ${me.inHand ? 'throw' : ''}`}>
-            <span className="h-slot-ico">
-              <ItemIcon id={me.inHand ?? me.weapon} size={40} />
-            </span>
-            <small>{me.inHand ? 'Na mão' : 'Arma'}</small>
-            <b>{me.inHand ? `${me.inHand === 'bomba' ? 'Bomba' : 'Gás'} ×${me.inHand === 'bomba' ? me.bombas : me.gases}` : (weapon?.nome ?? me.weapon)}</b>
-            {me.inHand ? (
-              <em>Clique arremessa</em>
-            ) : me.durability !== null && weapon?.durabilidade ? (
-              <span className="h-dur" style={{ ['--n' as string]: weapon.durabilidade }}>
-                <Meter kind="dur" value={me.durability} max={weapon.durabilidade} />
-              </span>
-            ) : (
-              <em>Não quebra</em>
-            )}
-            {(me.bag.length > 0 || me.bombas > 0 || me.gases > 0) && (
-              <span className="h-bag" title="Roda do mouse troca de arma">
-                {[...me.bag, ...(me.bombas > 0 ? [`bomba ×${me.bombas}`] : []), ...(me.gases > 0 ? [`gas ×${me.gases}`] : [])].map((label) => (
-                  <ItemIcon key={label} id={label.split(' ')[0] ?? label} size={16} />
-                ))}
-                <i>roda</i>
-              </span>
-            )}
-          </div>
-          </div>
-        </div>
-      )}
 
       {/* Canalização */}
       {me && CHANNEL_LABEL[me.state] && (
@@ -548,37 +713,73 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
         </div>
       )}
 
-      {/* Dica de contexto: só a mais importante (aviso da loja > perigo > ação > sede). */}
-      <div className="prompts">
-        {(() => {
-          if (toast) return <div className={`prompt ${toast.ok ? 'ok' : 'danger'}`}>{toast.text}</div>;
-          const warn = hud?.warnings[0];
-          if (warn) return <div className="prompt danger">{warn}</div>;
-          if (hud?.inEnemySede) return <div className="prompt danger">Sede rival: você está perdendo vida</div>;
-          const t = hud?.prompts[0];
-          if (t) {
-            const m = /^([A-Z0-9]+)(?: \(segure\))?: (.*)$/.exec(t);
+      {/* Embaixo no meio: dica de contexto (só a mais importante) e a barra de itens 1–5 */}
+      {me && !hudHidden && (
+        <div className="hx-bottom">
+          {(() => {
+            if (toast) return <div className={`hx-prompt ${toast.ok ? 'ok' : 'danger'}`}>{toast.text}</div>;
+            const warn = hud?.warnings[0];
+            if (warn) return <div className="hx-prompt danger">{warn}</div>;
+            if (hud?.inEnemySede) return <div className="hx-prompt danger">Sede rival: você está perdendo vida</div>;
+            const t = hud?.prompts[0];
+            const m = t ? /^([A-Z0-9]+)(?: \(segure\))?: (.*)$/.exec(t) : null;
+            if (t && !m) return <div className="hx-prompt">{t}</div>;
+            const [k, text] = m ? [m[1], m[2]] : hud?.inOwnSede ? ['J', 'Loja · na sede a vida regenera'] : [null, null];
+            if (!k) return null;
             return (
-              <div className="prompt">
-                {m ? (
-                  <>
-                    <Key>{m[1]}</Key> {m[2]}
-                  </>
-                ) : (
-                  t
-                )}
+              <div className="hx-prompt">
+                <Key>{k}</Key>
+                <span>
+                  <small>{/segure/.test(t ?? '') ? 'Segure' : 'Interagir'}</small>
+                  {text}
+                </span>
               </div>
             );
-          }
-          if (hud?.inOwnSede)
-            return (
-              <div className="prompt">
-                <Key>J</Key> Loja · na sede a vida regenera
+          })()}
+          <div className="hx-hotbar" hidden={!hotbar}>
+            {(
+              [
+                ['1', CURATIVO.id, 'Curativo', me.curativos],
+                ['2', BANDAGEM.id, 'Bandagem', me.bandagens],
+                ['3', BOMBA.id, 'Bomba', me.bombas],
+                ['4', GAS.id, 'Gás', me.gases],
+                ['5', null, 'Vazio', 0],
+              ] as const
+            ).map(([k, id, nome, n]) => (
+              <div key={k} className={`hx-slot${id && me.inHand === id ? ' on' : ''}${id && n === 0 ? ' off' : ''}${id ? '' : ' empty'}`}>
+                <Key>{k}</Key>
+                {id && <small>{n}x</small>}
+                {id && <ItemIcon id={id} size={30} />}
+                <b>{nome}</b>
               </div>
-            );
-          return null;
-        })()}
-      </div>
+            ))}
+          </div>
+          {/* Sempre à vista: dá para provocar o rival e falar no chat. */}
+          <div className="hx-social">
+            <span>
+              <Key>T</Key> Provocar o rival
+            </span>
+            <span>
+              <Key>Enter</Key> Chat
+            </span>
+          </div>
+        </div>
+      )}
+      {/* Embaixo à direita: o que está na mão (munição quando tem). */}
+      {me && !hudHidden && (() => {
+        const held = me.inHand ?? me.weapon;
+        const municao = held === me.weapon ? DEFAULT_COMBAT_DATA.weapons[held]?.municao : undefined;
+        const n = held === BOMBA.id ? me.bombas : held === GAS.id ? me.gases : null;
+        return (
+          <div className={`hx-weapon${me.inHand ? ' throw' : ''}`}>
+            <div>
+              <b>{itemName(held)}</b>
+              {municao && me.durability !== null ? <span>{me.durability} / {municao}</span> : n !== null ? <span>×{n}</span> : null}
+            </div>
+            <ItemIcon id={held} size={40} />
+          </div>
+        );
+      })()}
 
       {/* Caído / nocauteado */}
       {me?.state === 'downed' && !result && (
@@ -589,84 +790,126 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
         </div>
       )}
       {hud?.respawnIn !== null && hud?.respawnIn !== undefined && !result && (
-        <div className="status-banner ko">
-          <h2>Nocauteado</h2>
+        <div className="ko-screen">
+          {/* Faixa escura no meio da tela, letreiro gigante batendo; o jogo atrás fica em preto e branco. */}
+          <div className="ko-band">
+            <h2>Se fudeu</h2>
+          </div>
           <p>Renascendo na sede em {Math.ceil(hud.respawnIn)} s</p>
           <p className="h-ko-shop">
             <Key>J</Key> Loja: o que comprar agora vem com você
           </p>
         </div>
       )}
-      {wheel && me && (() => {
-        const sel = wheelSlice(wheel);
-        const step = 360 / WHEEL.length;
+
+      {/* Roda de armas (Z segurado): fatias com o que você tem, a mirada em dourado; soltar equipa. */}
+      {wheelOpen && me && (() => {
+        const sel = wheelSlice(wheel, slices);
+        const id = items[sel];
         const held = me.inHand ?? me.weapon;
-        // Já tem: quantidade (arremessáveis, colete), "Na mão" ou "Mochila". Não tem: nada (soltar o Z pega).
-        const tag = (it: (typeof WHEEL)[number]): string | null =>
-          it.id === held
-            ? 'Na mão'
-            : it.id === BOMBA.id && me.bombas > 0
-              ? `×${me.bombas}`
-              : it.id === GAS.id && me.gases > 0
-                ? `×${me.gases}`
-                : it.id === COLETE.id && me.colete > 0
-                  ? String(me.colete)
-                  : it.id === me.weapon || me.bag.includes(it.id)
-                    ? 'Mochila'
-                    : null;
-        const it = WHEEL[sel];
-        const itTag = it ? tag(it) : null;
+        const w = id ? DEFAULT_COMBAT_DATA.weapons[id] : undefined;
+        const stats = w ? weaponStats(w) : null;
+        const count = (it: string) =>
+          it === BOMBA.id ? `×${me.bombas}` : it === GAS.id ? `×${me.gases}` : it === me.weapon && me.durability !== null && DEFAULT_COMBAT_DATA.weapons[it]?.municao ? `${me.durability} / ${DEFAULT_COMBAT_DATA.weapons[it]?.municao}` : null;
         return (
-          <div className="item-wheel">
-            <div className="iw-ring" />
-            {sel >= 0 && <div className="iw-ring sel" style={{ background: `conic-gradient(from ${sel * step - step / 2}deg, var(--accent) 0 ${step}deg, transparent ${step}deg)` }} />}
-            {WHEEL.map((w, i) => {
-              const a = (i / WHEEL.length) * 2 * Math.PI;
-              const t = tag(w);
-              return (
-                <div key={w.id} className={`iw-slot${i === sel ? ' on' : ''}${t ? ' have' : ''}`} style={{ left: `calc(50% + ${Math.sin(a) * 200}px)`, top: `calc(50% - ${Math.cos(a) * 200}px)` }}>
-                  <ItemIcon id={w.id} size={28} />
-                  {t && <small>{t}</small>}
-                </div>
-              );
-            })}
-            <div className="iw-center">
-              {it ? (
-                <>
-                  <small>{itTag === 'Na mão' ? 'Na mão' : itTag ? 'Você tem' : 'Pegar'}</small>
-                  <b>{it.nome}</b>
-                  <span>{itTag === 'Na mão' ? 'Já está equipado' : itTag ? 'Solte o Z para equipar' : it.id === COLETE.id ? 'Solte o Z para vestir' : 'Solte o Z para pegar'}</span>
-                </>
-              ) : (
-                <span>Mire com o mouse</span>
-              )}
+          <>
+            <div className="rw-dim" />
+            {stats && (
+              <div className="rw-stats">
+                {[stats[0], stats[2], stats[1], stats[3]].map(([label, v]) => (
+                  <div key={label}>
+                    <span>{label}</span>
+                    <i>
+                      <i style={{ width: `${v * 100}%` }} />
+                    </i>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="rw">
+              <svg width="640" height="640" viewBox="0 0 640 640" aria-hidden="true">
+                {paths.map((p, i) => (
+                  <path key={i} d={p.d} className={i === sel && items[i] ? 'on' : items[i] ? '' : 'empty'} />
+                ))}
+                {sel >= 0 && items[sel] && <path d={paths[sel]?.arc} className="arc" />}
+              </svg>
+              {items.map((it, i) => {
+                const pos = paths[i]?.icon;
+                if (!pos) return null;
+                const n = count(it);
+                return (
+                  <div key={it} className={`rw-slot${i === sel ? ' on' : ''}${it === held ? ' held' : ''}`} style={{ left: pos.x, top: pos.y }}>
+                    <ItemIcon id={it} size={40} />
+                    {n && <small>{n}</small>}
+                  </div>
+                );
+              })}
+              <div className="rw-center">
+                {id ? (
+                  <>
+                    <b>{itemName(id)}</b>
+                    <span>{itemHint(id)}</span>
+                    <em>
+                      {id === held ? (
+                        'já está na mão'
+                      ) : (
+                        <>
+                          solte <Key>Z</Key> para equipar
+                        </>
+                      )}
+                    </em>
+                  </>
+                ) : (
+                  <span>Mire com o mouse</span>
+                )}
+              </div>
             </div>
-            <div className="iw-foot">
-              <span>
-                Mire com o mouse · solte <Key>Z</Key>
-              </span>
-            </div>
-          </div>
+          </>
         );
       })()}
       {hud && !hud.pointerLocked && !shopOpen && !menuOpen && !result && <div className="lock-hint">Clique na tela para controlar a câmera</div>}
 
-      {/* Comandos: escondidos; H mostra */}
-      {!result &&
-        (showControls ? (
-          <div className="controls">
-            {CONTROLS.map(([k, label]) => (
-              <div key={k}>
-                <Key wide={k.length > 2}>{k}</Key>
-                <span>{label}</span>
-              </div>
-            ))}
+      {/* Comandos: escondidos (H mostra; também ficam no menu do Esc) */}
+      {!result && showControls && (
+        <div className="controls">
+          {CONTROLS.map(([k, label]) => (
+            <div key={k}>
+              <Key wide={k.length > 2}>{k}</Key>
+              <span>{label}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {garageOpen && (
+        <div className="overlay h-pause" onClick={closeGarage}>
+          <div className="h-menu" onClick={(e) => e.stopPropagation()}>
+            <header>
+              <h2>Garagem</h2>
+              <small>De graça · 1 por vez · 30 s entre um e outro</small>
+            </header>
+            <div className="h-menu-actions">
+              {(['moto', 'carro'] as const).map((kind) => (
+                <button
+                  key={kind}
+                  className="h-menu-btn h-garage"
+                  onClick={() => {
+                    engineRef.current?.garage(kind);
+                    closeGarage();
+                  }}
+                >
+                  <b>{VEHICLE_NAME[kind]}</b>
+                  <small>{kind === 'moto' ? 'Mais rápida · piloto e garupa' : '4 lugares · aguenta mais pancada'}</small>
+                </button>
+              ))}
+            </div>
+            <p className="h-sec">Tirar outro some com o anterior, inteiro ou quebrado. Até 6 por torcida.</p>
+            <button className="h-menu-back" onClick={closeGarage}>
+              Voltar <Key>Esc</Key>
+            </button>
           </div>
-        ) : (
-          <div className="h-help">
-            <Key>H</Key> Comandos
-          </div>
-        ))}
+        </div>
+      )}
 
       {/* Menu do Esc: som, música, sensibilidade, atalhos e sair. A partida continua rolando. */}
       {menuOpen && !result && (
@@ -691,9 +934,9 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
                 <div className="h-menu-box">
                   <div className="h-menu-row">
                     <span>
-                      Efeitos <Key>M</Key>
+                      Efeitos
                     </span>
-                    <button className={`h-switch${hud?.muted ? '' : ' on'}`} aria-pressed={!hud?.muted} aria-label="Efeitos sonoros (M)" onClick={() => engineRef.current?.toggleMute()}>
+                    <button className={`h-switch${hud?.muted ? '' : ' on'}`} aria-pressed={!hud?.muted} aria-label="Efeitos sonoros" onClick={() => engineRef.current?.toggleMute()}>
                       <i />
                     </button>
                   </div>
@@ -722,6 +965,45 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
                       }}
                     />
                   </label>
+                  {(
+                    [
+                      ['sfx', 'Volume dos efeitos'],
+                      ['music', 'Volume da música'],
+                      ['alert', 'Alertas (vida baixa, fúria)'],
+                    ] as const satisfies readonly (readonly [VolumeKind, string])[]
+                  ).map(([k, label]) => (
+                    <label key={k} className="h-menu-row col">
+                      <span>
+                        {label} <b>{Math.round(vols[k] * 100)}%</b>
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={vols[k]}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setVolume(k, v);
+                          setVols((o) => ({ ...o, [k]: v }));
+                        }}
+                      />
+                    </label>
+                  ))}
+                  <div className="h-menu-row">
+                    <span>Reduzir flashes</span>
+                    <button
+                      className={`h-switch${lessFlash ? ' on' : ''}`}
+                      aria-pressed={lessFlash}
+                      aria-label="Reduzir flashes"
+                      onClick={() => {
+                        setReduceFlashes(!lessFlash);
+                        setLessFlash(!lessFlash);
+                      }}
+                    >
+                      <i />
+                    </button>
+                  </div>
                 </div>
                 <div className="h-menu-actions">
                   <button className="h-menu-btn" onClick={() => setMenuKeys(true)}>
@@ -828,19 +1110,19 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
                     </p>
                   ) : sel.id === BOMBA.id ? (
                     <p className="muted">
-                      Escolha na roda do mouse e clique: joga {C.throwables.range} m à frente e explode na queda. Derruba e empurra todo rival num raio de {C.throwables.bomba.radius} m. Não tira vida. Esquiva na hora certa escapa. Você tem {me.bombas}/{BOMBA.max}.
+                      Tecla 3 (ou a roda do mouse) põe na mão; clique joga {C.throwables.range} m à frente e explode na queda. Derruba e empurra todo rival num raio de {C.throwables.bomba.radius} m. Não tira vida. Esquiva na hora certa escapa. Você tem {me.bombas}/{BOMBA.max}.
                     </p>
                   ) : sel.id === GAS.id ? (
                     <p className="muted">
-                      Escolha na roda do mouse e clique: nuvem de {C.throwables.gas.ticks / 60} s onde cai. Rival dentro fica lento, sem correr, perde fôlego e para tossindo. Não tira vida. Você tem {me.gases}/{GAS.max}.
+                      Tecla 4 (ou a roda do mouse) põe na mão; clique solta uma nuvem de {C.throwables.gas.ticks / 60} s onde cai. Rival dentro fica lento, sem correr, perde fôlego e para tossindo. Não tira vida. Você tem {me.gases}/{GAS.max}.
                     </p>
                   ) : sel.id === BANDAGEM.id ? (
                     <p className="muted">
-                      {BANDAGEM.pacote} bandagens. Cada uma cura +{C.bandagem.amount} na hora, sem parar de andar; dá para apertar seguido (tecla 5). Não estanca sangramento. Você tem {me.bandagens}/{BANDAGEM.max}.
+                      {BANDAGEM.pacote} bandagens. Cada uma cura +{C.bandagem.amount} na hora, sem parar de andar; dá para apertar seguido (tecla 2). Não estanca sangramento. Você tem {me.bandagens}/{BANDAGEM.max}.
                     </p>
                   ) : (
                     <p className="muted">
-                      +{(C.curativo.ticks / C.curativo.interval) * C.curativo.amount} de vida em 2 s e estanca o sangramento. Use com a tecla 4. Você tem {me.curativos}.
+                      +{(C.curativo.ticks / C.curativo.interval) * C.curativo.amount} de vida em 2 s e estanca o sangramento. Use com a tecla 1. Você tem {me.curativos}.
                     </p>
                   )}
                   <button className="h-buy" disabled={selState.disabled} onClick={() => engineRef.current?.buy(sel.id)}>
@@ -853,8 +1135,8 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
         </div>
       )}
 
-      {/* Placar (Tab segurado) */}
-      {scoreboard && hud && (
+      {/* Placar: Tab segurado */}
+      {board && hud && (
         <div className="overlay soft">
           <div className="panel wide">
             <Scoreboard

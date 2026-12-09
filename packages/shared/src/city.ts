@@ -1,52 +1,58 @@
+import { CAR } from './cars';
 import type { TeamSide, Vec2 } from './combat/types';
-import { type Box, type Circle, type ControlPointDef, type Decor, galpaoAt, GALPAO, type GameMap, type GroundKind, type NavGraph, type Rect, segmentBoxHit, type SedeDef } from './map';
+import { type Box, type Circle, type ControlPointDef, type Decor, type GameMap, type GroundKind, type NavGraph, type Rect, segmentBoxHit, segmentCrossesDeep, type SedeDef } from './map';
 import { nextRandom } from './rng';
+import { sedeDuplexAt } from './sede';
 
-// Cidade (700 × 360 m): Fortaleza encolhida. O layout é fixo e desenhado à mão no nível de quarteirão
-// (o jogador aprende os atalhos); a seed só sorteia os detalhes (carros, barracas, alturas dos prédios).
-// Norte (+z) é o mar. Quarteirões de 50 × 44 m entre ruas (de 60 em 60 m) e avenidas (de 54 em 54 m).
-// Colunas c0..c11 (oeste → leste), linhas r0..r5 (norte → sul). [D] = dominação.
+// Cidade (270 × 308 m): Fortaleza como um tabuleiro de 8 × 8 quarteirões de 25 m, separados por ruas de
+// 10 m. Na prática são 4 × 4 lotes de 2 × 2 quarteirões (as ruas de dentro deles somem); as ruas que sobram
+// formam a grade, e as leste-oeste têm nome de avenida. O layout é fixo; a seed só sorteia os detalhes.
+// Norte (+z) é o mar. Sedes nos cantos; dominações [D] no miolo e no meio das bordas, girando como um
+// cata-vento (cada sede fica à mesma distância de tudo). Sem casas: todo quarteirão encosta numa sede.
 //
-//  z=+180 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ mar ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-//         areia: Ponte dos Ingleses [D] · Aterro da Praia de Iracema [D] · Feirinha [D] · Iracema · Mercado dos Peixes [D]
-//  z=+147 ═══════════════════════════════ Av. Beira-Mar ══════════════════════════════════════
-//  r0     Estação João Felipe [D] · Catedral+Mercado · Pç. do Ferreira [D] · Theatro · Dragão do Mar · Posto 24h [D] · Pç. Portugal [D]
-//  r1     (sede 2)  · Gentilândia                                                  · SEDE 1
-//  r2                                Parque do Cocó [D]                 · Campinho [D]
-//  r3              Ferro-Velho [D]
-//  r4     SEDE 0    · Lagoa da Parangaba                                           · (sede 3)
-//  r5          Terminal da Parangaba [D]          Estacionamento do Castelão [D]
-//  z=-180 ································· Castelão (fora do mapa) ·································
-//         x=-350                                                                             x=+350
+//            c0-1              c2-3              c4-5              c6-7
+//  mar ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+//  areia: Aterro · Ponte dos Ingleses · Iracema · Feirinha · Mercado dos Peixes
+//  ═══════════════════════════════ Av. Beira-Mar ════════════════════════════════
+//  r0-1   SEDE Jacarecanga  Dragão do Mar     Estação [D]       SEDE Aldeota
+//  r2-3   Terminal [D]      Raute (balada)    C. Eventos [D]    Prefeitura+Theatro
+//  r4-5   Cocó              Lagoa [D]         Castelão [D]      Ferro-Velho [D]
+//  r6-7   SEDE Parangaba    Sh. Enguatemir [D] Pç. do Ferreira  SEDE Messejana
+//  (o estádio fica ao sul, fora do mapa)
 
-export const CITY = { halfW: 350, halfD: 180 } as const;
-
-/** Avenidas leste-oeste: centro em z (meia largura 5). */
-const AVENIDAS = [
-  { z: 147, nome: 'Av. Beira-Mar' },
-  { z: 93, nome: 'Av. Monsenhor Tabosa' },
-  { z: 39, nome: 'Av. Santos Dumont' },
-  { z: -15, nome: 'Av. Domingos Olímpio' },
-  { z: -69, nome: 'Av. 13 de Maio' },
-  { z: -123, nome: 'Av. Alberto Craveiro' },
-];
-const AV_HW = 5;
-/** Ruas norte-sul (x), meia largura 5, do sul até a Beira-Mar. */
-const RUAS = [-300, -240, -180, -120, -60, 0, 60, 120, 180, 240, 300];
+/** Grade: colunas e linhas de quarteirões, tamanho do quarteirão e largura das ruas (m). */
+const NC = 8;
+const NR = 8;
+const BW = 25;
+const BD = 25;
 const RUA_HW = 5;
-/** Linhas de quarteirões, do norte para o sul (z0, z1). */
-const ROWS: [number, number][] = [
-  [98, 142],
-  [44, 88],
-  [-10, 34],
-  [-64, -20],
-  [-118, -74],
-  [-180, -128],
-];
+const PX = BW + 2 * RUA_HW;
+const PZ = BD + 2 * RUA_HW;
+/** Faixa da orla ao norte da primeira linha: Beira-Mar (10) + calçadão (6) + areia (22). */
+const NORTE = 38;
+export const CITY = { halfW: (NC * BW + (NC - 1) * 2 * RUA_HW) / 2, halfD: (NORTE + NR * BD + (NR - 1) * 2 * RUA_HW) / 2 } as const;
+const W = CITY.halfW;
+const D = CITY.halfD;
+
 /** Colunas de quarteirões, de oeste para leste (x0, x1). */
-const COLS: [number, number][] = RUAS.map((x, i) => [i === 0 ? -CITY.halfW : RUAS[i - 1]! + RUA_HW, x - RUA_HW] as [number, number]).concat([[RUAS[RUAS.length - 1]! + RUA_HW, CITY.halfW]]);
+const COLS: [number, number][] = Array.from({ length: NC }, (_, c) => [-W + c * PX, -W + c * PX + BW]);
+/** Linhas de quarteirões, do norte para o sul (z0, z1). */
+const ROWS: [number, number][] = Array.from({ length: NR }, (_, r) => [D - NORTE - r * PZ - BD, D - NORTE - r * PZ]);
+/** Ruas norte-sul (x do eixo), entre as colunas c e c+1. */
+const RUAS = COLS.slice(0, -1).map(([, x1]) => x1 + RUA_HW);
+/** Ruas leste-oeste (z do eixo): a Beira-Mar e uma entre cada par de linhas. */
+const TRAVESSAS = [D - NORTE + RUA_HW, ...ROWS.slice(0, -1).map(([z0]) => z0 - RUA_HW)];
+// Avenidas nas ruas que nenhum lote corta: a Beira-Mar e as que passam entre as fileiras de dominações.
+const NOMES: Record<number, string> = { 0: 'Av. Beira-Mar', 2: 'Av. Monsenhor Tabosa', 4: 'Av. Santos Dumont', 6: 'Av. 13 de Maio' };
+/** Avenidas leste-oeste com nome: centro em z (meia largura 5). */
+export const AVENIDAS = Object.entries(NOMES).map(([k, nome]) => ({ z: TRAVESSAS[Number(k)]!, nome }));
+export const AV_HW = RUA_HW;
 /** Calçadão e areia da orla (z). */
-const ORLA = { calcadao: 152, areia: 158 };
+export const ORLA = { calcadao: D - 28, areia: D - 22 };
+/** Mar: começa na borda norte do mapa, dá pé nos primeiros `raso` m; a correnteza segura em `limite`. */
+export const MAR = { raso: 6, limite: D + 32 };
+/** Largura da calçada em volta dos quarteirões comuns (m). */
+const SIDEWALK = 2;
 
 const CAR_COLORS = ['#c0c4cc', '#1d1f24', '#f2f2f2', '#8b1e2d', '#1f3f7a', '#5d6670', '#a8742a', '#2e5e3e', '#d9cfb6'];
 const PREDIO_CORES = ['#8e9aa6', '#b9a68c', '#7f8c8d', '#a3907a', '#6f7d8c', '#c2b8a3', '#9a8c7a'];
@@ -55,16 +61,74 @@ const BARRACA_CORES = ['#e94f37', '#f6c445', '#2a9d8f', '#e76f51', '#3d5a80', '#
 
 const rect = (x0: number, x1: number, z0: number, z1: number): Rect => ({ x: (x0 + x1) / 2, z: (z0 + z1) / 2, hw: (x1 - x0) / 2, hd: (z1 - z0) / 2 });
 const overlaps = (a: Rect, b: Rect, pad = 0) => Math.abs(a.x - b.x) < a.hw + b.hw + pad && Math.abs(a.z - b.z) < a.hd + b.hd + pad;
-/** Quarteirão (coluna c, linha r), ou o retângulo que vai da coluna c0 até c1 (ruas no meio incluídas). */
-const block = (c0: number, r: number, c1 = c0): Rect => rect(COLS[c0]![0], COLS[c1]![1], ROWS[r]![0], ROWS[r]![1]);
+/** Quarteirão (coluna c, linha r). */
+const block = (c: number, r: number): Rect => rect(COLS[c]![0], COLS[c]![1], ROWS[r]![0], ROWS[r]![1]);
+/** Lote de 2 × 2 quarteirões com canto noroeste em (c, r): 60 × 60 m, ruas de dentro incluídas. */
+const lot = (c: number, r: number): Rect => rect(COLS[c]![0], COLS[c + 1]![1], ROWS[r + 1]![0], ROWS[r]![1]);
+/** Centro x da coluna c. */
+const cx = (c: number) => (COLS[c]![0] + COLS[c]![1]) / 2;
 
-/** Sedes: uma por bairro. As duas primeiras são as torcidas de hoje; as outras entram com mais torcidas. */
-export const CITY_SEDES: { x: number; z: number; side: -1 | 1; bairro: string }[] = [
-  { x: -270, z: -96, side: -1, bairro: 'Parangaba' },
-  { x: 270, z: 66, side: 1, bairro: 'Aldeota' },
-  { x: -270, z: 66, side: -1, bairro: 'Jacarecanga' },
-  { x: 270, z: -96, side: 1, bairro: 'Messejana' },
+/** Sedes nos cantos: as duas primeiras (diagonal oposta) jogam as partidas de 2 torcidas. */
+export const CITY_SEDES: { x: number; z: number; side: -1 | 1; bairro: string; c: number; r: number }[] = (
+  [
+    [0, 6, -1, 'Parangaba'],
+    [6, 0, 1, 'Aldeota'],
+    [0, 0, -1, 'Jacarecanga'],
+    [6, 6, 1, 'Messejana'],
+  ] as const
+).map(([c, r, side, bairro]) => {
+  const b = lot(c, r);
+  // Galpão do lado de fora (borda do mapa); o pátio, com a garagem, fica virado para o centro.
+  return { x: b.x + side * 14, z: b.z, side, bairro, c, r };
+});
+
+/** Lotes 2 × 2 (canto noroeste): sedes, dominações e marcos. As ruas de dentro deles não existem. */
+const LOTES: [number, number][] = [
+  ...CITY_SEDES.map((s) => [s.c, s.r] as [number, number]),
+  [2, 2], [4, 2], [2, 4], [4, 4], [4, 0], [6, 4], [2, 6], [0, 2], // dominações: miolo + bordas em cata-vento
+  [2, 0], [6, 2], [4, 6], [0, 4], // marcos
 ];
+
+/** Coluna e linha (pode cair fora da grade) do ponto. */
+const cellOf = (x: number, z: number) => ({ c: Math.floor((x + W) / PX), r: Math.floor((D - NORTE - z) / PZ) });
+/** Estilo do quarteirão: prédios no centro, casas nos bairros. */
+const blockStyle = (x: number, z: number): 'centro' | 'bairro' => {
+  const { c, r } = cellOf(x, z);
+  return r >= 2 && r <= 5 && c >= 2 && c <= 5 ? 'centro' : 'bairro';
+};
+/** Quarteirões da orla com a parede de prédios altos virados para o mar (Iracema → Meireles). */
+const isOrla = (c: number, r: number) => r === 0 && c >= 2 && c <= 5;
+
+/** Todos os quarteirões da grade (inclusive os que viraram lote), para o mapa inteiro. */
+export function cityBlocks(): (Rect & { style: 'centro' | 'bairro' })[] {
+  return COLS.flatMap((_, c) =>
+    ROWS.map((_, r) => {
+      const b = block(c, r);
+      return { ...b, style: blockStyle(b.x, b.z) };
+    }),
+  );
+}
+
+/** Cartão de local do HUD: bairro onde você está e a avenida mais perto. */
+export function cityPlace(p: Vec2): { bairro: string; perto: string } {
+  const av = AVENIDAS.reduce((a, b) => (Math.abs(b.z - p.z) < Math.abs(a.z - p.z) ? b : a));
+  if (p.z > ORLA.calcadao) return { bairro: p.x > cx(4) ? 'Meireles' : 'Praia de Iracema', perto: av.nome };
+  if (blockStyle(p.x, p.z) === 'centro') return { bairro: 'Centro', perto: av.nome };
+  const sede = CITY_SEDES.reduce((a, b) => (Math.hypot(b.x - p.x, b.z - p.z) < Math.hypot(a.x - p.x, a.z - p.z) ? b : a));
+  return { bairro: sede.bairro, perto: av.nome };
+}
+
+/** [lo, hi] sem os trechos bloqueados (pedaços com mais de 0,5 m). */
+function spans(lo: number, hi: number, blocked: [number, number][]): [number, number][] {
+  const out: [number, number][] = [];
+  let a = lo;
+  for (const [b0, b1] of [...blocked].sort((p, q) => p[0] - q[0])) {
+    if (b0 > a + 0.5) out.push([a, Math.min(b0, hi)]);
+    a = Math.max(a, b1);
+  }
+  if (hi > a + 0.5) out.push([a, hi]);
+  return out;
+}
 
 export function generateCity(seed: number, sedeCount = CITY_SEDES.length): GameMap {
   const rng = { seed };
@@ -74,8 +138,8 @@ export function generateCity(seed: number, sedeCount = CITY_SEDES.length): GameM
   const circles: Circle[] = [];
   const decor: Decor[] = [];
   const ground: NonNullable<GameMap['ground']> = [];
-  const W = CITY.halfW;
-  const D = CITY.halfD;
+  // Mar: passa das pontas (x) e do limite (z) para a beira de raso existir só do lado da areia.
+  const water: NonNullable<GameMap['water']> = [{ x: 0, z: D + 60, hw: W + 60, hd: 60, raso: MAR.raso }];
   const floor = (kind: GroundKind, r: Rect) => ground.push({ kind, ...r });
   /** Lugares onde o enchimento de prédios não entra. */
   const reserved: Rect[] = [];
@@ -83,218 +147,253 @@ export function generateCity(seed: number, sedeCount = CITY_SEDES.length): GameM
   const tree = (x: number, z: number) => decor.push({ kind: 'arvore', x, z, w: 4, d: 4, h: 6 });
   const banco = (x: number, z: number) => box({ x, z, hw: 1.1, hd: 0.3, h: 0.5, kind: 'banco', color: '#6b4f33' });
   const quiosque = (x: number, z: number) => box({ x, z, hw: 1.6, hd: 1.2, h: 2.6, kind: 'quiosque', color: pick(BARRACA_CORES) });
-  /** Quarteirão inteiro tomado por um lugar: devolve o centro para posicionar as peças. */
-  const take = (r: Rect, kind?: GroundKind): Vec2 => {
-    reserved.push(r);
-    if (kind) floor(kind, r);
-    return { x: r.x, z: r.z };
+  /** Lote 2 × 2 tomado por um lugar: devolve o centro para posicionar as peças. */
+  const take = (c: number, r: number, kind?: GroundKind): Rect => {
+    const l = lot(c, r);
+    reserved.push(l);
+    if (kind) floor(kind, l);
+    return l;
   };
 
-  // ---------------------------------------------------------------- chão: ruas, calçadas, orla
-  floor('concreto', rect(-W, W, -D, ORLA.calcadao));
-  for (const a of AVENIDAS) floor('asfalto', rect(-W, W, a.z - AV_HW, a.z + AV_HW));
-  for (const x of RUAS) floor('asfalto', rect(x - RUA_HW, x + RUA_HW, -D, AVENIDAS[0]!.z - AV_HW));
+  // ---------------------------------------------------------------- chão: calçada por baixo, ruas, orla
+  // Os quarteirões comuns ficam em cima da calçada (miolo e passeio); poucos retângulos de chão no total.
+  floor('calcada', rect(-W, W, -D, ORLA.calcadao));
+  // Ruas leste-oeste (param nos lotes que as engolem).
+  TRAVESSAS.forEach((z, k) => {
+    const cut = LOTES.filter(([, r]) => r + 1 === k).map(([c]) => [COLS[c]![0], COLS[c + 1]![1]] as [number, number]);
+    for (const [x0, x1] of spans(-W, W, cut)) floor('asfalto', rect(x0, x1, z - RUA_HW, z + RUA_HW));
+  });
+  // Ruas norte-sul, do sul até a Beira-Mar.
+  RUAS.forEach((x, c) => {
+    const cut = LOTES.filter(([lc]) => lc === c).map(([, r]) => [ROWS[r + 1]![0], ROWS[r]![1]] as [number, number]);
+    for (const [z0, z1] of spans(-D, ROWS[0]![1], cut)) floor('asfalto', rect(x - RUA_HW, x + RUA_HW, z0, z1));
+  });
   floor('calcada', rect(-W, W, ORLA.calcadao, ORLA.areia));
   floor('areia', rect(-W, W, ORLA.areia, D));
-  // Faixas de pedestre nos cruzamentos.
+  // Faixas de pedestre nos cruzamentos das avenidas.
   for (const x of RUAS) for (const a of AVENIDAS.slice(1)) decor.push({ kind: 'faixa-pedestre', x, z: a.z + AV_HW + 1.5, w: RUA_HW * 2, d: 2.4, h: 0 });
 
-  // ---------------------------------------------------------------- sedes (galpões virados para a rua)
+  // ---------------------------------------------------------------- sedes (nos cantos)
   const carSpawns: NonNullable<GameMap['carSpawns']> = [];
   const sedes: SedeDef[] = CITY_SEDES.slice(0, sedeCount).map((s, i) => {
-    const sd = galpaoAt(i as TeamSide, boxes, s.x, s.z, s.side);
-    reserved.push({ x: s.x, z: s.z, hw: GALPAO.hw + 4, hd: GALPAO.hd + 4 });
-    // Pátio na frente do portão grande até a rua, com os dois carros da torcida dos lados.
-    reserved.push({ x: s.x - s.side * (GALPAO.hw + 8), z: s.z, hw: 8, hd: 11 });
-    // Um carro e uma moto por torcida.
-    for (const dz of [-8.5, 8.5]) carSpawns.push({ x: s.x - s.side * (GALPAO.hw + 9), z: s.z + dz, yaw: -s.side * (Math.PI / 2), kind: dz > 0 ? 'moto' : 'carro' });
-    floor('concreto', { x: s.x, z: s.z, hw: GALPAO.hw + 3, hd: GALPAO.hd + 3 });
-    return sd;
+    const lote = take(s.c, s.r, 'concreto');
+    // Duplex murado: galpão do lado de fora do terreno, portão de membros virado para o centro da cidade.
+    return sedeDuplexAt(i as TeamSide, { boxes, decor, ground, carSpawns }, lote, s.side);
   });
-  // As sedes que ainda não têm torcida ficam como quarteirão comum (prédios no lugar).
+  // As sedes que ainda não têm torcida ficam como praça (o lote continua reservado).
+  for (const s of CITY_SEDES.slice(sedeCount)) {
+    const o = take(s.c, s.r, 'praca');
+    for (const x of [-20, 0, 20]) for (const z of [-20, 20]) tree(o.x + x, o.z + z);
+    for (const x of [-8, 8]) banco(o.x + x, o.z);
+  }
 
-  // ---------------------------------------------------------------- marcos e dominações
+  // ---------------------------------------------------------------- dominações (miolo + bordas)
   const dominacoes: ControlPointDef[] = [];
   const dom = (id: string, nome: string, curto: string, area: Rect[], label?: Vec2) => {
     dominacoes.push({ id, nome, curto, area, label: label ?? { x: area[0]!.x, z: area[0]!.z } });
   };
 
-  // Estação João Felipe: prédio da estação, plataforma coberta e vagões parados.
+  // [D] Estação João Felipe: prédio da estação, plataforma coberta e vagões parados.
   {
-    const o = take(block(1, 0), 'concreto');
-    box({ x: o.x, z: o.z + 12, hw: 20, hd: 5, h: 8, kind: 'marco', marco: 'estacao', color: '#e9d8a6' });
-    decor.push({ kind: 'cobertura', x: o.x, z: o.z, w: 36, d: 5, h: 4.5, color: '#8d99ae' });
-    for (let x = -16; x <= 16; x += 8) box({ x: o.x + x, z: o.z, hw: 0.3, hd: 0.3, h: 4.5, kind: 'muro', color: '#6c757d' });
-    for (const x of [-11, 11]) box({ x: o.x + x, z: o.z - 10, hw: 9, hd: 1.4, h: 3.2, kind: 'onibus', color: '#9d0208' });
-    dom('estacao', 'Estação João Felipe', 'Estação', [{ x: o.x, z: o.z - 2, hw: 22, hd: 12 }], { x: o.x, z: o.z - 4 });
+    const o = take(4, 0, 'concreto');
+    box({ x: o.x, z: o.z + 16, hw: 22, hd: 5, h: 8, kind: 'marco', marco: 'estacao', color: '#e9d8a6' });
+    decor.push({ kind: 'cobertura', x: o.x, z: o.z + 4, w: 40, d: 5, h: 4.5, color: '#8d99ae' });
+    for (let x = -18; x <= 18; x += 9) box({ x: o.x + x, z: o.z + 4, hw: 0.3, hd: 0.3, h: 4.5, kind: 'muro', color: '#6c757d' });
+    for (const x of [-12, 12]) box({ x: o.x + x, z: o.z - 8, hw: 9, hd: 1.4, h: 3.2, kind: 'onibus', color: '#9d0208' });
+    dom('estacao', 'Estação João Felipe', 'Estação', [{ x: o.x, z: o.z - 4, hw: 24, hd: 14 }], { x: o.x, z: o.z - 2 });
   }
-  // Catedral Metropolitana e Mercado Central, um do lado do outro.
+  /** [D] Shopping: caixa grande no fundo do lote, marquise na entrada e estacionamento na frente (sul). */
+  const shopping = (c: number, r: number, id: string, nome: string, curto: string, cor: string) => {
+    const o = take(c, r, 'asfalto');
+    box({ x: o.x, z: o.z + 14, hw: 27, hd: 13, h: 14, kind: 'predio', color: cor });
+    decor.push({ kind: 'cobertura', x: o.x, z: o.z - 1, w: 24, d: 4, h: 5, color: '#e9ecef' });
+    for (const x of [-11, 11]) box({ x: o.x + x, z: o.z - 1, hw: 0.35, hd: 0.35, h: 5, kind: 'muro', color: '#e9ecef' });
+    for (const dz of [-14, -22])
+      for (let x = o.x - 27; x <= o.x + 27; x += 3) {
+        if (Math.abs(x - o.x) < 7 || rand() < 0.4) continue;
+        car(boxes, rand, x, o.z + dz, pick(CAR_COLORS));
+      }
+    dom(id, nome, curto, [{ x: o.x, z: o.z - 7, hw: 20, hd: 5 }, { x: o.x, z: o.z - 18, hw: 6, hd: 12 }]);
+  };
+  // [D] Raute: balada. Galpão escuro com letreiro neon, fila de entrada com grade e o pátio onde a galera fica do lado de fora.
   {
-    const o = take(block(2, 0));
-    floor('praca', { x: o.x - 12, z: o.z - 17, hw: 13, hd: 5 });
-    box({ x: o.x - 12, z: o.z + 5, hw: 10, hd: 15, h: 16, kind: 'marco', marco: 'catedral', color: '#7d7468' });
-    box({ x: o.x + 12.5, z: o.z, hw: 10.5, hd: 18, h: 11, kind: 'marco', marco: 'mercado', color: '#b5653a' });
-    for (const x of [-19, -5]) tree(o.x + x, o.z - 18);
+    const o = take(2, 2, 'asfalto');
+    box({ x: o.x, z: o.z + 14, hw: 24, hd: 13, h: 10, kind: 'predio', color: '#241a33' });
+    decor.push({ kind: 'cobertura', x: o.x, z: o.z, w: 18, d: 2.5, h: 4.5, color: '#ff2e88' });
+    for (const x of [-8, 8]) box({ x: o.x + x, z: o.z, hw: 0.35, hd: 0.35, h: 4.5, kind: 'muro', color: '#7c3aed' });
+    // Fila: duas grades baixas paralelas saindo da porta.
+    for (const x of [-3, 3]) box({ x: o.x + x, z: o.z - 7, hw: 0.15, hd: 6, h: 1.1, kind: 'muro', color: '#c9ced6' });
+    for (let x = o.x - 24; x <= o.x + 24; x += 3) {
+      if (Math.abs(x - o.x) < 12 || rand() < 0.5) continue;
+      car(boxes, rand, x, o.z - 20, pick(CAR_COLORS));
+    }
+    dom('raute', 'Balada Raute', 'Raute', [{ x: o.x, z: o.z - 7, hw: 20, hd: 5 }, { x: o.x, z: o.z - 18, hw: 6, hd: 12 }]);
   }
-  // Praça do Ferreira (quarteirão inteiro aberto) com a Coluna da Hora no meio.
+  // [D] Ferro-Velho: pilhas de sucata em corredores, muro em volta com dois portões.
   {
-    const o = take(block(3, 0), 'praca');
+    const o = take(6, 4, 'terra');
+    for (const z of [-24, 24]) for (const x of [-17, 17]) box({ x: o.x + x, z: o.z + z, hw: 11, hd: 0.25, h: 2.6, kind: 'muro', color: '#8d8d8d' });
+    for (let x = -21; x <= 21; x += 7) for (let z = -16; z <= 16; z += 8) if (rand() > 0.2 && x !== 0 && z !== 0) box({ x: o.x + x + (rand() - 0.5), z: o.z + z, hw: 2.2, hd: 1.8, h: 1.4 + rand() * 0.15, kind: 'sucata', color: pick(CAR_COLORS) });
+    dom('ferro-velho', 'Ferro-Velho', 'Ferro-Velho', [{ x: o.x, z: o.z, hw: 24, hd: 18 }]);
+  }
+  // [D] Lagoa da Parangaba (planta no Claude Design): lagoa "oval" (dois retângulos, beira rasa e meio fundo)
+  // com pista de cooper em volta, deque e pedalinhos; no calçadão norte, onde fica a dominação, quatro bares,
+  // palco do forró, mesas e a feirinha; academia ao ar livre a oeste, coco e açaí ao sul, coqueiros em volta.
+  {
+    const o = take(2, 4, 'calcada');
+    const lz = o.z - 5;
+    floor('terra', { x: o.x, z: lz, hw: 25, hd: 16.5 });
+    for (const w of [{ hw: 22, hd: 10 }, { hw: 15, hd: 14 }]) {
+      floor('agua', { x: o.x, z: lz, ...w });
+      water.push({ x: o.x, z: lz, ...w, raso: 3 });
+    }
+    // Ilhota do cruzeiro: laje de grama com a cruz branca.
+    box({ x: o.x - 8, z: lz - 1, hw: 2.6, hd: 2.6, h: 0.45, kind: 'laje', color: '#7fb069' });
+    box({ x: o.x - 8, z: lz - 1, hw: 0.18, hd: 0.18, h: 3.4, kind: 'muro', color: '#f4f6fa' });
+    box({ x: o.x - 8, z: lz - 1, hw: 0.9, hd: 0.16, h: 2.9, kind: 'muro', color: '#f4f6fa' });
+    // Deque saindo do calçadão para dentro da água e os pedalinhos em volta.
+    decor.push({ kind: 'pier', x: o.x + 8, z: o.z + 6.5, w: 4, d: 12, h: 0.25, color: '#8d6e63' });
+    for (const [dx, dz, c] of [[3, 4, '#f4f6fa'], [13, 2, '#f4f6fa'], [5, -2, '#ffd166'], [14, -5, '#f4f6fa']] as const)
+      box({ x: o.x + dx, z: lz + dz, hw: 0.8, hd: 1.1, h: 0.9, kind: 'jangada', color: c });
+    // Calçadão norte (dominação): bares com mesas, palco do forró e a feirinha na beira da água.
+    // O corredor do meio (x = centro) fica livre: é por onde os bots chegam da rua até a bandeira.
+    for (const x of [-18, -7, 7, 18]) quiosque(o.x + x, o.z + 23);
+    box({ x: o.x - 12.5, z: o.z + 24, hw: 3, hd: 2, h: 1, kind: 'marco', marco: 'palco', color: '#343a40' });
+    for (let x = -20; x <= 20; x += 5) if (Math.abs(x) > 2) banco(o.x + x, o.z + 19.5);
+    for (const x of [3.5, 12.5]) decor.push({ kind: 'guarda-sol', x: o.x + x, z: o.z + 20.5, w: 3, d: 3, h: 2.4, color: pick(BARRACA_CORES) });
+    for (let x = -20; x <= 20; x += 5) if (x !== 0 && x !== 10) box({ x: o.x + x, z: o.z + 15.5, hw: 1.3, hd: 1.3, h: 2.4, kind: 'barraca', color: pick(BARRACA_CORES) });
+    // Academia ao ar livre (oeste) e coco/açaí com bancos (sul).
+    for (const dz of [-12, -6, 0]) box({ x: o.x - 27.5, z: lz + dz, hw: 0.6, hd: 1, h: 1.6, kind: 'grade', color: '#5a6068' });
+    for (const x of [-12, 12]) quiosque(o.x + x, o.z - 26);
+    for (const x of [-4, 0, 4]) banco(o.x + x, o.z - 26);
+    for (const [dx, dz] of [[-27, 9], [27, 9], [27, -6], [27, -21], [-27, -21], [0, -28.5]] as const)
+      circles.push({ x: o.x + dx, z: o.z + dz, r: 0.35, kind: 'coqueiro' });
+    dom('lagoa', 'Lagoa da Parangaba', 'Lagoa', [{ x: o.x, z: o.z + 20, hw: 24, hd: 6 }]);
+  }
+  // Praça do Ferreira, na borda sul, com a Coluna da Hora (não é dominação: é o cruzamento de todo mundo).
+  {
+    const o = take(4, 6, 'praca');
     box({ x: o.x, z: o.z, hw: 1.6, hd: 1.6, h: 13, kind: 'marco', marco: 'coluna', color: '#d8d2c4' });
     for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-      quiosque(o.x + sx * 14, o.z + sz * 12);
-      banco(o.x + sx * 6, o.z + sz * 5);
+      quiosque(o.x + sx * 16, o.z + sz * 14);
+      banco(o.x + sx * 7, o.z + sz * 6);
     }
-    for (const x of [-18, -8, 8, 18]) for (const z of [-19, 19]) tree(o.x + x, o.z + z);
-    dom('praca-ferreira', 'Praça do Ferreira', 'Pç. Ferreira', [{ x: o.x, z: o.z, hw: 22, hd: 19 }], { x: o.x, z: o.z - 9 });
+    for (const x of [-22, -10, 10, 22]) for (const z of [-24, 24]) tree(o.x + x, o.z + z);
   }
-  // Theatro José de Alencar e a praça na frente.
+  // [D] Centro de Eventos: pavilhão comprido com a praça de entrada.
   {
-    const o = take(block(4, 0), 'praca');
-    box({ x: o.x, z: o.z + 8, hw: 12, hd: 10, h: 12, kind: 'marco', marco: 'teatro', color: '#7a9e5a' });
-    for (const x of [-18, -8, 8, 18]) tree(o.x + x, o.z - 15);
-    for (const x of [-5, 5]) banco(o.x + x, o.z - 8);
+    const o = take(4, 2, 'praca');
+    box({ x: o.x, z: o.z + 14, hw: 27, hd: 12, h: 12, kind: 'predio', color: '#d9d4c7' });
+    decor.push({ kind: 'cobertura', x: o.x, z: o.z - 1, w: 40, d: 5, h: 6, color: '#8d99ae' });
+    for (const x of [-22, -8, 8, 22]) tree(o.x + x, o.z - 24);
+    dom('eventos', 'Centro de Eventos', 'Eventos', [{ x: o.x, z: o.z - 10, hw: 24, hd: 9 }]);
   }
-  // Dragão do Mar: dois blocos ligados por passarela, praça no meio.
+  shopping(2, 6, 'enguatemir', 'Shopping Enguatemir', 'Enguatemir', '#7d6e83');
+  // [D] Estacionamento do Castelão: fileiras de carros e um corredor em cruz (o estádio fica ao sul, fora do mapa).
   {
-    const o = take(block(5, 0), 'praca');
-    for (const x of [-15, 15]) box({ x: o.x + x, z: o.z + 5, hw: 8, hd: 14, h: 10, kind: 'marco', marco: 'dragao', color: '#c1121f' });
-    decor.push({ kind: 'cobertura', x: o.x, z: o.z + 5, w: 14, d: 3, h: 7, color: '#7d8597' });
-    for (const x of [-18, 0, 18]) tree(o.x + x, o.z - 18);
-  }
-  // Posto 24h: cobertura sobre as bombas, loja de conveniência ao fundo.
-  {
-    const o = take(block(8, 0), 'concreto');
-    decor.push({ kind: 'cobertura', x: o.x, z: o.z - 7, w: 26, d: 14, h: 5.5, color: '#d62828' });
-    for (const x of [-8, 0, 8]) box({ x: o.x + x, z: o.z - 7, hw: 0.6, hd: 1.4, h: 1.6, kind: 'marco', marco: 'bomba', color: '#e9ecef' });
-    for (const x of [-12.5, 12.5]) for (const z of [-13.5, -0.5]) box({ x: o.x + x, z: o.z + z, hw: 0.35, hd: 0.35, h: 5.5, kind: 'muro', color: '#e9ecef' });
-    box({ x: o.x, z: o.z + 15, hw: 12, hd: 5, h: 4, kind: 'marco', marco: 'loja', color: '#f1faee' });
-    for (const x of [-18, 18]) car(boxes, rand, o.x + x, o.z + 4, pick(CAR_COLORS));
-    dom('posto', 'Posto 24h', 'Posto', [{ x: o.x, z: o.z - 5, hw: 20, hd: 14 }]);
-  }
-  // Praça Portugal: rotatória com o chafariz no meio.
-  {
-    const o = take(block(10, 0), 'praca');
-    box({ x: o.x, z: o.z, hw: 4, hd: 4, h: 1.2, kind: 'marco', marco: 'fonte', color: '#adb5bd' });
-    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-      tree(o.x + sx * 17, o.z + sz * 15);
-      banco(o.x + sx * 9, o.z + sz * 9);
-    }
-    dom('praca-portugal', 'Praça Portugal', 'Pç. Portugal', [{ x: o.x, z: o.z, hw: 22, hd: 19 }], { x: o.x, z: o.z - 8 });
-  }
-  // Praça da Gentilândia.
-  {
-    const o = take(block(4, 1), 'praca');
-    for (const x of [-18, -8, 8, 18]) for (const z of [-12, 12]) tree(o.x + x, o.z + z);
-    for (const x of [-4, 4]) banco(o.x + x, o.z);
-    quiosque(o.x, o.z + 6);
-  }
-  // Parque do Cocó: dois quarteirões de mato e árvores, com uma lagoinha.
-  {
-    const r = block(5, 2, 6);
-    const o = take(r, 'grama');
-    floor('agua', { x: o.x + 22, z: o.z + 8, hw: 8, hd: 5 });
-    box({ x: o.x + 22, z: o.z + 8, hw: 8, hd: 5, h: 1.7, kind: 'agua', hidden: true, color: '#1d3557' });
-    for (let i = 0; i < 36; i++) {
-      const x = o.x + (rand() - 0.5) * 2 * (r.hw - 3);
-      const z = o.z + (rand() - 0.5) * 2 * (r.hd - 3);
-      if (Math.abs(x) > 6 && Math.hypot(x - o.x - 22, z - o.z - 8) > 11) tree(x, z); // fora da rua do meio e da lagoinha
-    }
-    for (const x of [-30, -15, 15]) banco(o.x + x, o.z - 4);
-    dom('coco', 'Parque do Cocó', 'Cocó', [{ x: o.x - 15, z: o.z, hw: 22, hd: 18 }], { x: o.x - 15, z: o.z });
-  }
-  // Campinho do Bairro: campo de terra com traves, casas em volta.
-  {
-    const b = block(9, 2);
-    const field = { x: b.x, z: b.z, hw: 21, hd: 14 };
-    // Corredores do campo até as avenidas e as ruas (cruzam as casas em volta).
-    reserved.push(field, { x: b.x, z: b.z, hw: 3, hd: b.hd }, { x: b.x, z: b.z, hw: b.hw, hd: 3 });
-    floor('terra', field);
-    for (const x of [-19, 19]) box({ x: b.x + x, z: b.z, hw: 0.4, hd: 3, h: 2.4, kind: 'marco', marco: 'trave', color: '#f8f9fa' });
-    dom('campinho', 'Campinho do Bairro', 'Campinho', [{ x: b.x, z: b.z, hw: 19, hd: 12 }]);
-  }
-  // Ferro-Velho: pilhas de sucata em corredores, muro em volta com dois portões.
-  {
-    const o = take(block(3, 3), 'terra');
-    for (const z of [-20.5, 20.5]) for (const x of [-15, 15]) box({ x: o.x + x, z: o.z + z, hw: 9, hd: 0.25, h: 2.6, kind: 'muro', color: '#8d8d8d' });
-    for (let x = -18; x <= 18; x += 9) for (let z = -10; z <= 10; z += 10) if (rand() > 0.15 && x !== 0) box({ x: o.x + x + (rand() - 0.5), z: o.z + z, hw: 2.2, hd: 1.8, h: 1.4 + rand() * 0.15, kind: 'sucata', color: pick(CAR_COLORS) });
-    dom('ferro-velho', 'Ferro-Velho', 'Ferro-Velho', [{ x: o.x, z: o.z, hw: 22, hd: 15 }]);
-  }
-  // Lagoa da Parangaba: água no meio (não se entra), calçadão em volta.
-  {
-    const o = take(block(4, 4), 'calcada');
-    floor('agua', { x: o.x, z: o.z, hw: 20, hd: 15 });
-    box({ x: o.x, z: o.z, hw: 20, hd: 15, h: 1.7, kind: 'agua', hidden: true, color: '#1d3557' });
-    for (const sx of [-1, 1]) for (const sz of [-1, 1]) tree(o.x + sx * 21, o.z + sz * 19);
-  }
-  // Terminal da Parangaba: plataformas cobertas e ônibus parados.
-  {
-    const o = take(block(2, 5, 3), 'concreto');
-    for (const z of [-9, 8]) {
-      decor.push({ kind: 'cobertura', x: o.x, z: o.z + z, w: 90, d: 6, h: 4.5, color: '#adb5bd' });
-      for (let x = -40; x <= 40; x += 16) box({ x: o.x + x, z: o.z + z, hw: 0.3, hd: 0.3, h: 4.5, kind: 'muro', color: '#6c757d' });
-      box({ x: o.x - 20, z: o.z + z, hw: 12, hd: 0.8, h: 0.4, kind: 'banco', color: '#868e96' });
-    }
-    for (const [x, z] of [[-30, 0], [8, 0], [28, -16]] as const) box({ x: o.x + x, z: o.z + z, hw: 5, hd: 1.3, h: 3.4, kind: 'onibus', color: pick(['#f8f9fa', '#ffd60a', '#2a9d8f']) });
-    dom('terminal', 'Terminal da Parangaba', 'Terminal', [{ x: o.x, z: o.z, hw: 44, hd: 15 }]);
-  }
-  // Estacionamento do Castelão: fileiras de carros, o estádio fica ao sul, fora do mapa.
-  const castelaoZ = -150;
-  {
-    const r = block(6, 5, 9);
-    take(r, 'asfalto');
-    for (const dz of [11, 6, -6, -11, -22, -27]) {
-      for (let x = r.x - r.hw + 5; x <= r.x + r.hw - 5; x += 2.7) {
-        if (RUAS.some((s) => Math.abs(x - s) < 6)) continue; // ruas atravessam
-        if (rand() < 0.35) continue;
-        car(boxes, rand, x, castelaoZ + dz, pick(CAR_COLORS));
+    const o = take(4, 4, 'asfalto');
+    for (const dz of [22, 16, 8, -8, -16, -22])
+      for (let x = o.x - 27; x <= o.x + 27; x += 2.7) {
+        if (Math.abs(x - o.x) < 6 || rand() < 0.35) continue;
+        car(boxes, rand, x, o.z + dz, pick(CAR_COLORS));
       }
+    dom('castelao', 'Estacionamento do Castelão', 'Castelão', [{ x: o.x, z: o.z, hw: 26, hd: 4 }, { x: o.x, z: o.z, hw: 5, hd: 26 }]);
+  }
+  // [D] Terminal da Parangaba: plataformas cobertas e ônibus parados.
+  {
+    const o = take(0, 2, 'concreto');
+    for (const z of [-12, 12]) {
+      decor.push({ kind: 'cobertura', x: o.x, z: o.z + z, w: 54, d: 6, h: 4.5, color: '#adb5bd' });
+      for (let x = -24; x <= 24; x += 12) box({ x: o.x + x, z: o.z + z, hw: 0.3, hd: 0.3, h: 4.5, kind: 'muro', color: '#6c757d' });
+      box({ x: o.x - 14, z: o.z + z, hw: 8, hd: 0.8, h: 0.4, kind: 'banco', color: '#868e96' });
     }
-    dom('castelao', 'Estacionamento do Castelão', 'Castelão', [{ x: 120, z: castelaoZ, hw: 26, hd: 16 }]);
+    for (const [x, z] of [[-18, 0], [12, 0], [16, -22]] as const) box({ x: o.x + x, z: o.z + z, hw: 5, hd: 1.3, h: 3.4, kind: 'onibus', color: pick(['#f8f9fa', '#ffd60a', '#2a9d8f']) });
+    dom('terminal', 'Terminal da Parangaba', 'Terminal', [{ x: o.x, z: o.z, hw: 26, hd: 20 }], { x: o.x - 2, z: o.z + 5 });
   }
 
+  // ---------------------------------------------------------------- marcos (não são dominação)
+  // Dragão do Mar: dois blocos ligados por passarela, praça no meio.
+  {
+    const o = take(2, 0, 'praca');
+    for (const x of [-15, 15]) box({ x: o.x + x, z: o.z + 6, hw: 8, hd: 16, h: 10, kind: 'marco', marco: 'dragao', color: '#c1121f' });
+    decor.push({ kind: 'cobertura', x: o.x, z: o.z + 6, w: 14, d: 3, h: 7, color: '#7d8597' });
+    for (const x of [-20, 0, 20]) tree(o.x + x, o.z - 22);
+  }
+  // Prefeitura (Paço Municipal) e Theatro José de Alencar, com a praça na frente.
+  {
+    const o = take(6, 2, 'praca');
+    box({ x: o.x - 14, z: o.z + 10, hw: 12, hd: 9, h: 12, kind: 'predio', color: '#efe9dc' });
+    box({ x: o.x - 14, z: o.z - 6, hw: 0.2, hd: 0.2, h: 9, kind: 'muro', color: '#adb5bd' });
+    box({ x: o.x + 14, z: o.z + 10, hw: 12, hd: 10, h: 12, kind: 'marco', marco: 'teatro', color: '#7a9e5a' });
+    for (const x of [-22, -8, 8, 22]) tree(o.x + x, o.z - 20);
+    for (const x of [-6, 6]) banco(o.x + x, o.z - 8);
+  }
+  // Parque do Cocó: mato e árvores, com uma lagoinha.
+  {
+    const o = take(0, 4, 'grama');
+    floor('agua', { x: o.x + 14, z: o.z + 10, hw: 9, hd: 6 });
+    water.push({ x: o.x + 14, z: o.z + 10, hw: 9, hd: 6, raso: 2 });
+    for (let i = 0; i < 30; i++) {
+      const x = o.x + (rand() - 0.5) * 2 * (o.hw - 3);
+      const z = o.z + (rand() - 0.5) * 2 * (o.hd - 3);
+      if (Math.abs(x - o.x) > 4 && Math.abs(z - o.z) > 4 && Math.hypot(x - o.x - 14, z - o.z - 10) > 12) tree(x, z); // fora das trilhas e da lagoinha
+    }
+    for (const x of [-18, -8]) banco(o.x + x, o.z - 6);
+  }
   // ---------------------------------------------------------------- orla
   {
     const sea = (z: number) => ORLA.areia + z;
     // Ponte dos Ingleses: píer de madeira entrando no mar.
-    decor.push({ kind: 'pier', x: -200, z: sea(11), w: 8, d: 20, h: 0.25, color: '#8d6e63' });
-    box({ x: -200, z: sea(11), hw: 4, hd: 10, h: 0.25, kind: 'banco', hidden: true, color: '#8d6e63' });
-    for (const sx of [-1, 1]) box({ x: -200 + sx * 4.1, z: sea(11), hw: 0.1, hd: 10, h: 1.1, kind: 'grade', color: '#d7ccc8' });
-    dom('ponte', 'Ponte dos Ingleses', 'Ponte', [{ x: -200, z: sea(12), hw: 4, hd: 9 }]);
+    const ponteX = cx(2);
+    decor.push({ kind: 'pier', x: ponteX, z: sea(11), w: 8, d: 20, h: 0.25, color: '#8d6e63' });
+    box({ x: ponteX, z: sea(11), hw: 4, hd: 10, h: 0.25, kind: 'banco', hidden: true, color: '#8d6e63' });
+    for (const sx of [-1, 1]) box({ x: ponteX + sx * 4.1, z: sea(11), hw: 0.1, hd: 10, h: 1.1, kind: 'grade', color: '#d7ccc8' });
     // Aterro da Praia de Iracema: areião aberto com um palco de show.
-    box({ x: -110, z: sea(16), hw: 6, hd: 3, h: 1.2, kind: 'marco', marco: 'palco', color: '#343a40' });
-    dom('aterro', 'Aterro da Praia de Iracema', 'Aterro', [{ x: -110, z: sea(10), hw: 28, hd: 9 }], { x: -110, z: sea(7) });
+    const aterroX = cx(0);
+    box({ x: aterroX, z: sea(16), hw: 6, hd: 3, h: 1.2, kind: 'marco', marco: 'palco', color: '#343a40' });
     // Feirinha da Beira-Mar: barracas em fileiras com corredores.
-    for (const z of [ORLA.calcadao + 2.5, ORLA.calcadao + 7.5]) for (let x = 34; x <= 96; x += 4) if (rand() > 0.12) box({ x, z, hw: 1.3, hd: 1.3, h: 2.4, kind: 'barraca', color: pick(BARRACA_CORES) });
-    dom('feirinha', 'Feirinha da Beira-Mar', 'Feirinha', [{ x: 65, z: ORLA.calcadao + 5, hw: 33, hd: 5.5 }]);
+    const feira = [cx(5) - 20, cx(5) + 20] as const;
+    for (const z of [ORLA.calcadao + 2.5, ORLA.calcadao + 7.5]) for (let x = feira[0]; x <= feira[1]; x += 4) if (rand() > 0.12) box({ x, z, hw: 1.3, hd: 1.3, h: 2.4, kind: 'barraca', color: pick(BARRACA_CORES) });
     // Estátua de Iracema no pedestal, de frente para o mar.
-    box({ x: 150, z: sea(10), hw: 2, hd: 2, h: 2.2, kind: 'marco', marco: 'iracema', color: '#adb5bd' });
+    box({ x: cx(3) + 6, z: sea(10), hw: 2, hd: 2, h: 2.2, kind: 'marco', marco: 'iracema', color: '#adb5bd' });
     // Mercado dos Peixes (Mucuripe): bancas de peixe debaixo da cobertura, corredor no meio.
-    decor.push({ kind: 'cobertura', x: 290, z: sea(9), w: 36, d: 14, h: 4.5, color: '#457b9d' });
-    for (const z of [sea(4), sea(14)]) for (let x = 276; x <= 304; x += 4) box({ x, z, hw: 1.3, hd: 1.3, h: 1.1, kind: 'barraca', color: '#e9ecef' });
-    dom('mercado-peixes', 'Mercado dos Peixes', 'Mercado Peixe', [{ x: 290, z: sea(9), hw: 20, hd: 8 }]);
+    const peixeX = cx(6) + 5;
+    decor.push({ kind: 'cobertura', x: peixeX, z: sea(9), w: 30, d: 14, h: 4.5, color: '#457b9d' });
+    for (const z of [sea(4), sea(14)]) for (let x = peixeX - 12; x <= peixeX + 12; x += 4) box({ x, z, hw: 1.3, hd: 1.3, h: 1.1, kind: 'barraca', color: '#e9ecef' });
     // Jangadas e guarda-sóis na areia; coqueiros no calçadão.
-    for (const x of [-320, -260, -160, -40, 10, 120, 200, 250, 330]) box({ x: x + rand() * 6, z: sea(16) + rand() * 4, hw: 0.9, hd: 3, h: 0.9, kind: 'jangada', color: '#f4f1de' });
-    for (let x = -340; x <= 340; x += 22) if (Math.abs(x + 200) > 8 && Math.abs(x + 110) > 30 && Math.abs(x - 290) > 24) decor.push({ kind: 'guarda-sol', x: x + rand() * 6, z: sea(6) + rand() * 8, w: 3, d: 3, h: 2.4, color: pick(BARRACA_CORES) });
-    for (let x = -340; x <= 340; x += 12) if (!(x > 28 && x < 102)) circles.push({ x, z: ORLA.calcadao + 2, r: 0.35, kind: 'coqueiro' });
+    const livre = (x: number) => Math.abs(x - ponteX) > 8 && Math.abs(x - aterroX) > 20 && Math.abs(x - peixeX) > 20;
+    for (let x = -W + 20; x <= W - 20; x += 48) if (livre(x)) box({ x: x + rand() * 6, z: sea(16) + rand() * 4, hw: 0.9, hd: 3, h: 0.9, kind: 'jangada', color: '#f4f1de' });
+    for (let x = -W + 10; x <= W - 10; x += 20) if (livre(x)) decor.push({ kind: 'guarda-sol', x: x + rand() * 6, z: sea(6) + rand() * 8, w: 3, d: 3, h: 2.4, color: pick(BARRACA_CORES) });
+    for (let x = -W + 5; x <= W - 5; x += 12) if (!(x > feira[0] - 6 && x < feira[1] + 6)) circles.push({ x, z: ORLA.calcadao + 2, r: 0.35, kind: 'coqueiro' });
   }
 
   // ---------------------------------------------------------------- quarteirões comuns
-  const style = (x: number, z: number): 'centro' | 'bairro' => (z > -20 && Math.abs(x) < 200 ? 'centro' : 'bairro');
-  for (let c = 0; c < COLS.length; c++)
-    for (let r = 0; r < ROWS.length; r++) {
+  const avZ = new Set(AVENIDAS.map((a) => a.z));
+  for (let c = 0; c < NC; c++)
+    for (let r = 0; r < NR; r++) {
       const b = block(c, r);
-      if (reserved.some((q) => overlaps(q, b, -1) && q.hw >= b.hw - 1 && q.hd >= b.hd - 1)) continue; // quarteirão todo é marco
-      fillBlock(boxes, rand, b, style(b.x, b.z), reserved);
+      if (reserved.some((q) => overlaps(q, b, -1))) continue; // quarteirão dentro de um lote
+      // Calçada de SIDEWALK m em volta: as construções recuam do meio-fio.
+      const S = SIDEWALK;
+      fillBlock(boxes, rand, { x: b.x, z: b.z, hw: b.hw - S, hd: b.hd - S }, isOrla(c, r) ? 'orla' : blockStyle(b.x, b.z), reserved);
+      // Árvores na calçada das avenidas.
+      for (const [z, rua] of [[b.z + b.hd - 1, b.z + b.hd + RUA_HW], [b.z - b.hd + 1, b.z - b.hd - RUA_HW]] as const) {
+        if (!avZ.has(rua)) continue;
+        for (const x of [b.x - 6, b.x + 6]) {
+          const p = { x, z, hw: 1, hd: 1 };
+          if (!boxes.some((q) => overlaps(q, p, 0.3))) decor.push({ kind: 'arvore', x, z, w: 3.2, d: 3.2, h: 5.5 });
+        }
+      }
     }
 
   // ---------------------------------------------------------------- carros dirigíveis parados nas avenidas
   AVENIDAS.slice(1).forEach((a, i) => {
-    (i % 2 ? [-270, -30, 210] : [-150, 90, 330]).forEach((x, j) => carSpawns.push({ x, z: a.z + (i % 2 ? 2.5 : -2.5), yaw: i % 2 ? Math.PI / 2 : -Math.PI / 2, kind: j === 1 ? 'moto' : 'carro' }));
+    (i % 2 ? [1, 3, 5] : [1, 3, 5]).forEach((rua, j) => carSpawns.push({ x: RUAS[rua]! + (i % 2 ? -17 : 17), z: a.z + (i % 2 ? 2.5 : -2.5), yaw: i % 2 ? Math.PI / 2 : -Math.PI / 2, kind: j === 1 ? 'carro' : 'moto' }));
   });
 
   // ---------------------------------------------------------------- postes nas calçadas das avenidas
   for (const a of AVENIDAS)
-    for (let x = -340; x <= 340; x += 24) {
+    for (let x = -W + 10; x <= W - 10; x += 24) {
       if (RUAS.some((r) => Math.abs(r - x) < 8)) continue;
       for (const sz of [-1, 1]) {
         const p = { x, z: a.z + sz * (AV_HW + 1) };
@@ -308,7 +407,7 @@ export function generateCity(seed: number, sedeCount = CITY_SEDES.length): GameM
     halfW: W,
     halfD: D,
     lanes: AVENIDAS.slice(1).map((a) => a.z),
-    stadium: { x: 120, z: -D - 70, rx: 60, rz: 48, h: 26 },
+    stadium: { x: 0, z: -D - 70, rx: 60, rz: 48, h: 26 },
     boxes,
     circles,
     sedes,
@@ -317,150 +416,216 @@ export function generateCity(seed: number, sedeCount = CITY_SEDES.length): GameM
     ground,
     decor,
     carSpawns,
+    water,
+    northZ: MAR.limite,
   };
-  map.nav = buildNav(map, castelaoZ);
+  map.nav = buildNav(map);
   return map;
 }
 
 function car(boxes: Box[], rand: () => number, x: number, z: number, color: string): void {
-  boxes.push({ x: x + (rand() - 0.5) * 0.3, z: z + (rand() - 0.5) * 0.4, hw: 0.95, hd: 2.2, h: 1.45, kind: 'carro', color });
+  boxes.push({ x: x + (rand() - 0.5) * 0.3, z: z + (rand() - 0.5) * 0.4, hw: CAR.hw, hd: CAR.hd, h: CAR.h, kind: 'carro', color });
 }
 
 /**
- * Prédios (centro) ou casas (bairro) na borda do quarteirão, com becos de 3 m que levam ao miolo
- * (pátio livre, bom de briga escondida). Pula o que encosta em lugar reservado.
+ * Prédios (centro) ou casas (bairro) nas faces norte e sul do quarteirão, com becos que levam ao miolo.
+ * Na orla, a face norte é uma parede de prédios altos virados para o mar. Pula o que encosta em lugar reservado.
  */
-function fillBlock(boxes: Box[], rand: () => number, b: Rect, style: 'centro' | 'bairro', reserved: Rect[]): void {
-  const depth = style === 'centro' ? 9 : 7;
+function fillBlock(boxes: Box[], rand: () => number, b: Rect, style: 'centro' | 'bairro' | 'orla', reserved: Rect[]): void {
+  const alto = style !== 'bairro';
+  const depth = style === 'orla' ? 10 : alto ? 7 : 6;
+  const back = alto ? 7 : 6;
   const x0 = b.x - b.hw;
   const x1 = b.x + b.hw;
   const z0 = b.z - b.hd;
   const z1 = b.z + b.hd;
-  const place = (r: Rect) => {
+  const place = (r: Rect, torre = false) => {
     if (r.hw < 1.5 || r.hd < 1.5) return;
     if (reserved.some((q) => overlaps(q, r, 1))) return;
-    const h = style === 'centro' ? 8 + Math.floor(rand() * 5) * 3 : 3.5 + rand() * 2.5;
-    boxes.push({ ...r, h, kind: style === 'centro' ? 'predio' : 'casa', color: (style === 'centro' ? PREDIO_CORES : CASA_CORES)[Math.floor(rand() * 7)] ?? '#999' });
+    // Torre da orla: 14 a 32 andares de 3 m.
+    const h = torre ? (14 + Math.floor(rand() * 19)) * 3 : alto ? 8 + Math.floor(rand() * 5) * 3 : 3.5 + rand() * 2.5;
+    boxes.push({ ...r, h, kind: alto ? 'predio' : 'casa', color: (alto ? PREDIO_CORES : CASA_CORES)[Math.floor(rand() * 7)] ?? '#999' });
   };
-  // Norte e sul: de ponta a ponta. Leste e oeste: só o meio (os cantos já têm prédio).
-  const run = (from: number, to: number, put: (a: number, c: number) => void) => {
+  const run = (from: number, to: number, put: (a: number, c: number) => void, min = 6, extra = 6) => {
     let a = from;
     while (a < to - 2) {
-      const len = Math.min(to - a, 7 + rand() * 9);
+      const len = Math.min(to - a, min + rand() * extra);
       put(a, a + len);
-      a += len + (rand() < 0.4 ? 3 : 0);
+      a += len + (rand() < 0.35 ? 2.5 : 0);
     }
   };
-  run(x0, x1, (a, c) => place(rect(a, c, z1 - depth, z1)));
-  run(x0, x1, (a, c) => place(rect(a, c, z0, z0 + depth)));
-  run(z0 + depth + 3, z1 - depth - 3, (a, c) => place(rect(x0, x0 + depth, a, c)));
-  run(z0 + depth + 3, z1 - depth - 3, (a, c) => place(rect(x1 - depth, x1, a, c)));
+  if (style === 'orla') run(x0, x1, (a, c) => place(rect(a, c, z1 - depth, z1), true), 9, 5);
+  else run(x0, x1, (a, c) => place(rect(a, c, z1 - depth, z1)));
+  run(x0, x1, (a, c) => place(rect(a, c, z0, z0 + back)));
 }
 
 /**
- * Grafo de navegação: cruzamentos, pontas das ruas, entradas de cada lugar e portões das sedes, ligados
- * quando há caminho reto livre entre eles. O menor caminho entre todos os pares sai pronto (Floyd-Warshall).
+ * Grafo de navegação: cruzamentos, pontas das ruas, os quatro lados de cada lote, as dominações e os
+ * portões das sedes, ligados quando há caminho reto livre entre eles (só vizinhos). O menor caminho de
+ * cada nó para todos sai de um Dijkstra por nó (o grafo é esparso).
  */
-function buildNav(map: GameMap, castelaoZ: number): NavGraph {
+function buildNav(map: GameMap): NavGraph {
   const nodes: Vec2[] = [];
-  const W = map.halfW;
-  for (const a of AVENIDAS) {
-    for (const x of RUAS) nodes.push({ x, z: a.z });
-    for (const x of [-W + 4, W - 4]) nodes.push({ x, z: a.z });
+  for (const z of TRAVESSAS) {
+    for (const x of RUAS) nodes.push({ x, z });
+    for (const x of [-W + 4, W - 4]) nodes.push({ x, z });
   }
-  // Pontas das ruas no sul e meio de cada quadra (portões das sedes e entradas dos lugares dão para elas).
-  for (const x of RUAS) {
-    nodes.push({ x, z: -map.halfD + 4 });
-    for (const [z0, z1] of ROWS) nodes.push({ x, z: (z0 + z1) / 2 });
-  }
+  // Pontas das ruas no sul.
+  for (const x of RUAS) nodes.push({ x, z: -D + 4 });
   // Calçadão e areia.
-  for (let x = -330; x <= 330; x += 60) nodes.push({ x, z: ORLA.calcadao + 3 }, { x, z: ORLA.areia + 12 });
-  // Corredor do estacionamento do Castelão; entrada da Ponte; pontas dos corredores da Feirinha e do Mercado dos Peixes.
-  for (const x of [10, 60, 120, 180, 230]) nodes.push({ x, z: castelaoZ });
-  nodes.push({ x: -200, z: ORLA.calcadao + 3 }, { x: 31, z: ORLA.calcadao + 5 }, { x: 99, z: ORLA.calcadao + 5 }, { x: 270, z: ORLA.areia + 9 }, { x: 310, z: ORLA.areia + 9 });
-  for (const d of map.controlPoints) {
-    nodes.push({ ...d.label });
-    // Saída do lugar para as avenidas mais perto (atravessa portões e becos em linha reta).
-    for (const a of AVENIDAS) if (Math.abs(a.z - d.label.z) < 60) nodes.push({ x: d.label.x, z: a.z });
+  for (let x = -W + 25; x <= W - 25; x += 50) nodes.push({ x, z: ORLA.calcadao + 3 }, { x, z: ORLA.areia + 12 });
+  // Meio de cada lado dos lotes (na rua), por onde se entra.
+  for (const [c, r] of LOTES) {
+    const l = lot(c, r);
+    nodes.push({ x: l.x, z: l.z + l.hd + RUA_HW }, { x: l.x, z: l.z - l.hd - RUA_HW }, { x: l.x - l.hw - RUA_HW, z: l.z }, { x: l.x + l.hw + RUA_HW, z: l.z });
   }
+  for (const d of map.controlPoints) nodes.push({ ...d.label });
   for (const sd of map.sedes) for (const door of sd.doors) nodes.push({ ...door.outside });
-  const free = nodes.filter((p) => !map.boxes.some((b) => !(b.kind === 'banco' && b.h < 0.3) && Math.abs(p.x - b.x) < b.hw + 0.5 && Math.abs(p.z - b.z) < b.hd + 0.5));
+  // Nós quase no mesmo lugar (porta da sede encostada no meio do lado do lote) viram um só: senão o próximo salto é o próprio ponto.
+  const free = nodes.filter((p, i) => !nodes.slice(0, i).some((q) => Math.hypot(p.x - q.x, p.z - q.z) < 2) && Math.abs(p.x) < W && Math.abs(p.z) < D && !map.boxes.some((b) => !(b.kind === 'banco' && b.h < 0.3) && Math.abs(p.x - b.x) < b.hw + 0.5 && Math.abs(p.z - b.z) < b.hd + 0.5));
   const n = free.length;
-  const clear = (a: Vec2, b: Vec2) => navClear(map, a, b);
-  const dist = Array.from({ length: n }, () => new Array<number>(n).fill(Infinity));
-  const next = Array.from({ length: n }, () => new Array<number>(n).fill(-1));
-  for (let i = 0; i < n; i++) {
-    dist[i]![i] = 0;
-    next[i]![i] = i;
+  const adj: [number, number][][] = Array.from({ length: n }, () => []);
+  for (let i = 0; i < n; i++)
     for (let j = i + 1; j < n; j++) {
       const a = free[i]!;
       const b = free[j]!;
       const d = Math.hypot(a.x - b.x, a.z - b.z);
-      if (d > 140 || !clear(a, b)) continue;
-      dist[i]![j] = dist[j]![i] = d;
-      next[i]![j] = j;
-      next[j]![i] = i;
+      if (d > 75 || !navClear(map, a, b, 1.5)) continue; // folga: quem sai um pouco da linha ainda vê o próximo nó
+      adj[i]!.push([j, d]);
+      adj[j]!.push([i, d]);
     }
-  }
-  for (let k = 0; k < n; k++)
-    for (let i = 0; i < n; i++) {
-      const dik = dist[i]![k]!;
-      if (dik === Infinity) continue;
-      for (let j = 0; j < n; j++) {
-        const d = dik + dist[k]![j]!;
-        if (d < dist[i]![j]!) {
-          dist[i]![j] = d;
-          next[i]![j] = next[i]![k]!;
+  const dist: number[][] = [];
+  const next: number[][] = [];
+  for (let s = 0; s < n; s++) {
+    const ds = new Array<number>(n).fill(Infinity);
+    const first = new Array<number>(n).fill(-1);
+    ds[s] = 0;
+    first[s] = s;
+    // Heap binário de [custo, nó].
+    const heap: [number, number][] = [[0, s]];
+    const pop = () => {
+      const top = heap[0]!;
+      const last = heap.pop()!;
+      if (heap.length) {
+        heap[0] = last;
+        for (let k = 0; ; ) {
+          const l = 2 * k + 1;
+          const r = l + 1;
+          let m = k;
+          if (l < heap.length && heap[l]![0] < heap[m]![0]) m = l;
+          if (r < heap.length && heap[r]![0] < heap[m]![0]) m = r;
+          if (m === k) break;
+          [heap[k], heap[m]] = [heap[m]!, heap[k]!];
+          k = m;
+        }
+      }
+      return top;
+    };
+    const push = (e: [number, number]) => {
+      heap.push(e);
+      for (let k = heap.length - 1; k > 0; ) {
+        const p = (k - 1) >> 1;
+        if (heap[p]![0] <= heap[k]![0]) break;
+        [heap[k], heap[p]] = [heap[p]!, heap[k]!];
+        k = p;
+      }
+    };
+    while (heap.length) {
+      const [du, u] = pop();
+      if (du > ds[u]!) continue;
+      for (const [v, w] of adj[u]!) {
+        const dv = du + w;
+        if (dv < ds[v]!) {
+          ds[v] = dv;
+          first[v] = u === s ? v : first[u]!;
+          push([dv, v]);
         }
       }
     }
+    dist.push(ds);
+    next.push(first);
+  }
   return { nodes: free, next, dist };
 }
 
-/** Caminho reto livre (da largura de um lutador) entre dois pontos. */
-export function navClear(map: Pick<GameMap, 'boxes' | 'circles'>, a: Vec2, b: Vec2): boolean {
+/** Caminho reto livre (da largura de um lutador, na altura do pé: banco baixo também barra) entre dois pontos. */
+export function navClear(map: Pick<GameMap, 'boxes' | 'circles' | 'water'>, a: Vec2, b: Vec2, half = 0.5): boolean {
+  if (segmentCrossesDeep(map.water, a, b)) return false;
   const dx = b.x - a.x;
   const dz = b.z - a.z;
   const len = Math.hypot(dx, dz) || 1;
+  const minX = Math.min(a.x, b.x) - half - 0.5;
+  const maxX = Math.max(a.x, b.x) + half + 0.5;
+  const minZ = Math.min(a.z, b.z) - half - 0.5;
+  const maxZ = Math.max(a.z, b.z) + half + 0.5;
   for (const c of map.circles) {
+    if (c.x < minX || c.x > maxX || c.z < minZ || c.z > maxZ) continue;
     const t = Math.max(0, Math.min(1, ((c.x - a.x) * dx + (c.z - a.z) * dz) / (len * len)));
-    if (Math.hypot(a.x + dx * t - c.x, a.z + dz * t - c.z) < c.r + 0.45) return false;
+    if (Math.hypot(a.x + dx * t - c.x, a.z + dz * t - c.z) < c.r + half - 0.05) return false;
   }
-  const ox = (-dz / len) * 0.5;
-  const oz = (dx / len) * 0.5;
-  return [-1, 0, 1].every((k) => segmentBoxHit(map.boxes, { x: a.x + ox * k, y: 1, z: a.z + oz * k }, { x: b.x + ox * k, y: 1, z: b.z + oz * k }) >= 1);
+  const ox = (-dz / len) * half;
+  const oz = (dx / len) * half;
+  return [-1, 0, 1].every((k) => segmentBoxHit(map.boxes, { x: a.x + ox * k, y: 0.35, z: a.z + oz * k }, { x: b.x + ox * k, y: 0.35, z: b.z + oz * k }) >= 1);
 }
 
 /**
  * Próximo ponto para ir de `from` até `to` pelas ruas: o próprio `to` se o caminho reto está livre,
  * senão o nó visível que começa o menor caminho (nó visível de `from` → grafo → nó visível de `to`).
  */
-export function navWaypoint(map: Pick<GameMap, 'boxes' | 'circles' | 'nav'>, from: Vec2, to: Vec2): Vec2 {
+export function navWaypoint(map: Pick<GameMap, 'boxes' | 'circles' | 'nav' | 'water'>, from: Vec2, to: Vec2): Vec2 {
   const nav = map.nav;
-  if (!nav || navClear(map, from, to)) return to;
   const d = (p: Vec2, q: Vec2) => Math.hypot(p.x - q.x, p.z - q.z);
+  // Linha reta longa na grade quase nunca é livre (e testar custa caro): o grafo resolve.
+  if (!nav || (d(from, to) < NAV_RETO && navClear(map, from, to))) return to;
   // Nós de chegada: os mais perto do destino com caminho reto até ele.
-  const ends = nav.nodes
-    .map((n, i) => ({ i, d: d(n, to) }))
-    .sort((a, b) => a.d - b.d)
-    .slice(0, 12)
-    .filter((c) => navClear(map, to, nav.nodes[c.i]!));
+  const ends = nearest(nav.nodes, to, 12).filter((c) => navClear(map, to, nav.nodes[c.i]!));
   if (!ends.length) return to;
-  // Nós de saída por custo total (sem olhar visibilidade); o primeiro visível de `from` ganha.
-  const starts = nav.nodes
-    .map((n, i) => {
+  // Nós de saída: os 24 mais perto de `from`, por custo total; o primeiro visível ganha.
+  // (Na grade grande, os mais baratos no total ficam atrás de prédios.)
+  const starts = nearest(nav.nodes, from, 24)
+    .map(({ i, d: dn }) => {
       let best = ends[0]!;
       for (const e of ends) if (nav.dist[i]![e.i]! + e.d < nav.dist[i]![best.i]! + best.d) best = e;
-      return { i, end: best.i, cost: d(n, from) + nav.dist[i]![best.i]! + best.d };
+      return { i, dn, end: best.i, cost: dn + nav.dist[i]![best.i]! + best.d };
     })
     .filter((c) => c.cost < Infinity)
     .sort((a, b) => a.cost - b.cost);
-  for (const s of starts.slice(0, 24)) {
+  // Entre os primeiros nós visíveis, mira o alvo de menor custo de verdade: o nó ou, se já dá para ver
+  // com folga, o salto seguinte (cortar caminho). Custo geométrico, então andar para o alvo não vira o jogo
+  // para o outro lado no passo seguinte (era o que fazia o bot ricochetear entre dois nós).
+  let best: { p: Vec2; cost: number } | null = null;
+  for (const s of starts) {
+    // Cota: o salto economiza no máximo a ida até o nó e volta (desigualdade triangular).
+    if (best && s.cost - 2 * s.dn >= best.cost) break;
     const n = nav.nodes[s.i]!;
-    if (!navClear(map, from, n)) continue;
-    // Já em cima do nó: mira o próximo salto (ou o destino, se é o último nó).
-    if (d(n, from) >= 1.5) return n;
-    return s.i === s.end ? to : nav.nodes[nav.next[s.i]![s.end]!]!;
+    const e = ends.find((c) => c.i === s.end)!;
+    const hop = s.i === s.end ? to : nav.nodes[nav.next[s.i]![s.end]!]!;
+    const hopCost = s.i === s.end ? d(from, to) : d(from, hop) + nav.dist[nav.next[s.i]![s.end]!]![s.end]! + e.d;
+    // O salto vale mesmo sem ver o nó (senão a opção some e volta conforme o nó pisca atrás de um banco).
+    if ((!best || hopCost < best.cost) && (d(n, from) < 1.5 || (hopCost < s.cost && navClear(map, from, hop, 1.5)))) best = { p: hop, cost: hopCost };
+    else if ((!best || s.cost < best.cost) && navClear(map, from, n)) best = { p: n, cost: s.cost };
   }
+  if (best) return best.p;
   return to;
+}
+
+/** Até onde navWaypoint tenta a linha reta direto ao destino (m). */
+const NAV_RETO = 120;
+
+/** Os `k` nós mais perto de `p` (índice e distância), do mais perto ao mais longe, sem ordenar a lista toda. */
+function nearest(nodes: readonly Vec2[], p: Vec2, k: number): { i: number; d: number }[] {
+  const out: { i: number; d: number }[] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i]!;
+    const dd = Math.hypot(n.x - p.x, n.z - p.z);
+    if (out.length === k && dd >= out[k - 1]!.d) continue;
+    let j = Math.min(out.length, k - 1);
+    if (out.length < k) out.push({ i, d: dd });
+    while (j > 0 && out[j - 1]!.d > dd) {
+      out[j] = out[j - 1]!;
+      j--;
+    }
+    out[j] = { i, d: dd };
+  }
+  return out;
 }

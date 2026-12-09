@@ -1,124 +1,214 @@
 import { describe, expect, it } from 'vitest';
-import { addPlayer, Buttons, carDistance, createMatch, DEFAULT_CONSTANTS, dirFromYaw, stepMatch, type Box, type Car, createFighter, MOTO, CAR, type PlayerInput, stepCars, type VehicleKind, WALL_ALIGN } from '../src';
+import {
+  addPlayer,
+  type Box,
+  Buttons,
+  type Car,
+  carDistance,
+  createFighter,
+  createMatch,
+  decodeSnapshot,
+  encodeSnapshot,
+  type Fighter,
+  garageCar,
+  HELICOPTERO,
+  type PlayerInput,
+  resolveCircleCollision,
+  type Solids,
+  stepCars,
+  stepMatch,
+  TANQUE,
+  toMatchInfo,
+  type VehicleKind,
+  vehicleAllowed,
+  VEHICLE_RULES,
+  vehicleSpec,
+} from '../src';
 
-// Física do carro contra parede, sem cidade: uma muralha comprida em z = 6 (face em z = 5).
-const WALL: Box = { x: 0, z: 6, hw: 400, hd: 1, h: 3, kind: 'muro', color: '#888' };
-const world = (fighters: ReturnType<typeof createFighter>[]) => ({ tick: 0, fighters, collision: { boxes: [WALL], circles: [], halfW: 500, halfD: 500 } });
+const idle = (buttons = 0, moveX = 0, moveZ = 0, aim = 0): PlayerInput => ({ moveX, moveZ, aim, buttons });
+const KINDS: VehicleKind[] = ['carro', 'moto', 'bicicleta', 'van', 'tanque', 'helicoptero'];
 
-function rig(yaw: number, speed: number, kind: VehicleKind = 'carro', z = 0) {
-  const spec = kind === 'moto' ? MOTO : CAR;
-  const car: Car = { id: 'c', kind, pos: { x: 0, z }, yaw, speed, hp: spec.hp, color: '#fff', seats: new Array(spec.seats).fill(null), home: { x: 0, z, yaw }, deadUntil: 0, hits: {} };
-  const d = createFighter({ id: 'd', team: 0, pos: { x: 0, z }, facing: yaw });
-  d.vehicle = 'c';
-  car.seats[0] = 'd';
-  const w = world([d]);
-  const run = (ticks: number, input: (car: Car) => PlayerInput) => {
-    for (let i = 0; i < ticks; i++) {
-      w.tick++;
-      stepCars(w, [car], { d: input(car) }, { d: false });
-    }
-  };
-  return { car, run };
+/** Mundo de teste: só as caixas dadas, sem água. */
+function world(boxes: Box[] = []) {
+  const collision: Solids = { boxes, circles: [], halfW: 300, halfD: 300 };
+  return { tick: 0, fighters: [] as Fighter[], collision };
 }
 
-/** Empurra o WASD na direção `yaw` (o carro vira para onde o motorista aponta). */
-const toward = (yaw: number) => (): PlayerInput => ({ moveX: Math.sin(yaw), moveZ: Math.cos(yaw), aim: 0, buttons: 0 });
+/** Veículo com `driver` (time 0) ao volante, virado para +z. */
+function drive(w: ReturnType<typeof world>, kind: VehicleKind, pos = { x: 0, z: 0 }) {
+  const car = garageCar(kind, kind, pos, 0, '#fff', 'x', 0);
+  const d = createFighter({ id: 'd', team: 0, pos: { ...pos } });
+  d.vehicle = car.id;
+  car.seats[0] = 'd';
+  w.fighters.push(d);
+  return { car, d };
+}
 
-describe('veículos contra parede', () => {
-  for (const kind of ['carro', 'moto'] as const) {
-    it(`${kind}: raspando a parede em ângulo raso, desliza ao longo dela em vez de parar`, () => {
-      const yaw = Math.atan2(Math.cos(0.26), Math.sin(0.26)); // ~15° para dentro da parede
-      const { car, run } = rig(yaw, 15, kind, 3);
-      run(120, toward(yaw));
-      expect(car.pos.z).toBeLessThan(5); // não atravessou
-      expect(car.pos.x).toBeGreaterThan(18); // seguiu raspando
-      expect(Math.abs(car.speed)).toBeGreaterThan(6);
-    });
-  }
+function tick(w: ReturnType<typeof world>, cars: Car[], inputs: Record<string, PlayerInput>, held: Record<string, boolean> = {}) {
+  w.tick++;
+  return stepCars(w, cars, inputs, held);
+}
 
-  it('batendo a 45°, a lataria se alinha com a parede sem giro seco (a câmera segue o carro)', () => {
-    const a = Math.PI / 4;
-    const yaw = Math.atan2(Math.cos(a), Math.sin(a));
-    const { car, run } = rig(yaw, 15, 'carro', 2);
-    let prev = car.yaw;
-    let max = 0;
-    run(90, (c) => {
-      max = Math.max(max, Math.abs(Math.atan2(Math.sin(c.yaw - prev), Math.cos(c.yaw - prev))));
-      prev = c.yaw;
-      return toward(yaw)();
-    });
-    expect(max).toBeLessThanOrEqual(WALL_ALIGN + CAR.turnRate / 60 + 1e-9);
-    expect(car.pos.z).toBeLessThan(5);
-    expect(car.pos.x).toBeGreaterThan(3); // seguiu ao longo da parede
-  });
-
-  it('de frente na parede: para e amassa', () => {
-    const { car, run } = rig(0, 15, 'carro', 0);
-    run(30, toward(0));
-    expect(Math.abs(car.speed)).toBeLessThan(3);
-    expect(car.hp).toBeLessThan(CAR.hp);
-    expect(car.pos.z).toBeLessThan(5);
-  });
-
-  it('com o bico na parede, apontar para trás sai de ré', () => {
-    const { car, run } = rig(0, 0, 'carro', 5 - CAR.bodyOffset - CAR.bodyRadius);
-    run(60, toward(0)); // insiste na parede
-    const z0 = car.pos.z;
-    run(60, toward(Math.PI));
-    expect(z0 - car.pos.z).toBeGreaterThan(1);
-  });
-});
-
-describe('lataria sólida para quem está a pé', () => {
-  it('andar contra um carro parado não atravessa', () => {
-    const m = createMatch('t', 42, null, 'briga', 'cidade');
-    const car = m.cars.find((c) => c.kind === 'carro')!;
-    const f = addPlayer(m, { id: 'p', nick: 'p', team: 0, bot: false });
-    const side = dirFromYaw(car.yaw - Math.PI / 2); // lado do carro
-    f.pos = { x: car.pos.x + side.x * 3, z: car.pos.z + side.z * 3 };
-    const walk = { moveX: -side.x, moveZ: -side.z, aim: 0, buttons: 0 };
-    let closest = Infinity;
-    for (let i = 0; i < 120; i++) {
-      stepMatch(m, { p: walk });
-      closest = Math.min(closest, carDistance(car, f.pos));
+describe('veículos novos', () => {
+  it('cada tipo tem a ficha e os assentos certos', () => {
+    const seats: Record<VehicleKind, number> = { carro: 4, moto: 2, bicicleta: 1, van: 8, tanque: 2, helicoptero: 4 };
+    for (const k of KINDS) {
+      expect(vehicleSpec(k).seats).toBe(seats[k]);
+      expect(garageCar('c', k, { x: 0, z: 0 }, 0, '#fff', 'o', 0).seats).toHaveLength(seats[k]);
     }
-    expect(closest).toBeGreaterThan(DEFAULT_CONSTANTS.hurtRadius - 0.05);
-    expect(f.vehicle).toBeNull();
+    expect(vehicleSpec('bicicleta').maxSpeed).toBeLessThan(vehicleSpec('carro').maxSpeed);
+    expect(vehicleSpec('tanque').hp).toBeGreaterThan(4 * vehicleSpec('van').hp);
+    expect(vehicleSpec('van').hp).toBeGreaterThan(vehicleSpec('carro').hp);
   });
-});
 
-describe('pular por cima de carro dirigível', () => {
-  function sideOf() {
-    const m = createMatch('t', 42, null, 'briga', 'cidade');
-    const car = m.cars.find((c) => c.kind === 'carro')!;
-    const f = addPlayer(m, { id: 'p', nick: 'p', team: 0, bot: false });
-    const side = dirFromYaw(car.yaw - Math.PI / 2);
-    f.pos = { x: car.pos.x + side.x * 1.5, z: car.pos.z + side.z * 1.5 };
-    return { m, car, f, toward: { x: -side.x, z: -side.z } };
-  }
-  for (const run of [false, true]) {
-    it(run ? 'correndo: desliza no capô e sai do outro lado' : 'andando: passa por cima e sai do outro lado', () => {
-      const { m, car, f, toward } = sideOf();
-      const before = (f.pos.x - car.pos.x) * toward.x + (f.pos.z - car.pos.z) * toward.z;
-      const btn = run ? Buttons.RUN : 0;
-      for (let i = 0; i < 20; i++) stepMatch(m, { p: { moveX: toward.x, moveZ: toward.z, aim: 0, buttons: btn } });
-      stepMatch(m, { p: { moveX: toward.x, moveZ: toward.z, aim: 0, buttons: btn | Buttons.JUMP } });
-      expect(f.state).toBe('traverse');
-      expect(f.traverse?.kind).toBe(run ? 'capo' : 'pular');
-      for (let i = 0; i < 60; i++) stepMatch(m, { p: idle0 });
-      const after = (f.pos.x - car.pos.x) * toward.x + (f.pos.z - car.pos.z) * toward.z;
-      expect(before).toBeLessThan(0);
-      expect(after).toBeGreaterThan(CAR.hw);
-    });
-  }
-  it('pela frente (o carro de comprido) não passa', () => {
-    const m = createMatch('t', 42, null, 'briga', 'cidade');
-    const car = m.cars.find((c) => c.kind === 'carro')!;
-    const f = addPlayer(m, { id: 'p', nick: 'p', team: 0, bot: false });
-    const fwd = dirFromYaw(car.yaw);
-    f.pos = { x: car.pos.x + fwd.x * (CAR.hd + 0.6), z: car.pos.z + fwd.z * (CAR.hd + 0.6) };
-    stepMatch(m, { p: { moveX: -fwd.x, moveZ: -fwd.z, aim: 0, buttons: Buttons.JUMP } });
-    expect(f.state).not.toBe('traverse');
+  it('cada sede tem um de cada tipo novo, da torcida, sem encostar em caixa nem em outro veículo', () => {
+    const m = createMatch('t', 42, 60 * 600, 'briga', 'cidade');
+    const solids = m.sim.collision!;
+    for (const sd of m.map.sedes) {
+      for (const k of ['bicicleta', 'van', 'tanque', 'helicoptero'] as const) {
+        expect(m.cars.filter((c) => c.kind === k && c.team === sd.team), `${k} da torcida ${sd.team}`).toHaveLength(1);
+      }
+    }
+    for (const c of m.cars) {
+      const S = vehicleSpec(c.kind);
+      for (const s of [-1, 1]) {
+        const p = { x: c.pos.x + Math.sin(c.yaw) * S.bodyOffset * s, z: c.pos.z + Math.cos(c.yaw) * S.bodyOffset * s };
+        expect(resolveCircleCollision(p, S.bodyRadius, solids, c.y ?? 0, c.team), `${c.id} ${c.kind}`).toBe(0);
+      }
+      for (const o of m.cars) if (o !== c) expect(carDistance(c, o.pos), `${c.id} × ${o.id}`).toBeGreaterThan(vehicleSpec(o.kind).hw);
+    }
+    // O teto do helicóptero passa da torre mais alta.
+    expect(Math.max(...m.map.boxes.map((b) => b.h))).toBeLessThan(HELICOPTERO.flight!.maxY - 5);
+  });
+
+  it('tanque: o canhão estoura no carro da frente, derruba o rival e vira sucata; recarrega em 3 s', () => {
+    const w = world();
+    const { car: tank } = drive(w, 'tanque');
+    const target = garageCar('alvo', 'carro', { x: 0, z: 15 }, Math.PI / 2, '#fff', 'y', 1);
+    const rival = createFighter({ id: 'r', team: 1, pos: { x: 1.5, z: 12.5 } });
+    w.fighters.push(rival);
+    const cars = [tank, target];
+    const ev = [...tick(w, cars, { d: idle(Buttons.LIGHT) })];
+    const boom = ev.find((e) => e.type === 'explosion');
+    expect(boom).toBeDefined();
+    expect(boom!.type === 'explosion' && boom!.pos.z).toBeGreaterThan(12);
+    expect(boom!.type === 'explosion' && boom!.hit).toEqual(['r']);
+    expect(rival.state).toBe('knockdown');
+    // Recarregando: segurar o botão não atira de novo.
+    const again = tick(w, cars, { d: idle(Buttons.LIGHT) });
+    expect(again.some((e) => e.type === 'explosion')).toBe(false);
+    expect([...ev, ...again].some((e) => e.type === 'carDestroyed' && e.car === 'alvo')).toBe(true);
+    expect(cars.some((c) => c.wreck)).toBe(true);
+    expect(tank.hp).toBe(TANQUE.hp);
+    for (let i = 0; i < TANQUE.cannon!.reloadTicks; i++) tick(w, cars, { d: idle() });
+    expect(tick(w, cars, { d: idle(Buttons.LIGHT) }).some((e) => e.type === 'explosion')).toBe(true);
+  });
+
+  it('tanque: passa por cima do carro e esmaga', () => {
+    const w = world();
+    const { car: tank } = drive(w, 'tanque');
+    const parked = garageCar('p', 'carro', { x: 0, z: 8 }, Math.PI / 2, '#fff', 'y', 1);
+    const cars = [tank, parked];
+    let destroyed = false;
+    for (let i = 0; i < 240 && !destroyed; i++) destroyed = tick(w, cars, { d: idle(0, 0, 1) }).some((e) => e.type === 'carDestroyed' && e.car === 'p');
+    expect(destroyed).toBe(true);
+    expect(tank.hp).toBe(TANQUE.hp);
+  });
+
+  it('helicóptero: sobe, bate na lateral do prédio, passa por cima, pousa na laje e desce lá em cima', () => {
+    const roof: Box = { x: 0, z: 25, hw: 8, hd: 8, h: 20, kind: 'predio', color: '#fff' };
+    const w = world([roof]);
+    // Coqueiro no caminho, antes do prédio: lá no alto passa por cima.
+    w.collision.circles.push({ x: 0, z: 12, r: 0.4, kind: 'coqueiro' });
+    const { car: heli, d } = drive(w, 'helicoptero');
+    const cars = [heli];
+    // Pousado não anda.
+    for (let i = 0; i < 30; i++) tick(w, cars, { d: idle(0, 0, 1) });
+    expect(heli.pos.z).toBeCloseTo(0);
+    // Sobe 1 s (~6 m) e vai para a frente: para na parede do prédio.
+    for (let i = 0; i < 60; i++) tick(w, cars, { d: idle(Buttons.JUMP) });
+    expect(heli.y).toBeGreaterThan(5);
+    expect(heli.y).toBeLessThan(roof.h);
+    for (let i = 0; i < 180; i++) tick(w, cars, { d: idle(0, 0, 1) });
+    expect(heli.pos.z).toBeLessThan(roof.z - roof.hd);
+    // No ar não desce do helicóptero.
+    tick(w, cars, { d: idle(Buttons.CAR) }, {});
+    expect(d.vehicle).toBe(heli.id);
+    // Sobe acima do prédio e passa por cima.
+    for (let i = 0; i < 180; i++) tick(w, cars, { d: idle(Buttons.JUMP) });
+    expect(heli.y).toBeGreaterThan(roof.h);
+    for (let i = 0; i < 600 && heli.pos.z < roof.z - 10; i++) tick(w, cars, { d: idle(0, 0, 1) });
+    for (let i = 0; i < 240; i++) tick(w, cars, { d: idle() }); // solta: para no ar, em cima da laje
+    expect(Math.abs(heli.pos.z - roof.z)).toBeLessThan(roof.hd - 2);
+    // Desce até a laje e para nela.
+    for (let i = 0; i < 600; i++) tick(w, cars, { d: idle(Buttons.DODGE) });
+    expect(heli.y).toBeCloseTo(roof.h);
+    expect(d.y).toBeCloseTo(roof.h);
+    // Pousado: desce, em cima da laje.
+    tick(w, cars, { d: idle(Buttons.CAR) }, {});
+    expect(d.vehicle).toBeNull();
+    expect(d.y).toBeCloseTo(roof.h);
+  });
+
+  it('helicóptero: quebrou no ar, cai e explode no chão', () => {
+    const w = world();
+    const { car: heli } = drive(w, 'helicoptero');
+    const cars = [heli];
+    for (let i = 0; i < 180; i++) tick(w, cars, { d: idle(Buttons.JUMP) });
+    const y0 = heli.y!;
+    expect(y0).toBeGreaterThan(15);
+    heli.hp = 0;
+    tick(w, cars, { d: idle(Buttons.JUMP) });
+    tick(w, cars, { d: idle(Buttons.JUMP) });
+    expect(heli.falling).toBe(true);
+    expect(heli.y).toBeLessThan(y0);
+    let ev: ReturnType<typeof tick> = [];
+    for (let i = 0; i < 300 && !ev.some((e) => e.type === 'carDestroyed'); i++) ev = tick(w, cars, { d: idle(Buttons.JUMP) });
+    expect(ev.some((e) => e.type === 'explosion')).toBe(true);
+    expect(ev.some((e) => e.type === 'carDestroyed')).toBe(true);
+    expect(cars.find((c) => c.wreck)?.y).toBe(0);
+  });
+
+  it('bicicleta: um golpe derruba o ciclista', () => {
+    const m = createMatch('t', 42, 60 * 600, 'briga', 'cidade');
+    const bike = m.cars.find((c) => c.kind === 'bicicleta' && c.team === 0)!;
+    const rider = addPlayer(m, { id: 'r', nick: 'r', team: 0, bot: false });
+    rider.pos = { x: bike.pos.x + 1, z: bike.pos.z };
+    stepMatch(m, { r: idle(Buttons.CAR) });
+    stepMatch(m, { r: idle() });
+    expect(rider.vehicle).toBe(bike.id);
+    const a = addPlayer(m, { id: 'a', nick: 'a', team: 1, bot: false });
+    a.protectedUntil = 0;
+    const toBike = Math.atan2(bike.pos.x - (bike.pos.x - 1.2), 0);
+    a.pos = { x: bike.pos.x - 1.2, z: bike.pos.z };
+    a.facing = toBike;
+    for (let t = 0; t < 40 && rider.vehicle; t++) stepMatch(m, { r: idle(), a: idle(t === 0 ? Buttons.LIGHT : 0, 0, 0, toBike) });
+    expect(rider.vehicle).toBeNull();
+    expect(bike.seats).toEqual([null]);
+    expect(rider.state).toBe('knockdown');
+  });
+
+  it('limites de uso: desligados, tudo livre; ligados, cobra e exige a dominação', () => {
+    expect(vehicleAllowed('tanque', 0, [])).toEqual({ ok: true, preco: 0 });
+    const rules = { ...VEHICLE_RULES, tanque: { preco: 1500, exigeDominacao: 'castelao' }, van: { preco: 300 } };
+    expect(vehicleAllowed('tanque', 5000, [], true, rules)).toEqual({ ok: false, reason: 'sem_dominacao' });
+    expect(vehicleAllowed('tanque', 100, ['castelao'], true, rules)).toEqual({ ok: false, reason: 'sem_dinheiro' });
+    expect(vehicleAllowed('tanque', 1500, ['castelao'], true, rules)).toEqual({ ok: true, preco: 1500 });
+    expect(vehicleAllowed('van', 300, [], true, rules)).toEqual({ ok: true, preco: 300 });
+    expect(vehicleAllowed('carro', 0, [], true, rules)).toEqual({ ok: true, preco: 0 });
+  });
+
+  it('o snapshot leva o tipo, a altura do helicóptero e a torre do tanque', () => {
+    const m = createMatch('t', 42, 60 * 600, 'briga', 'cidade');
+    const heli = m.cars.find((c) => c.kind === 'helicoptero')!;
+    const tank = m.cars.find((c) => c.kind === 'tanque')!;
+    heli.y = 37.25;
+    tank.turret = 1.5;
+    const msg = { t: 'snapshot' as const, tick: 1, ackSeq: 0, match: toMatchInfo(m, null), fighters: [] };
+    const back = decodeSnapshot(encodeSnapshot(msg))!;
+    const cars = back.match.cars!;
+    expect(cars.find((c) => c.id === heli.id)).toMatchObject({ kind: 'helicoptero', y: 37.25 });
+    expect(cars.find((c) => c.id === tank.id)).toMatchObject({ kind: 'tanque', turret: 1.5 });
+    expect(cars.find((c) => c.kind === undefined)).toBeDefined(); // carro não manda o tipo
   });
 });
-const idle0 = { moveX: 0, moveZ: 0, aim: 0, buttons: 0 };

@@ -95,7 +95,8 @@ export function smoothOutlineNormals(g: THREE.BufferGeometry): void {
 export function toonifyScene(root: THREE.Object3D): void {
   const done = new Map<THREE.Material, THREE.MeshToonMaterial>();
   root.traverse((o) => {
-    if (!(o instanceof THREE.Mesh) || !(o.material instanceof THREE.MeshStandardMaterial)) return;
+    // `userData.pbr`: lataria e vidro ficam PBR (refletem o céu do scene.environment).
+    if (!(o instanceof THREE.Mesh) || !(o.material instanceof THREE.MeshStandardMaterial) || o.material.userData.pbr) return;
     const src = o.material;
     let m = done.get(src);
     if (!m) {

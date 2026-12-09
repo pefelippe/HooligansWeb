@@ -20,3 +20,4 @@ export * from './codec';
 export * from './daily';
 export * from './city';
 export * from './cars';
+export * from './sede';

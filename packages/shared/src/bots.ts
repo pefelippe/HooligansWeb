@@ -5,7 +5,7 @@ import { BANDAGEM, BOMBA, canBuy, CURATIVO, GAS } from './combat/shop';
 import { canRevive, downedAllyInRange, inSede } from './combat/sim';
 import type { TeamSide, Vec2 } from './combat/types';
 import { DEFAULT_COMBAT_DATA } from './combat/weapons';
-import { type ControlPointDef, findTraverse, inDominacao, inRect, type Rect } from './map';
+import { type ControlPointDef, findTraverse, inDominacao, inRect, type Rect, shoreFrom, waterAt } from './map';
 import { type ControlPointState, type MatchState, matchBuy } from './match';
 import { navWaypoint } from './city';
 import { nextRandom } from './rng';
@@ -80,8 +80,14 @@ export function createBrain(id: string, seed: number): BotBrain {
 
 export function botInput(m: MatchState, brain: BotBrain): PlayerInput {
   const input = decide(m, brain);
-  // Bandagem no meio da briga: aperta seguido quando a vida cai (soma ao que o resto da IA decidiu).
   const self = m.sim.fighters.find((f) => f.id === brain.id);
+  // Não entra na água funda andando: o passo seguinte cairia nela, para (a perseguição recomeça quando o alvo sai).
+  if (self && self.water !== 'fundo' && (input.moveX || input.moveZ) && waterAt(m.map.water, { x: self.pos.x + input.moveX * 0.8, z: self.pos.z + input.moveZ * 0.8 }) === 'fundo') {
+    input.moveX = 0;
+    input.moveZ = 0;
+    input.buttons &= ~Buttons.RUN;
+  }
+  // Bandagem no meio da briga: aperta seguido quando a vida cai (soma ao que o resto da IA decidiu).
   if (self && self.hp < 70 && self.bandagens > 0 && m.sim.tick >= self.bandagemReadyTick) input.buttons |= Buttons.QUICK_HEAL;
   // Encostado numa grade ou carro no caminho: pula por cima / desliza no capô (subir no teto, não).
   if (self && brain.stuckTicks >= 4 && self.state === 'idle' && !isAirborne(self) && (input.moveX || input.moveZ)) {
@@ -120,6 +126,15 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
   // Caído: não se mexe, espera um aliado.
   if (self.state === 'downed') return idle;
 
+  // Caiu na água funda (empurrado, carro afundou): nada até a margem mais perto, sem braçada forte (gasta o ar).
+  const shore = self.water === 'fundo' ? shoreFrom(m.map.water, self.pos) : null;
+  if (shore) {
+    const dx = shore.x - self.pos.x;
+    const dz = shore.z - self.pos.z;
+    const len = Math.hypot(dx, dz) || 1;
+    return { moveX: dx / len, moveZ: dz / len, aim: yawTo(self.pos, shore), buttons: 0 };
+  }
+
   // Compra na sede: arma quando está de punhos, depois um curativo se sobrar dinheiro.
   if (inMySede && self.weapon === 'punhos') {
     for (const w of brain.wishlist) {
@@ -142,7 +157,7 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
 
   // Aliado caído por perto e sem inimigo em cima: vai levantar.
   const downedAlly = s.fighters
-    .filter((f) => f.team === self.team && f.state === 'downed')
+    .filter((f) => f.team === self.team && f.state === 'downed' && f.water !== 'fundo')
     .sort((a, b) => dist(a.pos, self.pos) - dist(b.pos, self.pos))[0];
   const allyD = downedAlly ? dist(downedAlly.pos, self.pos) : Infinity;
   // Em combate não dá para levantar (dano recente ou inimigo perto): nem tenta.
@@ -167,7 +182,8 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
   else if (brain.mode === 'recuar' && self.hp >= 85) brain.mode = 'perseguir';
 
   // Alvo: inimigo vivo mais próximo, fora da sede dele. Caído por perto tem prioridade (finalizar).
-  const enemies = s.fighters.filter((f) => f.team !== self.team && isAlive(f) && s.tick >= f.protectedUntil);
+  // Quem está nadando no fundo fica de fora (bot não entra na água funda).
+  const enemies = s.fighters.filter((f) => f.team !== self.team && isAlive(f) && s.tick >= f.protectedUntil && f.water !== 'fundo');
   let target = enemies.find((f) => f.id === brain.targetId);
   const downedEnemy = enemies.find((f) => f.state === 'downed' && dist(f.pos, self.pos) < 2.2);
   if (downedEnemy) {
@@ -362,6 +378,12 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
       const lead = brain.reaction === 'block' ? 1 + Math.floor(rand() * 7) : 2 + Math.floor(rand() * 3);
       brain.reactAt = s.tick + Math.max(0, toActive - lead);
     }
+  }
+  // Fúria cheia: solta quando está cercado ou com pouca vida e o alvo colado.
+  if (self.fury >= c.fury.max && (self.state === 'idle' || self.state === 'hitstun' || self.state === 'staggered' || self.state === 'block')) {
+    let near = 0;
+    for (const f of s.fighters) if (f.team !== self.team && isStanding(f) && dist(f.pos, self.pos) < 2.5) near++;
+    if (near >= 2 || (self.hp < c.maxHp * 0.35 && d < 2.5)) return { moveX: 0, moveZ: 0, aim, buttons: Buttons.FURY };
   }
   let buttons = 0;
   if (brain.reaction && s.tick >= brain.reactAt) {

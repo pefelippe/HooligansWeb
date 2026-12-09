@@ -2,13 +2,14 @@ import { type Fighter, type FighterStateName, hasArmor, isAirborne, isInvulnerab
 import type { GasCloud, SimState, Throwable } from './combat/sim';
 import { DEFAULT_COMBAT_DATA } from './combat/weapons';
 import type { PlayerInput } from './combat/input';
+import type { VehicleKind } from './cars';
 import type { PerTeam, TeamSide, Vec2 } from './combat/types';
 import type { ControlPointState, MatchEvent, MatchResult, MatchState, RosterEntry } from './match';
 import type { MapSize, MatchSize } from './map';
 import type { CharacterVisual } from './visual';
 
 // Protocolo cliente <-> game server (JSON por enquanto; binário depois do marco de netcode).
-export const PROTOCOL_VERSION = 17;
+export const PROTOCOL_VERSION = 25;
 
 /** Claims do ticket JWT emitido pela API ao entrar na fila. */
 export interface MatchTicketClaims {
@@ -91,6 +92,11 @@ export type ClientMessage =
   /** `view`: tick em que o cliente desenhava os outros (compensação de lag do tiro). */
   | { t: 'input'; seq: number; input: PlayerInput; view?: number }
   | { t: 'buy'; item: string }
+  /** Garagem da sede: tira uma moto ou um carro (resposta em `buyResult` com item = kind). */
+  | { t: 'garage'; kind: 'moto' | 'carro' }
+  | { t: 'emote'; emote: string }
+  /** Chat da partida: `toTeam` só a sua torcida vê. */
+  | { t: 'chat'; text: string; toTeam: boolean }
   /** Roda de itens: equipa (ou pega na loja e equipa). */
   | { t: 'equip'; item: string }
   /** Sai da cidade sem fim: o servidor responde `matchEnd` com o resultado da sessão. */
@@ -137,8 +143,11 @@ export interface FighterSnapshot {
   inHand: 'bomba' | 'gas' | null;
   koTick: number;
   raca: number;
-  /** Fúria 0..100 (anti-cerco). */
+  /** Fúria 0..100 (cheia = pronta para ativar). */
   fury: number;
+  /** Modo fúria ligado e o combo de acertos dentro dele. */
+  furyMode: boolean;
+  furyCombo: number;
   /** Lento por ter levado golpe (sem correr). */
   slowed: boolean;
   buffed: boolean;
@@ -153,6 +162,12 @@ export interface FighterSnapshot {
   traverse: TraverseKind | null;
   /** Progresso 0..1 de canalização (curativo, levantando) ou do caído. */
   channel: number;
+  /** Na água: raso dá pé, fundo nada. */
+  water: 'raso' | 'fundo' | null;
+  /** Provocação tocando (id de EMOTES). */
+  emote: string | null;
+  /** Ar para nadar (0..agua.ar). */
+  ar: number;
 }
 
 export interface MatchSnapshotInfo {
@@ -171,7 +186,7 @@ export interface MatchSnapshotInfo {
   /** O local que cada time está dominando agora (um por vez). */
   capturing: MatchState['capturing'];
   /** Carros dirigíveis (cidade); destruídos vêm com `dead`. */
-  cars?: { id: string; moto?: true; x: number; z: number; yaw: number; speed: number; hp: number; color: string; seats: (string | null)[]; dead: boolean }[];
+  cars?: { id: string; /** Ausente = carro. */ kind?: VehicleKind; x: number; z: number; /** Helicóptero: altura (m). */ y?: number; yaw: number; /** Tanque: yaw da torre. */ turret?: number; speed: number; hp: number; color: string; seats: (string | null)[]; dead: boolean; wreck?: true; /** Torcida dona (fixo da sede ou tirado na garagem): faixa e escudo. */ team?: number }[];
 }
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
@@ -186,11 +201,21 @@ export function toMatchInfo(m: MatchState, ticksLeft: number | null): MatchSnaps
     points: m.points.map((p) => ({ id: p.id, owner: p.owner, capTeam: p.capTeam, progress: Math.round(p.progress * 1000) / 1000, contested: p.contested })),
     pointScore: m.pointScore,
     capturing: m.capturing,
-    ...(m.cars.length ? { cars: m.cars.map((c) => ({ id: c.id, ...(c.kind === 'moto' ? { moto: true as const } : {}), x: r2(c.pos.x), z: r2(c.pos.z), yaw: r2(c.yaw), speed: r2(c.speed), hp: Math.max(0, Math.round(c.hp)), color: c.color, seats: c.seats, dead: c.deadUntil > 0 })) } : {}),
+    ...(m.cars.length ? { cars: m.cars.map((c) => ({ id: c.id, ...(c.kind !== 'carro' ? { kind: c.kind } : {}), x: r2(c.pos.x), z: r2(c.pos.z), ...(c.y ? { y: r2(c.y) } : {}), yaw: r2(c.yaw), ...(c.turret !== undefined ? { turret: r2(c.turret) } : {}), speed: r2(c.speed), hp: Math.max(0, Math.round(c.hp)), color: c.color, seats: c.seats, dead: c.deadUntil > 0, ...(c.wreck ? { wreck: true as const } : {}), ...(c.team !== undefined ? { team: c.team } : {}) })) } : {}),
   };
 }
 
+/** Tamanho máximo de uma mensagem do chat. */
+export const CHAT_MAX = 120;
+
+/** Texto do chat limpo: sem caracteres de controle, espaços juntados e no máximo CHAT_MAX. Vazio = não manda. */
+export function cleanChat(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return [...text.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e]/g, '').replace(/\s+/g, ' ').trim()].slice(0, CHAT_MAX).join('');
+}
+
 export type ServerMessage =
+  | { t: 'chat'; from: string; nick: string; team: TeamSide; text: string; toTeam: boolean }
   | { t: 'welcome'; you: string; matchId: string; team: TeamSide; tick: number; seed: number; mapSize: MapSize }
   | { t: 'roster'; players: RosterEntry[] }
   /** `self`: estado completo do seu lutador, para a predição reconciliar. */
@@ -240,6 +265,8 @@ export function toSnapshot(s: SimState, f: Fighter, data = DEFAULT_COMBAT_DATA):
     koTick: f.koTick,
     raca: round(f.raca),
     fury: round(f.fury),
+    furyMode: s.tick < f.furyArmorUntil,
+    furyCombo: f.furyCombo,
     slowed: s.tick < f.slowUntil,
     buffed: s.tick <= f.buffUntil,
     counter: s.tick <= f.counterUntil,
@@ -251,6 +278,9 @@ export function toSnapshot(s: SimState, f: Fighter, data = DEFAULT_COMBAT_DATA):
       f.state === 'healing' || f.state === 'reviving' || f.state === 'downed'
         ? round(Math.min(1, f.stateTick / Math.max(1, f.stateDuration)))
         : 0,
+    water: f.water,
+    emote: f.emote ?? null,
+    ar: round(f.ar),
   };
 }
 

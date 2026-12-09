@@ -112,7 +112,7 @@ export class Predictor {
     };
     const mine = serverSelf.vehicle ? cars?.find((c) => c.id === serverSelf.vehicle && c.seats[0] === this.selfId && !c.dead) : undefined;
     this.car = mine
-      ? { id: mine.id, kind: mine.moto ? 'moto' : 'carro', pos: { x: mine.x, z: mine.z }, yaw: mine.yaw, speed: mine.speed, hp: mine.hp, color: mine.color, seats: [...mine.seats], home: { x: mine.x, z: mine.z, yaw: mine.yaw }, deadUntil: 0, hits: {} }
+      ? { id: mine.id, kind: mine.kind ?? 'carro', pos: { x: mine.x, z: mine.z }, ...(mine.kind === 'helicoptero' ? { y: mine.y ?? 0, ...(mine.hp <= 0 ? { falling: true as const } : {}) } : {}), yaw: mine.yaw, speed: mine.speed, hp: mine.hp, color: mine.color, seats: [...mine.seats], home: { x: mine.x, z: mine.z, yaw: mine.yaw }, deadUntil: 0, hits: {}, team: self.team }
       : null;
     for (const p of this.pending) {
       step(this.state, { [this.selfId]: p.input }, this.data);

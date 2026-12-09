@@ -54,6 +54,8 @@ const FIGHTER_FIELDS: readonly (readonly [keyof FighterSnapshot, FieldType])[] =
   ['koTick', 'i32'],
   ['raca', 'f32'],
   ['fury', 'f32'],
+  ['furyMode', 'bool'],
+  ['furyCombo', 'u8'],
   ['slowed', 'bool'],
   ['buffed', 'bool'],
   ['counter', 'bool'],
@@ -62,6 +64,9 @@ const FIGHTER_FIELDS: readonly (readonly [keyof FighterSnapshot, FieldType])[] =
   ['airborne', 'bool'],
   ['traverse', 'str?'],
   ['channel', 'f32'],
+  ['water', 'str?'],
+  ['emote', 'str?'],
+  ['ar', 'f32'],
 ];
 
 // Node e navegador têm os dois; o tsconfig do shared não carrega os tipos de nenhum dos dois.

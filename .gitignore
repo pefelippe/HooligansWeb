@@ -13,3 +13,6 @@ assets-src/
 
 # Worktrees dos agentes do Claude Code
 .claude/worktrees/
+
+# Prints das cenas fixas (apps/web/scripts/shots.mjs)
+shots/

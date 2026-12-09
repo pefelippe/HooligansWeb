@@ -1,13 +1,14 @@
-import { isAlive, isStanding, type Fighter } from './combat/fsm';
-import { type Car, type CarEvent, createCars, carMovers, stepCars } from './cars';
+import { isAirborne, isAlive, isStanding, type Fighter } from './combat/fsm';
+import { type Car, type CarEvent, createCars, carDistance, carMovers, GARAGE, garageCar, removeCar, stepCars, vehicleAllowed, type VehicleKind } from './cars';
+import { TORCIDAS } from './torcidas';
 import { dist } from './combat/geometry';
 import type { PlayerInput } from './combat/input';
 import { buy, type BuyResult } from './combat/shop';
-import { createFighter, createSim, equipItem, type SimEvent, type SimState, spawnPoint, step, type StepHooks } from './combat/sim';
+import { createFighter, giveAllWeapons, createSim, equipItem, type SimEvent, type SimState, spawnPoint, step, type StepHooks } from './combat/sim';
 import { addMoney, ECONOMY } from './combat/economy';
 import { type PerTeam, perTeam, TEAMS, type TeamSide, TICK_RATE, type Vec2 } from './combat/types';
 import { DEFAULT_COMBAT_DATA } from './combat/weapons';
-import { type ControlPointDef, type GameMap, generateMap, inDominacao, inRect, type MapSize } from './map';
+import { type ControlPointDef, type GameMap, generateMap, inDominacao, inRect, mapCollision, type MapSize } from './map';
 import type { CharacterVisual } from './visual';
 
 // Regras da partida 10×10.
@@ -46,7 +47,7 @@ export interface ControlPointState {
 }
 
 export const MATCH = {
-  teamSize: 10,
+  teamSize: 20,
   durationTicks: 10 * 60 * TICK_RATE,
 } as const;
 
@@ -128,6 +129,8 @@ export interface MatchState {
   cars: Car[];
   /** Botão do carro no tick anterior, por lutador (entra/sai na borda). */
   carHeld: Record<string, boolean>;
+  /** Garagem: tick em que cada jogador pode tirar o próximo veículo. */
+  garageReady: Record<string, number>;
 }
 
 export type PointEvent =
@@ -165,10 +168,10 @@ export function createMatch(
   const map = generateMap(seed, mapSize);
   const sim = createSim([], {
     sedes: simSedes(map),
-    arenaHalfSize: Math.max(map.halfW, map.halfD),
-    collision: { boxes: map.boxes, circles: map.circles, halfW: map.halfW, halfD: map.halfD },
+    arenaHalfSize: Math.max(map.halfW, map.halfD, map.northZ ?? 0), // o mar (northZ) passa da borda
+    collision: mapCollision(map),
     // Na partida, HP 0 deixa caído: dá para ser levantado por um aliado.
-    rules: { downed: true },
+    rules: { downed: true, allWeapons: true },
   });
   // Bandeirão: só entre as torcidas 0 e 1 (todo mapa tem as duas sedes).
   const flag = (team: 0 | 1): FlagState => {
@@ -196,6 +199,7 @@ export function createMatch(
     teams: map.sedes.map((sd) => sd.team),
     cars: createCars(map),
     carHeld: {},
+    garageReady: {},
   };
 }
 
@@ -214,6 +218,7 @@ export function addPlayer(m: MatchState, entry: RosterEntry): Fighter {
   m.roster[entry.id] = entry;
   const index = m.sim.fighters.length;
   const f = createFighter({ id: entry.id, team: entry.team, level: entry.level ?? 1, pos: spawnPoint(m.sim, entry.team, index), facing: sedeFacing(m.map, entry.team) });
+  if (m.sim.rules?.allWeapons) giveAllWeapons(f);
   // Entrar já com a proteção de spawn.
   f.protectedUntil = m.sim.tick + 180;
   m.sim.fighters.push(f);
@@ -246,6 +251,61 @@ export function matchEquip(m: MatchState, id: string, itemId: string): ReturnTyp
   const r = buy(m.sim, f, itemId);
   if (r.ok) equipItem(f, itemId);
   return r;
+}
+
+export type GarageResult =
+  | { ok: true; car: string }
+  | { ok: false; reason: 'partida_encerrada' | 'jogador_inexistente' | 'fora_da_garagem' | 'espera' | 'limite_torcida' | 'sem_vaga' };
+
+/**
+ * Garagem da sede: tira uma moto ou um carro de graça, parado no pátio e virado para a rua.
+ * 1 por jogador (o anterior some, inteiro ou sucata), teto por torcida e espera entre um e outro.
+ */
+/** Provocações (zoeira parada): o cliente escolhe o clipe pelo id. */
+export const EMOTES = ['danca', 'bracos', 'nao', 'sim', 'papo', 'coceira'] as const;
+const EMOTE_TICKS = 5 * TICK_RATE;
+/** Nome de cada provocação na tela. */
+export const EMOTE_NOMES: Record<string, string> = { danca: 'dancinha', bracos: 'braços cruzados', nao: '"nem vem"', sim: '"é isso aí"', papo: 'papo furado', coceira: 'coçando' };
+
+/** Começa uma provocação: só parado, no chão e fora de veículo. Mexer, golpear ou apanhar cancela. */
+export function matchEmote(m: MatchState, id: string, emote: string): boolean {
+  const f = m.sim.fighters.find((x) => x.id === id);
+  if (m.phase !== 'playing' || !f || f.state !== 'idle' || isAirborne(f) || !(EMOTES as readonly string[]).includes(emote)) return false;
+  if (m.cars.some((c) => c.seats.includes(id))) return false;
+  f.emote = emote;
+  f.emoteUntil = m.sim.tick + EMOTE_TICKS;
+  return true;
+}
+
+export function matchGarage(m: MatchState, id: string, kind: VehicleKind): GarageResult {
+  if (m.phase !== 'playing') return { ok: false, reason: 'partida_encerrada' };
+  const f = m.sim.fighters.find((x) => x.id === id);
+  if (!f) return { ok: false, reason: 'jogador_inexistente' };
+  const garage = m.map.sedes.find((sd) => sd.team === f.team)?.garage;
+  if (!garage || f.vehicle || !isStanding(f) || !inRect(f.pos, garage)) return { ok: false, reason: 'fora_da_garagem' };
+  if (m.sim.tick < (m.garageReady[id] ?? 0)) return { ok: false, reason: 'espera' };
+  const mine = m.cars.filter((c) => c.owner === id);
+  if (m.cars.filter((c) => c.owner && c.owner !== id && !c.wreck && c.team === f.team).length >= GARAGE.perTeam) return { ok: false, reason: 'limite_torcida' };
+  // Vaga livre no pátio (o veículo antigo do próprio jogador vai sair, então não conta).
+  const others = m.cars.filter((c) => !c.deadUntil && c.owner !== id);
+  const spot = [0, -3, 3, -1.5, 1.5]
+    .map((dz) => ({ x: garage.x, z: garage.z + dz }))
+    .find((p) => others.every((c) => carDistance(c, p) > 1.6) && m.sim.fighters.every((o) => o.id === id || o.vehicle || dist(o.pos, p) > 1.2));
+  if (!spot) return { ok: false, reason: 'sem_vaga' };
+  const world = { tick: m.sim.tick, fighters: m.sim.fighters, collision: m.sim.collision ?? m.map };
+  for (const c of mine) removeCar(world, m.cars, c);
+  const car = garageCar(`g-${id}-${m.sim.tick}`, kind, spot, garage.yaw, TORCIDAS.find((t) => t.team === f.team)?.cores[0] ?? '#888888', id, f.team);
+  m.cars.push(car);
+  m.garageReady[id] = m.sim.tick + GARAGE.cooldownTicks;
+  m.sim.movers = carMovers(m.cars);
+  return { ok: true, car: car.id };
+}
+
+/** Limites de uso do veículo (preço e dominação exigida): quem assume o volante paga. Desligado, tudo livre. */
+function canDrive(m: MatchState, f: Fighter, car: Car): boolean {
+  const r = vehicleAllowed(car.kind, f.money, m.points.filter((p) => p.owner === f.team).map((p) => p.id));
+  if (r.ok && r.preco) f.money -= r.preco;
+  return r.ok;
 }
 
 /** null na partida sem fim. */
@@ -339,7 +399,7 @@ export function respawnTicksAt(m: MatchState): number {
 export function stepMatch(m: MatchState, inputs: Readonly<Record<string, PlayerInput | undefined>>, hooks?: StepHooks): MatchEvent[] {
   if (m.phase !== 'playing') return [];
   m.sim.respawnTicks = respawnTicksAt(m);
-  const carEvents = m.cars.length ? stepCars({ tick: m.sim.tick + 1, fighters: m.sim.fighters, collision: m.sim.collision ?? m.map }, m.cars, inputs, m.carHeld) : [];
+  const carEvents = m.cars.length ? stepCars({ tick: m.sim.tick + 1, fighters: m.sim.fighters, collision: m.sim.collision ?? m.map, canDrive: (f, car) => canDrive(m, f, car) }, m.cars, inputs, m.carHeld) : [];
   if (m.cars.length) m.sim.movers = carMovers(m.cars);
   const events: MatchEvent[] = [...carEvents, ...step(m.sim, inputs, DEFAULT_COMBAT_DATA, hooks)];
   for (const e of events) {
@@ -356,6 +416,14 @@ export function stepMatch(m: MatchState, inputs: Readonly<Record<string, PlayerI
     const lead = m.mode === 'bandeirao' ? m.captures : m.score;
     const deficit = m.mode === 'bandeirao' ? (lead[scorer] - lead[victim.team]) * 5 : lead[scorer] - lead[victim.team];
     if (deficit > 0) victim.money = addMoney(victim.money, Math.min(ECONOMY.comebackMax, deficit * ECONOMY.comebackPerScore));
+  }
+  for (const f of m.sim.fighters) {
+    if (!f.emote) continue;
+    const i = inputs[f.id];
+    if (m.sim.tick > (f.emoteUntil ?? 0) || f.state !== 'idle' || (i && (i.moveX || i.moveZ || i.buttons))) {
+      delete f.emote;
+      delete f.emoteUntil;
+    }
   }
   if (m.mode === 'bandeirao') stepFlags(m, events);
   else stepPoints(m, events);

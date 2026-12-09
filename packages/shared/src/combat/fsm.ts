@@ -137,6 +137,9 @@ export interface Fighter {
   prevButtons: number;
   buffer: { action: BufferedAction; tick: number } | null;
   lockTarget: string | null;
+  /** Provocação em andamento (id de EMOTES) e o tick em que acaba; mexeu, acabou. */
+  emote?: string;
+  emoteUntil?: number;
   koTick: number;
   money: number;
   kos: number;
@@ -169,9 +172,21 @@ export interface Fighter {
   /** Golpes seguidos recebidos (quebra-trava) e o tick do último. */
   comboHits: number;
   lastHitTakenTick: number;
-  /** Fúria 0..max e armadura dela até este tick. */
+  /** Fúria 0..max (cheia = pronta) e o modo fúria (armadura, mais dano) até este tick; 0 = desligado. */
   fury: number;
   furyArmorUntil: number;
+  /** Acertos seguidos no modo fúria e o tick do último (zera sem acerto por `fury.comboWindow`). */
+  furyCombo: number;
+  furyComboTick: number;
+  /** Na água (pelo pé no fim do último tick): raso dá pé, fundo nada. */
+  water: 'raso' | 'fundo' | null;
+  /** Ar para nadar no fundo (0..agua.ar). */
+  ar: number;
+}
+
+/** Nadando: no fundo e de pé (caído na água boia, não nada). */
+export function isSwimming(f: Fighter): boolean {
+  return f.water === 'fundo' && isStanding(f);
 }
 
 export function moveTotalFrames(m: MoveDef): number {

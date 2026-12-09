@@ -265,6 +265,15 @@ wss.on('connection', (ws) => {
       case 'equip':
         joined.match.equip(joined.userId, String(msg.item));
         break;
+      case 'chat':
+        if (typeof msg.text === 'string') joined.match.chat(joined.userId, msg.text.slice(0, 500), msg.toTeam === true);
+        break;
+      case 'emote':
+        if (typeof msg.emote === 'string') joined.match.emote(joined.userId, msg.emote);
+        break;
+      case 'garage':
+        joined.match.garage(joined.userId, msg.kind === 'carro' ? 'carro' : 'moto');
+        break;
       case 'leave':
         joined.match.quit(joined.userId);
         break;

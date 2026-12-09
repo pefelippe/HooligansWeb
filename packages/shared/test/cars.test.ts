@@ -35,7 +35,8 @@ describe('carros', () => {
     for (let i = 0; i < 90; i++) stepMatch(m, { d: idle(0, 1, 0) });
     expect(car.pos.x - x0).toBeGreaterThan(8);
     expect(Math.hypot(driver.pos.x - car.pos.x, driver.pos.z - car.pos.z)).toBeLessThan(1.5);
-    for (let i = 0; i < 120; i++) stepMatch(m, { d: idle() });
+    // Sem acelerar, o carro para sozinho (o pátio da sede é aberto: não bate em nada).
+    for (let i = 0; i < 240; i++) stepMatch(m, { d: idle() });
     expect(Math.abs(car.speed)).toBeLessThan(0.01);
     toggle(m, 'd');
     expect(driver.vehicle).toBeNull();
@@ -68,7 +69,7 @@ describe('carros', () => {
     expect(m.points[0]!.owner).toBeNull();
   });
 
-  it('destruído: joga os passageiros para fora e volta para a vaga depois', () => {
+  it('destruído: joga os passageiros para fora, deixa a sucata e um novo volta para a vaga depois', () => {
     const { m, car, driver } = city();
     toggle(m, 'd');
     for (let i = 0; i < 60; i++) stepMatch(m, { d: idle(0, 1, 0) });
@@ -77,11 +78,14 @@ describe('carros', () => {
     expect(ev.some((e) => e.type === 'carDestroyed')).toBe(true);
     expect(driver.vehicle).toBeNull();
     expect(car.deadUntil).toBeGreaterThan(0);
+    const wreck = m.cars.find((c) => c.wreck);
+    expect(wreck?.pos).toEqual(car.pos);
     driver.pos = { x: car.pos.x + 30, z: car.pos.z }; // longe da vaga
     for (let i = 0; i < CAR.respawnTicks + 2; i++) stepMatch(m, { d: idle() });
     expect(car.deadUntil).toBe(0);
     expect(car.hp).toBe(CAR.hp);
-    expect(car.pos).toEqual({ x: car.home.x, z: car.home.z });
+    expect(car.pos).toEqual({ x: car.home!.x, z: car.home!.z });
+    expect(m.cars).toContain(wreck); // a sucata não some sozinha
   });
 
   it('andando para frente, apontar para trás freia e engata a ré', () => {

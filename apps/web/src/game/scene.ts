@@ -1,13 +1,15 @@
-import { type Decor, GALPAO, type GameMap, type GroundKind, nextRandom, type TeamSide, TORCIDAS } from '@torcidas/shared';
+import { type Box, CITY_SEDES, type Decor, DUPLEX, duplexLayout, duplexPoint, GALPAO, type GameMap, type GroundKind, nextRandom, type SedeDef, type TeamSide, TORCIDAS } from '@torcidas/shared';
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { initialsOf, inkOn } from '../ui/kit';
 import { toonifyScene } from './toon';
 
 const LAMP_MAT = new THREE.MeshBasicMaterial({ color: 0xffe9b0 });
 
 // Monta o entorno do Castelão a partir do mesmo GameMap (seed) que o servidor usa para colisão.
 
-export function buildScene(map: GameMap): { scene: THREE.Scene; sun: THREE.DirectionalLight } {
+/** `myTeam`: quem olha (o portão de membros da própria sede aparece aberto; o das rivais, fechado). */
+export function buildScene(map: GameMap, myTeam?: number): { scene: THREE.Scene; sun: THREE.DirectionalLight } {
   const STADIUM = map.stadium;
   const scene = new THREE.Scene();
   // Noite de jogo: céu escuro com o brilho do estádio no horizonte.
@@ -88,6 +90,10 @@ export function buildScene(map: GameMap): { scene: THREE.Scene; sun: THREE.Direc
   map.sedes.forEach((sd, team) => {
     const t = TORCIDAS[team];
     if (!t) return;
+    if (sd.duplex) {
+      world.add(duplexDecor(sd, team as TeamSide, team === myTeam));
+      return;
+    }
     const a = sd.area;
     const fill = new THREE.Mesh(
       new THREE.PlaneGeometry(a.hw * 2, a.hd * 2),
@@ -111,10 +117,14 @@ export function buildScene(map: GameMap): { scene: THREE.Scene; sun: THREE.Direc
 
   // Obstáculos.
   const rng = { seed: map.seed ^ 0x5bd1e995 };
-  for (const b of map.boxes) {
-    if (b.hidden) continue;
+  for (const box of map.boxes) {
+    // Portão de membros: desenhado com a sede (aberto ou fechado para quem olha).
+    if (box.hidden || box.kind === 'portao') continue;
     const g = new THREE.Group();
-    g.position.set(b.x, 0, b.z);
+    // Peça do andar de cima (laje, parede, guarda-corpo): sobe para a base e desenha só a altura dela.
+    const y0 = box.y0 ?? 0;
+    const b = y0 ? { ...box, h: box.h - y0 } : box;
+    g.position.set(b.x, y0, b.z);
     switch (b.kind) {
       case 'carro':
         g.add(car(b.hw, b.hd, b.color, nextRandom(rng) < 0.5, Math.floor(nextRandom(rng) * CAR_TYPES.length)));
@@ -238,9 +248,246 @@ function cityGround(world: THREE.Group, map: GameMap): void {
   // Mar e areia por baixo de tudo (até o horizonte).
   plane(0, map.halfD + 150, map.halfW + 200, 150, -0.02, std(0x0b2236, 0.25, 0.3));
   plane(0, -map.halfD - 60, map.halfW + 200, 60, -0.01, std(0x3a3d42, 0.95, 0));
+  calcadaMat ??= new THREE.MeshStandardMaterial({ color: 0xffffff, map: pavingTexture(), roughness: 0.95 });
+  concretoMat ??= new THREE.MeshStandardMaterial({ color: 0xffffff, map: slabTexture(), roughness: 0.95 });
+  const matFor = (k: GroundKind) => (k === 'asfalto' ? asphaltMat! : k === 'calcada' ? calcadaMat! : k === 'concreto' ? concretoMat! : std(GROUND_COLORS[k], k === 'agua' ? 0.2 : 0.95, k === 'agua' ? 0.3 : 0));
   // Cada piso um pouco acima do anterior: a ordem da lista resolve a sobreposição.
-  map.ground!.forEach((r, i) => plane(r.x, r.z, r.hw, r.hd, 0.002 + i * 0.0004, r.kind === 'asfalto' ? asphaltMat! : std(GROUND_COLORS[r.kind], r.kind === 'agua' ? 0.2 : 0.95, r.kind === 'agua' ? 0.3 : 0)));
-  curbs(world, map.ground!.filter((r) => r.kind === 'asfalto'));
+  map.ground!.forEach((r, i) => plane(r.x, r.z, r.hw, r.hd, 0.002 + i * 0.0004, matFor(r.kind)));
+  // Água por cima dos pisos: beira rasa mais clara, fundo escuro e a linha de espuma da margem.
+  const top = 0.002 + map.ground!.length * 0.0004;
+  const rasoMat = std(0x3f8cc4, 0.2, 0.3);
+  const foamMat = std(0xeaf6ff, 0.6, 0);
+  for (const w of map.water ?? []) {
+    const sea = w.z - w.hd >= map.halfD - 0.1;
+    plane(w.x, w.z, w.hw, w.hd, top + 0.001, rasoMat);
+    plane(w.x, w.z, w.hw - w.raso, w.hd - w.raso, top + 0.002, sea ? std(0x0b2236, 0.25, 0.3) : matFor('agua'));
+    const f = 0.35;
+    plane(w.x, w.z - w.hd + f, w.hw, f, top + 0.003, foamMat);
+    if (!sea) {
+      plane(w.x, w.z + w.hd - f, w.hw, f, top + 0.003, foamMat);
+      for (const sx of [-1, 1]) plane(w.x + sx * (w.hw - f), w.z, f, w.hd, top + 0.003, foamMat);
+    }
+  }
+  const roads = map.ground!.filter((r) => r.kind === 'asfalto');
+  curbs(world, roads);
+  roadMarkings(world, roads);
+  drains(world, roads);
+  poleWires(world, map.circles.filter((c) => c.kind === 'poste'));
+}
+let calcadaMat: THREE.MeshStandardMaterial | null = null;
+let concretoMat: THREE.MeshStandardMaterial | null = null;
+
+type Road = { x: number; z: number; hw: number; hd: number };
+/** Avenidas correm em x (largas), ruas em z. */
+const alongX = (r: Road) => r.hw > r.hd;
+
+/** Pedaços de uma via fora dos cruzamentos, com folga `pad` (m) antes de cada esquina. */
+function roadSpans(r: Road, roads: Road[], pad: number): [number, number][] {
+  if (alongX(r)) {
+    const cuts = roads.filter((o) => o !== r && !alongX(o) && Math.abs(r.z - o.z) <= o.hd + r.hd).map((o): [number, number] => [o.x - o.hw - pad, o.x + o.hw + pad]);
+    return subtractSpans(r.x - r.hw, r.x + r.hw, cuts);
+  }
+  const cuts = roads.filter((o) => o !== r && alongX(o) && Math.abs(r.x - o.x) <= o.hw + r.hw).map((o): [number, number] => [o.z - o.hd - pad, o.z + o.hd + pad]);
+  return subtractSpans(r.z - r.hd, r.z + r.hd, cuts);
+}
+
+/** Planos finos instanciados (um draw call por cor): [x, z, largura em x, profundidade em z]. */
+function flatInstances(world: THREE.Group, rects: [number, number, number, number][], mat: THREE.Material, y: number): void {
+  if (!rects.length) return;
+  const geo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  const mesh = new THREE.InstancedMesh(geo, mat, rects.length);
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  rects.forEach(([x, z, w, d], i) => mesh.setMatrixAt(i, m.compose(new THREE.Vector3(x, y, z), q, new THREE.Vector3(w, 1, d))));
+  mesh.receiveShadow = true;
+  world.add(mesh);
+}
+
+/**
+ * Pintura das vias: avenida com faixa dupla amarela no meio e faixas brancas tracejadas entre as pistas;
+ * rua com tracejado amarelo no meio e linha de parada antes de cada esquina.
+ */
+function roadMarkings(world: THREE.Group, roads: Road[]): void {
+  const white: [number, number, number, number][] = [];
+  const yellow: [number, number, number, number][] = [];
+  const dashes = (a: number, b: number, on: number, off: number, put: (c: number, len: number) => void) => {
+    for (let s = a + 1; s + on <= b - 1; s += on + off) put(s + on / 2, on);
+  };
+  for (const r of roads) {
+    if (alongX(r)) {
+      for (const [a, b] of roadSpans(r, roads, 0.5)) {
+        const c = (a + b) / 2;
+        const len = b - a;
+        if (len < 2) continue;
+        for (const dz of [-0.16, 0.16]) yellow.push([c, r.z + dz, len, 0.12]);
+        for (const dz of [-r.hd / 2, r.hd / 2]) dashes(a, b, 3, 4, (x, l) => white.push([x, r.z + dz, l, 0.12]));
+      }
+    } else {
+      for (const [a, b] of roadSpans(r, roads, 3.5)) {
+        if (b - a < 4) continue;
+        dashes(a, b, 2.5, 3.5, (z, l) => yellow.push([r.x, z, 0.12, l]));
+        // Linha de parada de cada mão, na pista da direita de quem chega na esquina.
+        white.push([r.x + r.hw / 2, b - 0.3, r.hw - 0.4, 0.4], [r.x - r.hw / 2, a + 0.3, r.hw - 0.4, 0.4]);
+      }
+    }
+  }
+  flatInstances(world, white, std(0xe4e2da, 0.8, 0), 0.03);
+  flatInstances(world, yellow, std(0xe8b923, 0.8, 0), 0.03);
+}
+
+/** Bocas de lobo junto do meio-fio e tampas de esgoto no meio da pista. */
+function drains(world: THREE.Group, roads: Road[]): void {
+  const grate: [number, number, number, number][] = [];
+  const hole: [number, number, number, number][] = [];
+  for (const r of roads)
+    for (const [a, b] of roadSpans(r, roads, 2)) {
+      let k = 0;
+      for (let s = a + 6; s < b - 4; s += 22, k++) {
+        if (alongX(r)) {
+          grate.push([s, r.z + (k % 2 ? 1 : -1) * (r.hd - 0.3), 1.0, 0.45]);
+          if (k % 2 === 0) hole.push([s + 9, r.z + (k % 4 ? 2.4 : -2.4), 0.8, 0.8]);
+        } else {
+          grate.push([r.x + (k % 2 ? 1 : -1) * (r.hw - 0.3), s, 0.45, 1.0]);
+          if (k % 3 === 0) hole.push([r.x + 2.4, s + 9, 0.8, 0.8]);
+        }
+      }
+    }
+  const grateMat = new THREE.MeshStandardMaterial({ map: grateTexture(), roughness: 0.6, metalness: 0.4 });
+  const holeMat = new THREE.MeshStandardMaterial({ map: manholeTexture(), transparent: true, roughness: 0.6, metalness: 0.4 });
+  flatInstances(world, grate, grateMat, 0.025);
+  flatInstances(world, hole, holeMat, 0.026);
+}
+
+/** Fios de poste a poste (três, com barriga), nos postes da mesma calçada. */
+function poleWires(world: THREE.Group, poles: { x: number; z: number }[]): void {
+  const pts: number[] = [];
+  const byLine = new Map<number, { x: number; z: number }[]>();
+  for (const p of poles) (byLine.get(p.z) ?? byLine.set(p.z, []).get(p.z)!).push(p);
+  for (const line of byLine.values()) {
+    line.sort((a, b) => a.x - b.x);
+    for (let i = 1; i < line.length; i++) {
+      const p = line[i - 1]!;
+      const q = line[i]!;
+      if (q.x - p.x > 50) continue;
+      for (const [y, sag] of [[7.3, 0.7], [6.9, 0.9], [6.5, 1.1]] as const) {
+        const N = 10;
+        for (let k = 0; k < N; k++) {
+          const t0 = k / N;
+          const t1 = (k + 1) / N;
+          pts.push(p.x + (q.x - p.x) * t0, y - sag * 4 * t0 * (1 - t0), p.z, p.x + (q.x - p.x) * t1, y - sag * 4 * t1 * (1 - t1), p.z);
+        }
+      }
+    }
+  }
+  if (!pts.length) return;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  world.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x111318 })));
+}
+
+/** Calçada de ladrilho (placas de 0,5 m), com placas manchadas, trincadas e remendadas. Repete a cada 8 m. */
+function pavingTexture(): THREE.CanvasTexture {
+  const rng = { seed: 0x51de };
+  const r = () => nextRandom(rng);
+  const tex = canvasTexture(256, 256, (g) => {
+    g.fillStyle = '#6f6b66';
+    g.fillRect(0, 0, 256, 256);
+    for (let y = 0; y < 16; y++)
+      for (let x = 0; x < 16; x++) {
+        const v = 128 + Math.floor(r() * 22) - (r() < 0.06 ? 30 : 0);
+        g.fillStyle = `rgb(${v},${v - 4},${v - 10})`;
+        g.fillRect(x * 16 + 1, y * 16 + 1, 14, 14);
+        if (r() < 0.08) {
+          g.strokeStyle = 'rgba(40,38,36,0.6)';
+          g.lineWidth = 1;
+          g.beginPath();
+          g.moveTo(x * 16 + 1 + r() * 14, y * 16 + 1);
+          g.lineTo(x * 16 + 1 + r() * 14, y * 16 + 15);
+          g.stroke();
+        }
+      }
+    for (let i = 0; i < 2000; i++) {
+      g.fillStyle = `rgba(0,0,0,${(r() * 0.12).toFixed(2)})`;
+      g.fillRect(r() * 256, r() * 256, 1.5, 1.5);
+    }
+    for (let i = 0; i < 4; i++) {
+      const x = r() * 256;
+      const y = r() * 256;
+      const rad = 8 + r() * 18;
+      const grad = g.createRadialGradient(x, y, 0, x, y, rad);
+      grad.addColorStop(0, 'rgba(30,28,26,0.3)');
+      grad.addColorStop(1, 'rgba(30,28,26,0)');
+      g.fillStyle = grad;
+      g.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+    }
+  });
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/** Concreto em placas de 2 m com juntas, manchas e emendas. Repete a cada 8 m. */
+function slabTexture(): THREE.CanvasTexture {
+  const rng = { seed: 0xc0c0 };
+  const r = () => nextRandom(rng);
+  const tex = canvasTexture(256, 256, (g) => {
+    g.fillStyle = '#5b5e63';
+    g.fillRect(0, 0, 256, 256);
+    for (let y = 0; y < 4; y++)
+      for (let x = 0; x < 4; x++) {
+        const v = 88 + Math.floor(r() * 14);
+        g.fillStyle = `rgb(${v},${v + 2},${v + 6})`;
+        g.fillRect(x * 64 + 1, y * 64 + 1, 62, 62);
+      }
+    for (let i = 0; i < 5000; i++) {
+      const v = 70 + Math.floor(r() * 50);
+      g.fillStyle = `rgba(${v},${v},${v + 4},0.5)`;
+      g.fillRect(r() * 256, r() * 256, 1.5, 1.5);
+    }
+    g.strokeStyle = 'rgba(30,32,36,0.55)';
+    for (let i = 0; i < 3; i++) {
+      g.beginPath();
+      let x = r() * 256;
+      let y = r() * 256;
+      g.moveTo(x, y);
+      for (let k = 0; k < 6; k++) g.lineTo((x += (r() - 0.5) * 30), (y += r() * 14));
+      g.stroke();
+    }
+  });
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function grateTexture(): THREE.CanvasTexture {
+  return canvasTexture(64, 32, (g) => {
+    g.fillStyle = '#3c3f44';
+    g.fillRect(0, 0, 64, 32);
+    g.fillStyle = '#0b0c0e';
+    for (let x = 5; x < 60; x += 6) g.fillRect(x, 5, 3, 22);
+  });
+}
+
+function manholeTexture(): THREE.CanvasTexture {
+  return canvasTexture(64, 64, (g) => {
+    g.fillStyle = '#34373c';
+    g.beginPath();
+    g.arc(32, 32, 30, 0, Math.PI * 2);
+    g.fill();
+    g.strokeStyle = '#22252a';
+    g.lineWidth = 2;
+    for (const r of [24, 16, 8]) {
+      g.beginPath();
+      g.arc(32, 32, r, 0, Math.PI * 2);
+      g.stroke();
+    }
+    for (let a = 0; a < 8; a++) {
+      g.beginPath();
+      g.moveTo(32, 32);
+      g.lineTo(32 + Math.cos((a * Math.PI) / 4) * 28, 32 + Math.sin((a * Math.PI) / 4) * 28);
+      g.stroke();
+    }
+  });
 }
 
 /** Tira de [a, b] os trechos cortados (intervalos), devolve o que sobra. */
@@ -292,6 +539,9 @@ function decorPiece(d: Decor): THREE.Group {
   };
   switch (d.kind) {
     case 'arvore':
+      // Canteiro de terra em volta do tronco, com a borda de concreto.
+      add(new THREE.BoxGeometry(1.3, 0.12, 1.3), std(0xa8a49c, 0.9, 0), 0.06, false);
+      add(new THREE.PlaneGeometry(1.05, 1.05).rotateX(-Math.PI / 2), std(0x4a3a28, 1, 0), 0.125, false);
       add(new THREE.CylinderGeometry(0.18, 0.25, d.h * 0.45, 8), std(TRUNK, 0.9, 0), d.h * 0.225);
       add(mergeVertices(new THREE.IcosahedronGeometry(d.w * 0.55, 1)), std(0x2e5a2c, 0.9, 0), d.h * 0.65);
       break;
@@ -329,22 +579,12 @@ const CHUNK = 50;
  */
 function mergeStatic(world: THREE.Group, scene: THREE.Scene): void {
   world.updateMatrixWorld(true);
-  const buckets = new Map<string, { mat: THREE.Material; cast: boolean; recv: boolean; geos: THREE.BufferGeometry[] }>();
   const keep: THREE.Object3D[] = [];
+  const meshes: THREE.Mesh[] = [];
   world.traverse((o) => {
     if (o === world) return;
-    if (o instanceof THREE.Mesh && !(o instanceof THREE.InstancedMesh) && !Array.isArray(o.material)) {
-      const mat = o.material as THREE.Material;
-      const g = (o.geometry as THREE.BufferGeometry).clone().applyMatrix4(o.matrixWorld);
-      g.computeBoundingBox();
-      const c = g.boundingBox!.getCenter(new THREE.Vector3());
-      const key = `${mat.uuid}|${o.castShadow}|${o.receiveShadow}|${Math.floor(c.x / CHUNK)}|${Math.floor(c.z / CHUNK)}`;
-      let b = buckets.get(key);
-      if (!b) buckets.set(key, (b = { mat, cast: o.castShadow, recv: o.receiveShadow, geos: [] }));
-      b.geos.push(g);
-    } else if (o instanceof THREE.Light || o instanceof THREE.LineSegments || o instanceof THREE.InstancedMesh) {
-      keep.push(o);
-    }
+    if (o instanceof THREE.Mesh && !(o instanceof THREE.InstancedMesh) && !Array.isArray(o.material)) meshes.push(o);
+    else if (o instanceof THREE.Light || o instanceof THREE.LineSegments || o instanceof THREE.InstancedMesh) keep.push(o);
   });
   for (const o of keep) {
     const m = o.matrixWorld.clone();
@@ -352,18 +592,83 @@ function mergeStatic(world: THREE.Group, scene: THREE.Scene): void {
     m.decompose(o.position, o.quaternion, o.scale);
     scene.add(o);
   }
+  for (const mesh of mergeMeshes(meshes, (o) => o.matrixWorld, CHUNK)) {
+    mesh.matrixAutoUpdate = false;
+    scene.add(mesh);
+  }
+}
+
+// Cor chapada (`std`) vira cor de vértice: todas as cores do mesmo tipo de superfície cabem numa draw call.
+const FLAT_VC = {
+  toon: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0 }),
+  paint: Object.assign(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.32, metalness: 0.45 }), { userData: { pbr: 'paint' } }),
+  glass: Object.assign(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.06, metalness: 0.6 }), { userData: { pbr: 'glass' } }),
+  matte: Object.assign(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05 }), { userData: { pbr: 'matte' } }),
+};
+const LIGHT_VC = new THREE.MeshBasicMaterial({ vertexColors: true });
+
+/** Tipo de superfície de um material de cor chapada (`std` ou luz), ou null se tem textura/transparência própria. */
+function flatClass(m: THREE.Material, auto: boolean): keyof typeof FLAT_VC | 'light' | null {
+  if (m.transparent) return null;
+  if (m instanceof THREE.MeshBasicMaterial) return !m.map && !m.vertexColors ? 'light' : null;
+  if (!(m instanceof THREE.MeshStandardMaterial) || m.map || m.emissiveMap) return null;
+  if (m.emissive.getHex() !== 0) return null;
+  const pbr = m.userData.pbr as keyof typeof FLAT_VC | undefined;
+  if (pbr || !auto) return pbr ?? 'toon';
+  return m.metalness >= 0.3 ? (m.roughness < 0.15 ? 'glass' : 'paint') : 'matte';
+}
+
+/**
+ * Funde malhas paradas: as de cor chapada por tipo de superfície (cor no vértice), as outras por material;
+ * separadas por flags de sombra e, com `chunk`, em pedaços de `chunk` m (o culling descarta os de fora).
+ * `auto`: classifica tudo por rugosidade/metal (veículos, que não viram toon); sem ele, só o marcado com `userData.pbr`.
+ */
+export function mergeMeshes(meshes: THREE.Mesh[], matrixOf: (o: THREE.Mesh) => THREE.Matrix4, chunk = 0, auto = false): THREE.Mesh[] {
+  const buckets = new Map<string, { mat: THREE.Material; cast: boolean; recv: boolean; geos: THREE.BufferGeometry[] }>();
+  const color = new THREE.Color();
+  for (const o of meshes) {
+    const src = o.material as THREE.Material;
+    const cls = flatClass(src, auto);
+    const mat = cls === 'light' ? LIGHT_VC : cls ? FLAT_VC[cls] : src;
+    const g = (o.geometry as THREE.BufferGeometry).clone().applyMatrix4(matrixOf(o));
+    // Mesmos atributos em todo o balde (o mergeGeometries exige): cor de vértice só onde o material usa.
+    for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv', 'color'].includes(k)) g.deleteAttribute(k);
+    if (!g.attributes.uv && g.attributes.position) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+    if (mat.vertexColors) {
+      const n = g.attributes.position!.count;
+      const base = cls ? (src as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial).color : color.set(0xffffff);
+      const prev = g.attributes.color;
+      const arr = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) arr.set(prev && src.vertexColors ? [prev.getX(i) * base.r, prev.getY(i) * base.g, prev.getZ(i) * base.b] : [base.r, base.g, base.b], i * 3);
+      g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+    } else if (g.attributes.color) g.deleteAttribute('color');
+    // Chapado: todo mundo recebe sombra (uma draw call a menos por pedaço, e não muda o visual).
+    const recv = cls ? cls !== 'light' : o.receiveShadow;
+    const cast = cls === 'light' ? false : o.castShadow;
+    let cell = '';
+    if (chunk) {
+      g.computeBoundingBox();
+      const c = g.boundingBox!.getCenter(new THREE.Vector3());
+      cell = `${Math.floor(c.x / chunk)}|${Math.floor(c.z / chunk)}`;
+    }
+    const key = `${mat.uuid}|${cast}|${recv}|${cell}`;
+    let b = buckets.get(key);
+    if (!b) buckets.set(key, (b = { mat, cast, recv, geos: [] }));
+    b.geos.push(g);
+  }
+  const out: THREE.Mesh[] = [];
   for (const b of buckets.values()) {
-    // Todas as geometrias do three vêm indexadas e com position/normal/uv; uma que não vier fica de fora.
-    const ok = b.geos.filter((g) => g.index && g.attributes.uv && g.attributes.normal);
+    // Geometrias sem índice ou sem normal ficam de fora (as do three vêm indexadas e com normal).
+    const ok = b.geos.filter((g) => g.index && g.attributes.normal);
     const merged = ok.length ? mergeGeometries(ok) : null;
     for (const g of b.geos) g.dispose();
     if (!merged) continue;
     const mesh = new THREE.Mesh(merged, b.mat);
     mesh.castShadow = b.cast;
     mesh.receiveShadow = b.recv;
-    mesh.matrixAutoUpdate = false;
-    scene.add(mesh);
+    out.push(mesh);
   }
+  return out;
 }
 
 function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void): THREE.CanvasTexture {
@@ -422,6 +727,17 @@ function asphaltTexture(w: number, d: number): THREE.CanvasTexture {
     }
     g.fillStyle = 'rgba(70,72,78,0.35)';
     g.fillRect(nextRandom(rng) * 200, nextRandom(rng) * 200, 40, 26);
+    // Rachaduras seladas com piche (riscos escuros e tortos).
+    g.strokeStyle = 'rgba(12,12,14,0.55)';
+    g.lineWidth = 2;
+    for (let i = 0; i < 4; i++) {
+      let x = nextRandom(rng) * 256;
+      let y = nextRandom(rng) * 256;
+      g.beginPath();
+      g.moveTo(x, y);
+      for (let k = 0; k < 8; k++) g.lineTo((x += (nextRandom(rng) - 0.3) * 18), (y += (nextRandom(rng) - 0.5) * 18));
+      g.stroke();
+    }
   });
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(w / 8, d / 8);
@@ -429,9 +745,12 @@ function asphaltTexture(w: number, d: number): THREE.CanvasTexture {
   return tex;
 }
 
+/** Lataria e vidro de carro: continuam PBR no cenário toon, para refletir o céu. */
+const pbr = (m: THREE.MeshStandardMaterial, kind: 'paint' | 'glass') => ((m.userData.pbr = kind), m);
+
 // Materiais iguais são o mesmo objeto: é o que deixa o mergeStatic fundir carros da mesma cor.
 const MATS = new Map<string, THREE.MeshStandardMaterial>();
-function std(color: THREE.ColorRepresentation, roughness = 0.6, metalness = 0.1) {
+export function std(color: THREE.ColorRepresentation, roughness = 0.6, metalness = 0.1) {
   const key = `${String(color)}|${roughness}|${metalness}`;
   let m = MATS.get(key);
   if (!m) MATS.set(key, (m = new THREE.MeshStandardMaterial({ color, roughness, metalness })));
@@ -632,27 +951,116 @@ function lightPole(x: number, z: number, withLight: boolean): THREE.Group {
 
 // ---------------------------------------------------------------- carros
 
+/** Peça já posicionada, para fundir as do mesmo material numa malha só (uma draw call por material). */
+export function at(geo: THREE.BufferGeometry, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0): THREE.BufferGeometry {
+  return geo.applyMatrix4(new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)), new THREE.Vector3(1, 1, 1)));
+}
+
+/** Tubo (cilindro) de `a` até `b`. */
+export function tube(a: [number, number, number], b: [number, number, number], r: number, seg = 6): THREE.BufferGeometry {
+  const va = new THREE.Vector3(...a);
+  const d = new THREE.Vector3(...b).sub(va);
+  const geo = new THREE.CylinderGeometry(r, r, d.length(), seg);
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.clone().normalize());
+  return geo.applyMatrix4(new THREE.Matrix4().compose(va.addScaledVector(d, 0.5), q, new THREE.Vector3(1, 1, 1)));
+}
+
+/** Caixa afunilada: base e topo com meia-largura e trecho em z próprios (cabine, colunas). */
+function taper(bottom: [number, number, number, number], top: [number, number, number, number]): THREE.BufferGeometry {
+  const geo = new THREE.BoxGeometry(1, 1, 1);
+  const p = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < p.count; i++) {
+    const [hw, y, z0, z1] = p.getY(i) > 0 ? top : bottom;
+    p.setXYZ(i, Math.sign(p.getX(i)) * hw, y, p.getZ(i) < 0 ? z0 : z1);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Tom escuro da cor (frisos de porta, retrovisor, tampa lateral). */
+export const shade = (color: string, k = 0.55) => `#${new THREE.Color(color).multiplyScalar(k).getHexString()}`;
+
+const SHIELD = 'M4 4H96V60C96 88 74 104 50 112C26 104 4 88 4 60Z';
+const crestMats = new Map<TeamSide, THREE.MeshStandardMaterial>();
+
+/** Escudo A da torcida (o mesmo do Badge da UI) num decal: um material por torcida. */
+export function crestMaterial(team: TeamSide): THREE.MeshStandardMaterial {
+  let m = crestMats.get(team);
+  if (m) return m;
+  const t = TORCIDAS[team];
+  const [a, b] = t.cores;
+  const draw = (g: CanvasRenderingContext2D) => {
+    g.setTransform(1.28, 0, 0, 1.28, 0, 0);
+    g.clearRect(0, 0, 100, 116);
+    g.fillStyle = a;
+    g.fill(new Path2D(SHIELD));
+    g.fillStyle = b;
+    g.fillRect(4, 4, 92, 24);
+    g.fillStyle = a;
+    g.beginPath();
+    const star = [50, 9, 52, 14, 57.5, 14.3, 53.2, 17.6, 54.6, 23, 50, 20, 45.4, 23, 46.8, 17.6, 42.5, 14.3, 48, 14];
+    for (let i = 0; i < star.length; i += 2) g.lineTo(star[i]!, star[i + 1]!);
+    g.fill();
+    g.strokeStyle = b;
+    g.lineWidth = 4;
+    g.stroke(new Path2D(SHIELD));
+    g.fillStyle = inkOn(a);
+    g.font = "400 42px Anton, 'Arial Narrow', sans-serif";
+    g.textAlign = 'center';
+    g.fillText(initialsOf(t), 50, 82);
+  };
+  const tex = canvasTexture(128, 148, draw);
+  // A Anton pode não ter carregado ainda: redesenha quando chegar.
+  document.fonts
+    ?.load("400 42px Anton")
+    .then(() => {
+      const g = (tex.image as HTMLCanvasElement).getContext('2d');
+      if (!g) return;
+      draw(g);
+      tex.needsUpdate = true;
+    })
+    .catch(() => {});
+  m = new THREE.MeshStandardMaterial({ map: tex, alphaTest: 0.5, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -1 });
+  crestMats.set(team, m);
+  return m;
+}
+
 interface CarType {
   /** Altura da traseira, da linha de cintura e do bico. */
   rearH: number;
   belt: number;
   noseH: number;
-  /** Estufa (vidros): base traseira, topo traseiro, topo dianteiro, base dianteira (z, frente em +z). */
+  /** Estufa (vidros): base traseira, topo traseiro, topo dianteiro, base dianteira (z para um carro de 4,4 m, frente em +z). */
   glass: [number, number, number, number];
   roofH: number;
   lift: number;
 }
 
 const CAR_TYPES: CarType[] = [
+  // Hatch popular (o dirigível): traseira quase reta, cabine comprida.
+  { rearH: 0.88, belt: 0.9, noseH: 0.66, glass: [-1.82, -1.58, 0.65, 1.18], roofH: 1.44, lift: 0 },
   // Sedã: porta-malas e capô.
-  { rearH: 0.84, belt: 0.95, noseH: 0.72, glass: [-1.1, -0.6, 0.35, 1.0], roofH: 1.4, lift: 0 },
-  // Hatch: traseira quase reta.
-  { rearH: 0.9, belt: 0.95, noseH: 0.74, glass: [-1.95, -1.8, 0.3, 0.95], roofH: 1.42, lift: 0 },
+  { rearH: 0.84, belt: 0.92, noseH: 0.66, glass: [-1.15, -0.7, 0.35, 1.0], roofH: 1.4, lift: 0 },
   // SUV: mais alto, cabine comprida.
-  { rearH: 1.02, belt: 1.08, noseH: 0.88, glass: [-1.95, -1.88, 0.45, 1.05], roofH: 1.62, lift: 0.1 },
+  { rearH: 0.98, belt: 1.04, noseH: 0.8, glass: [-1.95, -1.86, 0.5, 1.1], roofH: 1.62, lift: 0.08 },
 ];
 
-const carGeoCache = new Map<string, { body: THREE.BufferGeometry; glass: THREE.BufferGeometry }>();
+interface CarGeos {
+  paint: THREE.BufferGeometry;
+  glass: THREE.BufferGeometry;
+  shade: THREE.BufferGeometry;
+  trim: THREE.BufferGeometry;
+  head: THREE.BufferGeometry;
+  tail: THREE.BufferGeometry;
+  tire: THREE.BufferGeometry;
+  hub: THREE.BufferGeometry;
+  bolt: THREE.BufferGeometry;
+  stripe: THREE.BufferGeometry;
+  /** Centro do escudo na porta da frente (y, z). */
+  crest: [number, number];
+}
+
+const carGeoCache = new Map<string, CarGeos>();
 
 /** Extrusão de um perfil lateral (x do perfil = comprimento, frente em +x) com o comprimento em Z do mundo. */
 function extrudeProfile(shape: THREE.Shape, width: number, bevel: number): THREE.BufferGeometry {
@@ -664,90 +1072,141 @@ function extrudeProfile(shape: THREE.Shape, width: number, bevel: number): THREE
   return mergeVertices(geo);
 }
 
-function carGeometries(type: number, hw: number, hd: number): { body: THREE.BufferGeometry; glass: THREE.BufferGeometry } {
+/** Geometria do carro por tipo e tamanho, já fundida por material (compartilhada por todos os carros iguais). */
+function carGeometries(type: number, hw: number, hd: number): CarGeos {
   const key = `${type}|${hw}|${hd}`;
   const cached = carGeoCache.get(key);
   if (cached) return cached;
   const t = CAR_TYPES[type] ?? CAR_TYPES[0]!;
+  const L = t.lift;
+  const k = hd / 2.2;
   const h = hd;
   const r = 0.42;
-  const wz = h - 0.85;
-  const y0 = 0.28 + t.lift;
-  // Carroceria: traseira, cintura, capô arredondado, bico; embaixo, os dois para-lamas.
+  const wz = hd - 0.87;
+  const y0 = 0.34 + L;
+  const belt = t.belt + L;
+  const roof = t.roofH + L;
+  // Lataria de baixo: traseira, cintura, capô caindo até o bico; embaixo, as duas caixas de roda.
   const s = new THREE.Shape();
   s.moveTo(-h, y0);
-  s.lineTo(-h, t.rearH);
-  s.quadraticCurveTo(-h, t.belt, -h + 0.3, t.belt);
-  s.lineTo(h - 0.55, t.belt - 0.04);
-  s.quadraticCurveTo(h, t.belt - 0.06, h, t.noseH);
+  s.lineTo(-h, t.rearH + L - 0.08);
+  s.quadraticCurveTo(-h, belt - 0.02, -h + 0.24, belt - 0.02);
+  s.lineTo(h - 1.0, belt);
+  s.lineTo(h - 0.16, t.noseH + L + 0.16);
+  s.quadraticCurveTo(h, t.noseH + L + 0.14, h, t.noseH + L);
   s.lineTo(h, y0);
   s.lineTo(wz + r, y0);
   s.absarc(wz, y0, r, 0, Math.PI, false);
   s.lineTo(-wz + r, y0);
   s.absarc(-wz, y0, r, 0, Math.PI, false);
   s.lineTo(-h, y0);
-  const body = extrudeProfile(s, hw * 2, 0.08);
-  // Estufa: trapézio de vidro um pouco mais estreito, com o teto na cor do carro por cima.
-  const [rb, rt, ft, fb] = t.glass;
-  const g = new THREE.Shape();
-  g.moveTo(rb, t.belt - 0.02);
-  g.lineTo(rt, t.roofH - 0.04);
-  g.lineTo(ft, t.roofH - 0.04);
-  g.lineTo(fb, t.belt - 0.04);
-  g.lineTo(rb, t.belt - 0.02);
-  const glass = extrudeProfile(g, hw * 1.72, 0.04);
-  const out = { body, glass };
+  const [rb, rt, ft, fb] = t.glass.map((z) => z * k) as [number, number, number, number];
+  const topHw = hw * 0.84;
+  // Coluna do meio (entre as portas) e o friso da porta da frente.
+  const zb = (rt + ft) / 2 + 0.04;
+  const zf = fb - 0.13;
+  const paint = [
+    extrudeProfile(s, hw * 2, 0.08),
+    // Teto na cor, por cima dos vidros.
+    taper([topHw + 0.02, roof - 0.04, rt - 0.04, ft + 0.04], [topHw - 0.03, roof + 0.03, rt + 0.02, ft - 0.04]),
+    taper([hw - 0.06, belt - 0.04, zb - 0.06, zb + 0.06], [topHw + 0.01, roof - 0.04, zb - 0.06, zb + 0.06]),
+  ];
+  const glass = taper([hw - 0.07, belt - 0.04, rb, fb], [topHw, roof - 0.04, rt, ft]);
+  // Onde o friso da porta começa: acima da caixa de roda, se cair nela.
+  const archTop = (z: number) => Math.max(y0, ...[-wz, wz].map((c) => (Math.abs(z - c) < r ? y0 + Math.sqrt(r * r - (z - c) ** 2) + 0.02 : y0)));
+  const shadeParts: THREE.BufferGeometry[] = [];
+  for (const zl of [zb, zf]) {
+    const yb = archTop(zl);
+    shadeParts.push(at(new THREE.BoxGeometry(hw * 2 + 0.012, belt - 0.02 - yb, 0.025), 0, (yb + belt - 0.02) / 2, zl));
+    shadeParts.push(at(new THREE.BoxGeometry(hw * 2 + 0.03, 0.035, 0.18), 0, belt - 0.13, zl - 0.2)); // maçaneta
+  }
+  for (const sx of [-1, 1]) shadeParts.push(at(new THREE.BoxGeometry(0.08, 0.08, 0.14), sx * (hw + 0.04), belt + 0.08, fb - 0.12)); // retrovisor
+  // Para-choques, pé escuro entre as rodas e grade.
+  const trim = [
+    at(new THREE.BoxGeometry(hw * 2 + 0.012, 0.1, 2 * (wz - r) - 0.04), 0, y0 + 0.05, 0),
+    at(new THREE.BoxGeometry(0.8, 0.1, 0.08), 0, t.noseH + L + 0.05, h + 0.01),
+  ];
+  const head: THREE.BufferGeometry[] = [];
+  const tail: THREE.BufferGeometry[] = [];
+  for (const sz of [-1, 1]) trim.push(at(new THREE.BoxGeometry(hw * 2 + 0.04, 0.14, 0.3), 0, y0 + 0.09, sz * (h - 0.06)));
+  for (const sx of [-1, 1]) {
+    head.push(at(new THREE.BoxGeometry(0.32, 0.13, 0.12), sx * (hw - 0.3), t.noseH + L + 0.07, h + 0.01));
+    tail.push(at(new THREE.BoxGeometry(0.3, 0.18, 0.06), sx * (hw - 0.35), t.rearH + L - 0.16, -h - 0.07));
+  }
+  // Rodas: pneu, calota cinza e 5 parafusos.
+  const tire: THREE.BufferGeometry[] = [];
+  const hub: THREE.BufferGeometry[] = [];
+  const bolt: THREE.BufferGeometry[] = [];
+  const wy = 0.32 + L * 0.5;
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const x = sx * (hw - 0.14);
+      const z = sz * wz;
+      tire.push(at(new THREE.CylinderGeometry(0.32, 0.32, 0.24, 14), x, wy, z, 0, 0, Math.PI / 2));
+      hub.push(at(new THREE.CylinderGeometry(0.2, 0.2, 0.26, 10), x, wy, z, 0, 0, Math.PI / 2));
+      for (let i = 0; i < 5; i++) {
+        const a = (i / 5) * Math.PI * 2;
+        bolt.push(at(new THREE.CylinderGeometry(0.03, 0.03, 0.28, 6), x, wy + Math.cos(a) * 0.12, z + Math.sin(a) * 0.12, 0, 0, Math.PI / 2));
+      }
+    }
+  }
+  // Faixa lateral da torcida, interrompida nas caixas de roda.
+  const sy = 0.63 + L;
+  const stripe = [
+    [-h + 0.06, -wz - 0.33],
+    [-wz + 0.33, wz - 0.33],
+    [wz + 0.33, h - 0.1],
+  ].map(([z0, z1]) => at(new THREE.BoxGeometry(hw * 2 + 0.02, 0.06, z1! - z0!), 0, sy, (z0! + z1!) / 2));
+  const out: CarGeos = {
+    paint: mergeGeometries(paint)!,
+    glass,
+    shade: mergeGeometries(shadeParts)!,
+    trim: mergeGeometries(trim)!,
+    head: mergeGeometries(head)!,
+    tail: mergeGeometries(tail)!,
+    tire: mergeGeometries(tire)!,
+    hub: mergeGeometries(hub)!,
+    bolt: mergeGeometries(bolt)!,
+    stripe: mergeGeometries(stripe)!,
+    crest: [0.67 + L, (zb + zf) / 2 - 0.05],
+  };
   carGeoCache.set(key, out);
   return out;
 }
 
 const HEADLIGHT_MAT = new THREE.MeshBasicMaterial({ color: 0xfff1c4 });
-const TAILLIGHT_MAT = new THREE.MeshBasicMaterial({ color: 0xc8102e });
+export const TAILLIGHT_MAT = new THREE.MeshBasicMaterial({ color: 0xe30613 });
+const CREST_CAR = new THREE.PlaneGeometry(0.28, 0.325);
 
-export function car(hw: number, hd: number, color: string, frontNorth: boolean, type: number): THREE.Group {
+/**
+ * Carro (frente em +z; `frontNorth` vira). Com `team`, é da torcida: faixa na cor secundária e o escudo nas
+ * duas portas da frente. Peças fundidas por material e geometria em cache: barato para muitos carros.
+ */
+export function car(hw: number, hd: number, color: string, frontNorth: boolean, type: number, team?: TeamSide): THREE.Group {
   const g = new THREE.Group();
-  const t = CAR_TYPES[type] ?? CAR_TYPES[0]!;
-  const paint = std(color, 0.3, 0.45);
   const geos = carGeometries(type, hw, hd);
-  const body = new THREE.Mesh(geos.body, paint);
-  body.castShadow = true;
-  body.receiveShadow = true;
-  g.add(body);
-  const glass = new THREE.Mesh(geos.glass, std(0x141c28, 0.08, 0.7));
-  glass.castShadow = true;
-  g.add(glass);
-  const [, rt, ft] = t.glass;
-  const roof = new THREE.Mesh(new THREE.BoxGeometry(hw * 1.78, 0.07, ft - rt + 0.12), paint);
-  roof.position.set(0, t.roofH, (rt + ft) / 2);
-  roof.castShadow = true;
-  g.add(roof);
-  // Para-choques, faróis e lanternas.
-  const trim = std(0x16181c, 0.7, 0.2);
-  for (const sz of [-1, 1]) {
-    const bumper = new THREE.Mesh(new THREE.BoxGeometry(hw * 2 + 0.04, 0.2, 0.16), trim);
-    bumper.position.set(0, 0.4 + t.lift, sz * (hd + 0.04));
-    g.add(bumper);
+  const add = (geo: THREE.BufferGeometry, m: THREE.Material, cast = true) => {
+    const mesh = new THREE.Mesh(geo, m);
+    mesh.castShadow = cast;
+    g.add(mesh);
+    return mesh;
+  };
+  add(geos.paint, pbr(std(color, 0.3, 0.45), 'paint')).receiveShadow = true;
+  add(geos.glass, pbr(std(0x22314a, 0.08, 0.7), 'glass'));
+  add(geos.shade, std(shade(color), 0.5, 0.3), false);
+  add(geos.trim, std(0x24262c, 0.7, 0.2));
+  add(geos.head, HEADLIGHT_MAT, false);
+  add(geos.tail, TAILLIGHT_MAT, false);
+  add(geos.tire, std(0x17191e, 0.9));
+  add(geos.hub, std(0x9aa1ab, 0.35, 0.8), false);
+  add(geos.bolt, std(0x5d6670, 0.5, 0.6), false);
+  if (team !== undefined) {
+    add(geos.stripe, std(TORCIDAS[team].cores[1], 0.4, 0.2), false);
+    const [cy, cz] = geos.crest;
     for (const sx of [-1, 1]) {
-      const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.12, 0.04), sz > 0 ? HEADLIGHT_MAT : TAILLIGHT_MAT);
-      lamp.position.set(sx * (hw - 0.32), (sz > 0 ? t.noseH : t.rearH) - 0.1, sz * (hd + 0.075));
-      g.add(lamp);
-    }
-  }
-  const wheelGeo = new THREE.CylinderGeometry(0.33, 0.33, 0.24, 16);
-  const hubGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.26, 10);
-  const wheelMat = std(0x111111, 0.9);
-  const hubMat = std(0xb8bec7, 0.35, 0.8);
-  for (const sx of [-1, 1]) {
-    for (const sz of [-1, 1]) {
-      const w = new THREE.Mesh(wheelGeo, wheelMat);
-      w.rotation.z = Math.PI / 2;
-      w.position.set(sx * (hw - 0.14), 0.33 + t.lift * 0.5, sz * (hd - 0.85));
-      w.castShadow = true;
-      g.add(w);
-      const hub = new THREE.Mesh(hubGeo, hubMat);
-      hub.rotation.z = Math.PI / 2;
-      hub.position.copy(w.position);
-      g.add(hub);
+      const c = add(CREST_CAR, crestMaterial(team), false);
+      c.position.set(sx * (hw + 0.012), cy, cz);
+      c.rotation.y = (sx * Math.PI) / 2;
     }
   }
   if (frontNorth) g.rotation.y = Math.PI;
@@ -1008,11 +1467,228 @@ function sedeDecor(area: { x: number; z: number }, team: TeamSide, side: -1 | 1)
 
 const TUBE_MAT = new THREE.MeshBasicMaterial({ color: 0xfff6e0 });
 
-/** Móveis da sede (a colisão vem do mapa). Comprimento ao longo de Z. */
-function movel(b: { hw: number; hd: number; h: number; movel?: 'sofa' | 'mesa' | 'engradados'; team?: TeamSide }): THREE.Group {
+/**
+ * Sede duplex (a colisão vem do mapa: paredes, laje, escadas, móveis): aqui fica o que é só de ver. Escudo pintado
+ * debaixo do vão, bandeirão, portão de enrolar, letreiro e faixa da sacada, treliças do telhado vazado, vagas,
+ * a cancela e o portão de membros (aberto para a própria torcida, fechado para as rivais).
+ */
+function duplexDecor(sd: SedeDef, team: TeamSide, mine: boolean): THREE.Group {
   const g = new THREE.Group();
-  const c1 = TORCIDAS[b.team ?? 0]?.cores[1] ?? '#cccccc';
-  if (b.movel === 'sofa') {
+  const t = TORCIDAS[team];
+  const lot = sd.duplex;
+  if (!t || !lot) return g;
+  const side = sd.side;
+  const L = duplexLayout(lot.hw * 2, lot.hd * 2);
+  const { floor: F, top } = DUPLEX;
+  const { galpao: G, vao, gate, ec } = L;
+  const [c0, c1] = t.cores;
+  const dark = c0 === '#111111' ? '#141518' : c0;
+  const P = (d: number, e: number) => duplexPoint(lot, side, d, e);
+  /** Giro de um plano vertical virado para -d (para o portão de membros). */
+  const toGate = -side * (Math.PI / 2);
+  const at = (o: THREE.Object3D, d: number, y: number, e: number, rotY = 0) => {
+    const p = P(d, e);
+    o.position.set(p.x, y, p.z);
+    o.rotation.y = rotY;
+    g.add(o);
+    return o;
+  };
+  const box = (w: number, h: number, dd: number, mat: THREE.Material, d: number, y: number, e: number) => at(new THREE.Mesh(new THREE.BoxGeometry(w, h, dd), mat), d, y, e, Math.PI / 2);
+  const centered = (c: CanvasRenderingContext2D, px: number, color: string) => {
+    c.fillStyle = color;
+    c.font = FONT(px);
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+  };
+
+  // Escudo da torcida pintado no chão, debaixo do vão (o topo virado para o fundo).
+  const cw = Math.min(vao.d1 - vao.d0, vao.e1 - vao.e0) * 0.75;
+  const crest = new THREE.Mesh(new THREE.PlaneGeometry(cw, cw * 1.16), crestMaterial(team));
+  const cp = P((vao.d0 + vao.d1) / 2, ec);
+  crest.rotation.set(-Math.PI / 2, 0, side * (Math.PI / 2));
+  crest.position.set(cp.x, 0.025, cp.z);
+  g.add(crest);
+  // Bandeirão: mastro no meio do escudo e a bandeira listrada lá em cima, à vista dos dois andares.
+  at(new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, F + 4, 8), std(0xc7ccd2, 0.4, 0.7)), (vao.d0 + vao.d1) / 2, (F + 4) / 2, ec);
+  const flag = textPlane(6, 3.4, [256, 146], (c, W, Hh) => stripes(c, W, Hh, dark, c1, 6));
+  (flag.material as THREE.MeshBasicMaterial).side = THREE.DoubleSide;
+  at(flag, (vao.d0 + vao.d1) / 2 + 3, F + 2.2, ec, toGate);
+
+  // Portão do galpão (de enrolar, aberto): o rolo em cima da abertura, por fora.
+  const roll = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, gate.e1 - gate.e0 + 0.4, 12), std(0x7a808b, 0.5, 0.6));
+  roll.rotation.x = Math.PI / 2;
+  at(roll, G.d0 - 0.5, F - 0.75, ec);
+
+  // Fachada: letreiro no alto, faixa do bairro no guarda-corpo, portas de vidro da sacada.
+  const sign = textPlane(18, 1.6, [1024, 92], (c, W, Hh) => {
+    c.fillStyle = dark;
+    c.fillRect(0, 0, W, Hh);
+    c.fillStyle = c1;
+    c.fillRect(0, Hh - 8, W, 8);
+    centered(c, 70, '#ffffff');
+    c.fillText(`SEDE · ${t.nome.toUpperCase()}`, W / 2, Hh / 2, W - 30);
+  });
+  at(sign, G.d0 - 0.05, top - 1.1, ec, toGate);
+  const bairro = CITY_SEDES[team]?.bairro ?? t.nome;
+  const faixa = textPlane(16, 1.8, [1024, 115], (c, W, Hh) => {
+    c.fillStyle = c1;
+    c.fillRect(0, 0, W, Hh);
+    centered(c, 84, inkOn(c1));
+    c.fillText(`${bairro.toUpperCase()} É NOSSA`, W / 2, Hh / 2 + 4, W - 30);
+  });
+  at(faixa, L.sacada.d0 - 0.08, F + 0.15, ec, toGate);
+  const glass = new THREE.MeshStandardMaterial({ color: 0x9fc0dc, roughness: 0.1, metalness: 0.3, transparent: true, opacity: 0.35 });
+  box(L.vidro.e1 - L.vidro.e0, 2.6, 0.06, glass, G.d0 + 0.3, F + 1.3, ec);
+
+  // Faixa pendurada na parede do fundo, de frente para quem entra.
+  const fundo = textPlane(14, 2.2, [1024, 160], (c, W, Hh) => {
+    c.fillStyle = dark;
+    c.fillRect(0, 0, W, Hh);
+    c.fillStyle = c1;
+    c.fillRect(0, 10, W, 8);
+    c.fillRect(0, Hh - 18, W, 8);
+    centered(c, 110, '#ffffff');
+    c.fillText(`${t.nome.toUpperCase()} · DESDE SEMPRE`, W / 2, Hh / 2 + 4, W - 40);
+  });
+  at(fundo, G.d1 - 0.65, 2.6, ec, toGate);
+  // Ateliê: faixa aberta no chão e latas de tinta.
+  const atelie = textPlane(7, 2, [512, 146], (c, W, Hh) => {
+    c.fillStyle = c0;
+    c.fillRect(0, 0, W, Hh);
+    centered(c, 100, inkOn(c0));
+    c.fillText(t.nome.toUpperCase(), W / 2, Hh / 2 + 4, W - 20);
+  });
+  atelie.rotation.x = -Math.PI / 2;
+  const ap = P((G.d0 + L.atelie.d1) / 2, G.e0 + 5);
+  atelie.position.set(ap.x, F + 0.02, ap.z);
+  g.add(atelie);
+  for (const [k, col] of [[-2, c1], [0, '#ffffff'], [2, c0]] as const) at(new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.4, 10), std(col, 0.5, 0.2)), (G.d0 + L.atelie.d1) / 2 + k, F + 0.2, G.e0 + 8);
+
+  // Treliças do telhado vazado (a câmera continua vendo de cima) e lâmpadas.
+  const steel = std(0x2b2f36, 0.6, 0.6);
+  for (let d = G.d0 + 4; d < G.d1 - 1; d += 6) box(G.e1 - G.e0, 0.3, 0.18, steel, d, top - 0.15, ec);
+  at(new THREE.Mesh(new THREE.BoxGeometry(G.d1 - G.d0, 0.3, 0.2), steel), (G.d0 + G.d1) / 2, top - 0.15, ec);
+  for (let d = G.d0 + 5; d < G.d1 - 2; d += 8) for (const e of [G.e0 + 7, G.e1 - 7]) box(0.14, 0.08, 1.6, TUBE_MAT, d, F - 0.35, e);
+  const warm = new THREE.PointLight(0xffe4b8, 60, 34, 1.4);
+  const wp = P((G.d0 + G.d1) / 2, ec);
+  warm.position.set(wp.x, F - 0.8, wp.z);
+  g.add(warm);
+  const glow = new THREE.PointLight(new THREE.Color(c1), 30, 26, 1.4);
+  glow.position.set(wp.x, top - 1, wp.z);
+  g.add(glow);
+
+  // Estacionamento: linhas das vagas, "SÓ MEMBROS" no corredor.
+  const line = new THREE.MeshBasicMaterial({ color: 0xe9edf3 });
+  for (let d = 7; d <= L.patio.d0 - 1; d += 2.8)
+    for (const e of [3.8, lot.hd * 2 - 3.8]) {
+      const l = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 5), line);
+      l.rotation.x = -Math.PI / 2;
+      const p = P(d, e);
+      l.position.set(p.x, 0.02, p.z);
+      g.add(l);
+    }
+  const membros = textPlane(10, 2, [512, 102], (c, W, Hh) => {
+    centered(c, 90, '#f2c94c');
+    c.fillText('SÓ MEMBROS', W / 2, Hh / 2 + 4);
+  }, true);
+  membros.rotation.set(-Math.PI / 2, 0, side * (Math.PI / 2));
+  const mp = P(Math.min(14, L.patio.d0 - 6), ec);
+  membros.position.set(mp.x, 0.025, mp.z);
+  g.add(membros);
+
+  // Portão de membros (grade listrada de correr) e a cancela da guarita: abertos para a própria torcida.
+  const listra = textPlane(10, 2.4, [256, 64], (c, W, Hh) => {
+    for (let i = 0; i < 14; i++) {
+      c.fillStyle = i % 2 ? '#141821' : '#f2c94c';
+      c.fillRect((i * W) / 14, 0, W / 14 + 1, Hh);
+    }
+  });
+  (listra.material as THREE.MeshBasicMaterial).side = THREE.DoubleSide;
+  // Aberto: correu para trás do muro (ao lado da abertura, por dentro).
+  at(listra, 0.9, 1.2, mine ? gate.e1 + 5.2 : ec, toGate);
+  const post = std(0xe9e4d8, 0.6, 0);
+  box(0.4, 1.1, 0.4, post, 4.5, 0.55, gate.e0 + 0.4);
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, gate.e1 - gate.e0 - 0.8), std(0xe30613, 0.5, 0));
+  const armPivot = new THREE.Group();
+  const pp = P(4.5, gate.e0 + 0.4);
+  armPivot.position.set(pp.x, 1.05, pp.z);
+  arm.position.z = -(gate.e1 - gate.e0 - 0.8) / 2; // do poste para o sul (e crescente = -z)
+  armPivot.add(arm);
+  armPivot.rotation.x = mine ? 1.35 : 0; // cancela erguida para quem é da casa
+  g.add(armPivot);
+  // Leitor e janela da guarita.
+  box(2.6, 1, 0.06, glass, 5.03, 1.8, ec - 8.25);
+  return g;
+}
+
+/** Móveis da sede (a colisão vem do mapa). Desenhados com o comprimento ao longo de Z; peça comprida em X gira. */
+function movel(box: Pick<Box, 'hw' | 'hd' | 'h' | 'movel' | 'team'>): THREE.Group {
+  if (box.hw > box.hd && box.movel !== 'mesa' && box.movel !== 'engradados') {
+    const g = movel({ ...box, hw: box.hd, hd: box.hw });
+    g.rotation.y = Math.PI / 2;
+    const outer = new THREE.Group();
+    outer.add(g);
+    return outer;
+  }
+  const b = box;
+  const g = new THREE.Group();
+  const [c0, c1] = TORCIDAS[b.team ?? 0]?.cores ?? ['#777777', '#cccccc'];
+  const wood = std(0x6b4f33, 0.7, 0);
+  const piece = (w: number, h: number, d: number, mat: THREE.Material, x = 0, y = h / 2, z = 0) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z);
+    g.add(m);
+    return m;
+  };
+  if (b.movel === 'balcao') {
+    // Balcão do bar: chapa da torcida, tampo de madeira e garrafas.
+    const front = new THREE.Mesh(wallBox(b.hw * 2, b.h, b.hd * 2, 3), corrugatedMat(b.team ?? 0));
+    front.position.y = b.h / 2;
+    g.add(front);
+    piece(b.hw * 2 + 0.15, 0.06, b.hd * 2 + 0.15, wood, 0, b.h + 0.03);
+    for (let z = -b.hd + 0.4; z < b.hd - 0.2; z += 0.9) piece(0.08, 0.28, 0.08, std(0x2f6b3b, 0.2, 0.3), 0, b.h + 0.2, z);
+  } else if (b.movel === 'sinuca') {
+    piece(b.hw * 2, 0.16, b.hd * 2, wood, 0, b.h - 0.08);
+    piece(b.hw * 2 - 0.3, 0.02, b.hd * 2 - 0.3, std(0x2e7d4f, 0.9, 0), 0, b.h + 0.01);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) piece(0.14, b.h - 0.16, 0.14, wood, sx * (b.hw - 0.2), (b.h - 0.16) / 2, sz * (b.hd - 0.2));
+  } else if (b.movel === 'bateria') {
+    // Surdos, caixas e repiques espalhados na área.
+    const shell = std(c1, 0.5, 0.3);
+    const skin = std(0xeeeae0, 0.8, 0);
+    let i = 0;
+    for (let x = -b.hw + 0.6; x <= b.hw - 0.5; x += 1.3)
+      for (let z = -b.hd + 0.6; z <= b.hd - 0.5; z += 1.5, i++) {
+        const r = i % 3 === 0 ? 0.45 : 0.3;
+        const h = i % 3 === 0 ? 0.75 : 0.4;
+        const ox = x + (i % 2) * 0.3;
+        const drum = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 14), shell);
+        drum.position.set(ox, h / 2, z);
+        const top = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.96, r * 0.96, 0.02, 14), skin);
+        top.position.set(ox, h + 0.01, z);
+        g.add(drum, top);
+      }
+  } else if (b.movel === 'prateleira') {
+    // Estante de bandeiras enroladas, nas cores da torcida.
+    const frame = std(0x7a5a3a, 0.8, 0);
+    for (const y of [0.05, 1.05, 2.1]) piece(b.hw * 2, 0.08, b.hd * 2, frame, 0, y);
+    for (const z of [-b.hd + 0.05, b.hd - 0.05]) piece(b.hw * 2, b.h, 0.08, frame, 0, b.h / 2, z);
+    const mats = [std(c0, 0.8, 0), std(c1, 0.8, 0), std(0xf2f2f2, 0.8, 0)];
+    let i = 0;
+    for (const y of [0.35, 1.35])
+      for (let z = -b.hd + 0.5; z < b.hd - 0.3; z += 0.75, i++) {
+        const roll = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, b.hw * 1.8, 10), mats[i % 3]!);
+        roll.rotation.z = Math.PI / 2;
+        roll.position.set(0, y, z);
+        g.add(roll);
+      }
+  } else if (b.movel === 'tv') {
+    piece(b.hw * 2, 0.6, b.hd * 2, std(0x2b2f36, 0.6, 0.2), 0, 0.3);
+    piece(b.hw * 0.6, b.h - 0.7, b.hd * 2 + 0.02, std(0x0b0d12, 0.2, 0.5), 0, 0.7 + (b.h - 0.7) / 2);
+  } else if (b.movel === 'armario') {
+    // Armários do vestiário: portas alternando cinza e a cor da torcida.
+    const n = Math.max(1, Math.round((b.hd * 2) / 0.9));
+    for (let i = 0; i < n; i++) piece(b.hw * 2, b.h, (b.hd * 2) / n - 0.04, std(i % 2 ? c0 : 0x8d99ae, 0.5, 0.4), 0, b.h / 2, -b.hd + ((i + 0.5) * b.hd * 2) / n);
+  } else if (b.movel === 'sofa') {
     // Sofá velho de couro marrom.
     const leather = std(0x5a3a28, 0.8, 0.05);
     const seat = new THREE.Mesh(new THREE.BoxGeometry(b.hw * 2, 0.42, b.hd * 2), leather);
@@ -1339,15 +2015,14 @@ function casa(b: { hw: number; hd: number; h: number; color: string }, rnd: () =
 
 // ---------------------------------------------------------------- muro da borda da cidade
 
-/** Muro rebocado e desbotado: reboco caído mostrando tijolo, mancha de chuva, rodapé sujo e pichação. Quadro de 8 m. */
-function muroMat(): THREE.MeshStandardMaterial {
-  const key = 'muro-borda';
+/** Muro rebocado e desbotado (6 variações): reboco caído mostrando tijolo, mancha de chuva, rodapé sujo, pichação e, em parte delas, letreiro pintado. Quadro de 8 × 6 m. */
+function muroMat(v: number, H = 384): THREE.MeshStandardMaterial {
+  const key = `muro-borda-${v}`;
   let m = MATS.get(key);
   if (m) return m;
-  const r = { seed: 4242 };
+  const r = { seed: 4242 + v * 977 };
   const rnd = () => nextRandom(r);
   const W = 512;
-  const H = 208;
   const tex = canvasTexture(W, H, (g) => {
     g.fillStyle = '#c9bfa8';
     g.fillRect(0, 0, W, H);
@@ -1366,7 +2041,7 @@ function muroMat(): THREE.MeshStandardMaterial {
     // Reboco caído: tijolo à mostra.
     for (let k = 0; k < 3; k++) {
       const px = 40 + rnd() * (W - 160);
-      const py = 30 + rnd() * (H - 110);
+      const py = 30 + rnd() * (H - 140);
       const pw = 50 + rnd() * 70;
       const ph = 30 + rnd() * 40;
       g.save();
@@ -1396,7 +2071,7 @@ function muroMat(): THREE.MeshStandardMaterial {
       g.strokeStyle = ['#1b1b1b', '#2b59c3', '#c1121f'][Math.floor(rnd() * 3)]!;
       g.lineWidth = 5;
       let x = 260 * k + 30 + rnd() * 80;
-      const y0 = 70 + rnd() * 50;
+      const y0 = H - 150 + rnd() * 60;
       g.beginPath();
       g.moveTo(x, y0);
       for (let i = 0; i < 9; i++) {
@@ -1405,6 +2080,24 @@ function muroMat(): THREE.MeshStandardMaterial {
       }
       g.stroke();
     }
+    // Letreiro pintado à mão em parte dos trechos (anúncio de bairro, genérico).
+    const SIGNS: [string, string, string][] = [['ALUGA-SE', '#1b1b1b', ''], ['DISK GÁS', '#c1121f', '#f2e8cf'], ['PROIBIDO JOGAR LIXO', '#1b1b1b', ''], ['BAILE SÁBADO', '#2b59c3', '#f2c94c']];
+    const sign = SIGNS[v % 6];
+    if (sign) {
+      const [text, ink, bg] = sign;
+      g.font = "900 46px 'Arial Black', Impact, sans-serif";
+      const tw = Math.min(W - 80, g.measureText(text).width);
+      const x = (W - tw) / 2;
+      const y = 70 + rnd() * 40;
+      if (bg) {
+        g.fillStyle = bg;
+        g.fillRect(x - 16, y - 44, tw + 32, 62);
+      }
+      g.fillStyle = ink;
+      g.globalAlpha = 0.85;
+      g.fillText(text, x, y, W - 80);
+      g.globalAlpha = 1;
+    }
   });
   tex.wrapS = THREE.RepeatWrapping;
   tex.anisotropy = 4;
@@ -1412,25 +2105,67 @@ function muroMat(): THREE.MeshStandardMaterial {
   return m;
 }
 
-/** Muro nas bordas norte, oeste e leste da cidade (o sul é o mar). Só visual: o limite já é do sim. */
+/**
+ * Muro nas bordas sul, oeste e leste da cidade (o norte é o mar). Só visual: o limite já é do sim.
+ * Trechos de 8 m com 6 texturas sorteadas (sem a mesma pichação em fila), pilares a cada 4 m e
+ * concertina em cima, presa em suportes.
+ */
 function borderWalls(map: GameMap): THREE.Group {
   const g = new THREE.Group();
-  const H = 3.2;
-  const T = 0.7;
+  const H = 6;
+  const T = 0.5;
+  const SEG = 8;
   const W = map.halfW;
   const D = map.halfD;
   const cap = std(0x8f877a, 0.9, 0);
-  const wall = (x: number, z: number, w: number, d: number) => {
-    const m = new THREE.Mesh(wallBox(w, H, d, 8), muroMat());
-    m.position.set(x, H / 2, z);
-    m.castShadow = true;
+  const pillarMat = std(0xb3a993, 0.9, 0);
+  const steel = std(0x4a4f57, 0.5, 0.6);
+  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, shadow = true) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    m.castShadow = shadow;
     m.receiveShadow = true;
     g.add(m);
-    const top = new THREE.Mesh(new THREE.BoxGeometry(w + 0.2, 0.18, d + 0.2), cap);
-    top.position.set(x, H + 0.09, z);
-    g.add(top);
   };
-  wall(0, -D - T / 2, 2 * W + 2 * T, T);
-  for (const s of [-1, 1]) wall(s * (W + T / 2), 0, T, 2 * D);
+  const coil: number[] = [];
+  let seg = 0;
+  let last = -1;
+  /** Um muro reto de `a` até `b` ao longo de x (alongX) ou de z, na linha `c` do outro eixo. */
+  const run = (a: number, b: number, c: number, alongX: boolean) => {
+    const at = (u: number, y: number, v = 0): [number, number, number] => (alongX ? [u, y, c + v] : [c + v, y, u]);
+    for (let u = a; u < b - 0.01; u += SEG) {
+      const len = Math.min(SEG, b - u);
+      let v = (seg++ * 7 + 3) % 6;
+      if (v === last) v = (v + 1) % 6;
+      last = v;
+      const [x, , z] = at(u + len / 2, 0);
+      add(wallBox(alongX ? len : T, H, alongX ? T : len, SEG), muroMat(v), x, H / 2, z);
+      add(new THREE.BoxGeometry(alongX ? len + 0.1 : T + 0.2, 0.2, alongX ? T + 0.2 : len + 0.1), cap, x, H + 0.1, z, false);
+    }
+    for (let u = a; u <= b + 0.01; u += SEG / 2) {
+      const [x, , z] = at(u, 0);
+      add(new THREE.BoxGeometry(alongX ? 0.45 : T + 0.3, H + 0.3, alongX ? T + 0.3 : 0.45), pillarMat, x, (H + 0.3) / 2, z);
+      // Suporte da concertina: haste fina acima do pilar.
+      const [sx, , sz] = at(u, 0);
+      add(new THREE.BoxGeometry(0.06, 0.9, 0.06), steel, sx, H + 0.75, sz, false);
+    }
+    // Concertina: espiral de arame em cima do muro (linhas, um draw call para tudo).
+    const R = 0.32;
+    const pitch = 0.35;
+    const steps = Math.ceil((b - a) / pitch) * 6;
+    let prev = at(a, H + 0.6 + R, 0);
+    for (let i = 1; i <= steps; i++) {
+      const t = (i / 6) * Math.PI * 2;
+      const u = a + (i / 6) * pitch;
+      const p = at(u + Math.sin(t) * 0.05, H + 0.6 + Math.cos(t) * R, Math.sin(t) * R);
+      coil.push(...prev, ...p);
+      prev = p;
+    }
+  };
+  run(-W - T, W + T, -D - T / 2, true);
+  for (const s of [-1, 1]) run(-D - T, D, s * (W + T / 2), false);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(coil, 3));
+  g.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x9aa0a8 })));
   return g;
 }

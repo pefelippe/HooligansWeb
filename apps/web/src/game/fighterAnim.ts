@@ -24,12 +24,68 @@ export interface AnimPick {
   /** Tempo fixo no clipe (s). Ausente: toca em loop no relógio, com `speed`. */
   time?: number;
   speed: number;
-  /** Perna por cima do clipe: chute e voadora não têm clipe próprio. */
+  /** Perna por cima do clipe (chute e voadora não têm clipe próprio): coxa subindo, 0..1. */
   kick?: number;
+  /** Joelho do chute dobrado (recolher), 0..1; 0 = perna esticada no golpe. */
+  knee?: number;
   /** Pulo: joelho direito para cima, esquerdo dobrado e antebraços levemente flexionados (0..1). */
   tuck?: number;
   /** Tronco jogado para trás (o bloqueio segurou um golpe), 0..1. */
   recoil?: number;
+  /** Locomoção misturada (parado/andar/trotar/correr) pela velocidade. Sem `upper`, vale para o corpo todo. */
+  loco?: { speed: number; running: boolean };
+  /** `clip` só no tronco; as pernas seguem `loco` (soco, mira e bloqueio andando). */
+  upper?: boolean;
+}
+
+/** Ajustes procedurais por cima do clipe (radianos), calculados pelo boneco a cada quadro. */
+export interface Motion {
+  /** Pernas giradas para o lado do passo (mirando ou travado no alvo, o tronco continua no alvo). */
+  legYaw?: number;
+  /** Andando de costas: o ciclo de passos toca ao contrário. */
+  reverse?: boolean;
+  /** Tronco inclinado para dentro da curva (positivo: para a direita do boneco). */
+  lean?: number;
+  /** Tronco para a frente na arrancada, para trás na freada. */
+  pitch?: number;
+  /** Cabeça virada para o inimigo mais perto. */
+  look?: number;
+  /** Tranco do golpe recebido, na direção do empurrão (espaço do boneco: x lado, z frente). */
+  flinch?: { x: number; z: number };
+}
+
+export const LOCO_CLIPS = ['Idle_Loop', 'Walk_Loop', 'Jog_Fwd_Loop', 'Sprint_Loop'] as const;
+/** Velocidade (m/s) em que cada clipe de passo toca em 1x sem o pé patinar. */
+const LOCO_SPEED: Record<string, number> = { Walk_Loop: 1.5, Jog_Fwd_Loop: 3.6, Sprint_Loop: 6.5 };
+const LOCO_DUR: Record<string, number> = { Walk_Loop: 1.333, Jog_Fwd_Loop: 0.933, Sprint_Loop: 0.667 };
+
+const smooth = (a: number, b: number, x: number) => {
+  const k = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return k * k * (3 - 2 * k);
+};
+
+/**
+ * Pesos de parado/andar/trotar/correr (somam 1) e a cadência do passo (ciclos/s). As faixas se
+ * sobrepõem para a troca ser contínua; correr só entra com o sprint ligado.
+ */
+export function locoMix(speed: number, running: boolean): { w: Record<string, number>; rate: number } {
+  const move = smooth(0.15, 0.6, speed);
+  const jog = smooth(2, 3.2, speed);
+  const sprint = running ? smooth(3.2, 5, speed) : 0;
+  const w: Record<string, number> = {
+    Idle_Loop: 1 - move,
+    Walk_Loop: move * (1 - jog),
+    Jog_Fwd_Loop: move * jog * (1 - sprint),
+    Sprint_Loop: move * jog * sprint,
+  };
+  let rate = 0;
+  let sum = 0;
+  for (const c of ['Walk_Loop', 'Jog_Fwd_Loop', 'Sprint_Loop']) {
+    const wi = w[c]!;
+    rate += (wi * Math.max(0.5, speed / LOCO_SPEED[c]!)) / LOCO_DUR[c]!;
+    sum += wi;
+  }
+  return { w, rate: sum > 0 ? rate / sum : 0 };
 }
 
 type Snap = Pick<FighterSnapshot, 'state' | 'stateTick' | 'stateDuration' | 'airborne' | 'running' | 'dodgeKind' | 'traverse'> & Partial<Pick<FighterSnapshot, 'aiming'>>;
@@ -86,8 +142,36 @@ export function recoil(tick: number, duration: number): number {
 
 const prog = (t: number, d: number) => Math.min(1, t / Math.max(1, d));
 
+const ease = (k: number) => k * k * (3 - 2 * k);
+
+/**
+ * Chute em quatro tempos: recolhe (coxa sobe com o joelho dobrado), estica no ativo, recolhe de novo
+ * e desce. `kick` = coxa (0..1), `knee` = joelho dobrado (0..1).
+ */
+export function kickPose(def: MoveDef, t: number): { kick: number; knee: number } {
+  if (t <= def.startup) {
+    const k = prog(t, def.startup);
+    if (k < 0.6) {
+      const c = ease(k / 0.6);
+      return { kick: 0.85 * c, knee: c };
+    }
+    const e = ease((k - 0.6) / 0.4);
+    return { kick: 0.85 + 0.15 * e, knee: 1 - e };
+  }
+  if (t <= def.startup + def.active) return { kick: 1, knee: 0 };
+  const k = prog(t - def.startup - def.active, def.recovery);
+  if (k < 0.35) {
+    const e = ease(k / 0.35);
+    return { kick: 1 - 0.15 * e, knee: e };
+  }
+  const e = ease((k - 0.35) / 0.65);
+  return { kick: 0.85 * (1 - e), knee: 1 - e };
+}
+
 export function pickAnim(f: Snap, def: MoveDef | undefined, speed: number, clips: (name: string) => ClipInfo): AnimPick {
   const t = f.stateTick;
+  // Andando: o clipe fica no tronco e as pernas continuam o passo. Parado, o corpo todo faz o clipe.
+  const walking: Partial<AnimPick> = speed >= 0.3 ? { upper: true, loco: { speed, running: !!f.running } } : {};
   const at = (clip: string, k: number): AnimPick => ({ clip, time: clips(clip).duration * Math.min(1, Math.max(0, k)), speed: 1 });
   // Do fim do knockdown ao fim do getup: só a parte do clipe em que o corpo sobe (antes ele está parado no chão).
   const layToIdle = (tick: number): AnimPick => {
@@ -107,17 +191,27 @@ export function pickAnim(f: Snap, def: MoveDef | undefined, speed: number, clips
       }
       const clip = attackClip(def);
       if (def.multiHit && def.kind === 'special') {
-        // Socos alternados: jab/direto a cada segmento do multi-hit.
+        // Combo (R): um clipe por golpe da sequência. Mãos vazias: jab/direto e o último é chute.
         const seg = Math.max(0, Math.floor((t - def.startup - 1) / def.multiHit.interval));
-        const c = seg % 2 ? 'Punch_Cross' : 'Punch_Jab';
+        const last = Math.floor((def.active - 1) / def.multiHit.interval);
+        const unarmed = /^(punhos|soqueira)./.test(def.id);
+        if (unarmed && seg === last && t > def.startup) {
+          const segStart = def.startup + 1 + seg * def.multiHit.interval;
+          const local = { ...def, startup: Math.max(1, Math.round(def.multiHit.interval * 0.6)), active: 2, recovery: def.recovery };
+          return { clip: 'Idle_Loop', time: clips('Idle_Loop').duration * 0.5, speed: 1, ...kickPose(local, t - segStart + local.startup) };
+        }
+        const ARMED = ['Sword_Regular_A', 'Sword_Regular_B', 'Sword_Regular_C', 'Sword_Attack'];
+        const c = unarmed ? (seg % 2 ? 'Punch_Cross' : 'Punch_Jab') : def.id.startsWith('taco') ? 'Sword_Heavy_Combo' : ARMED[seg % ARMED.length]!;
         const inSeg = t <= def.startup ? 0 : ((t - def.startup - 1) % def.multiHit.interval) / def.multiHit.interval;
         return { clip: c, time: clips(c).impact * (t <= def.startup ? prog(t, def.startup) : 0.4 + 0.6 * Math.sin(inSeg * Math.PI)), speed: 1 };
       }
-      const pick: AnimPick = { clip, time: attackTime(def, t, clips(clip)), speed: 1 };
+      const pick: AnimPick = { clip, time: attackTime(def, t, clips(clip)), speed: 1, ...walking };
       if (def.kind === 'kick' || def.id === 'voadora') {
         // Perna sobe no startup, fica esticada no active e volta no recovery.
         pick.time = clips(clip).duration * 0.5;
-        pick.kick = t <= def.startup ? prog(t, def.startup) : t <= def.startup + def.active ? 1 : 1 - prog(t - def.startup - def.active, def.recovery);
+        delete pick.upper;
+        delete pick.loco;
+        Object.assign(pick, kickPose(def, t));
       }
       return pick;
     }
@@ -125,10 +219,10 @@ export function pickAnim(f: Snap, def: MoveDef | undefined, speed: number, clips
       // Telegraph: o braço vai puxando para trás nos primeiros ticks e segura ali até soltar.
       const clip = def ? attackClip(def) : 'Sword_Attack';
       const k = prog(t, CHARGE_WINDUP);
-      return { clip, time: clips(clip).impact * CHARGE_POSE * k * (2 - k), speed: 1 };
+      return { clip, time: clips(clip).impact * CHARGE_POSE * k * (2 - k), speed: 1, ...walking };
     }
     case 'block':
-      return at('Sword_Block', 0.45);
+      return { ...at('Sword_Block', 0.45), ...walking };
     case 'blockstun':
       return { ...at('Sword_Block', 0.45), recoil: recoil(t, f.stateDuration) };
     case 'dodge':
@@ -161,9 +255,9 @@ export function pickAnim(f: Snap, def: MoveDef | undefined, speed: number, clips
     case 'getup':
       return layToIdle(KD_RISE + t);
     case 'shout':
-      return { clip: 'Spell_Simple_Shoot', speed: 1 };
+      return { clip: 'Spell_Simple_Shoot', speed: 1, ...walking };
     case 'healing':
-      return { clip: 'Consume', speed: 1 };
+      return { clip: 'Consume', speed: 1, ...walking };
     case 'reviving':
       return { clip: 'Fixing_Kneeling', speed: 1 };
     default:
@@ -173,10 +267,12 @@ export function pickAnim(f: Snap, def: MoveDef | undefined, speed: number, clips
   // No ar: em pé com o joelho para cima (os clipes de pulo agacham ou abrem os braços).
   if (f.airborne) return { clip: 'Idle_Loop', speed: 1, tuck: 1 };
   // Mirando parado: braço estendido (quadro do disparo). Andando mirando, as pernas seguem a locomoção.
-  if (f.aiming && speed < 0.3) return { clip: 'Pistol_Shoot', time: clips('Pistol_Shoot').impact, speed: 1 };
-  // Locomoção: velocidade do clipe acompanha a do boneco para o pé não patinar.
-  if (speed < 0.3) return { clip: 'Idle_Loop', speed: 1 };
-  if (f.running) return { clip: 'Sprint_Loop', speed: Math.max(0.6, speed / 6.5) };
-  if (speed > 2.6) return { clip: 'Jog_Fwd_Loop', speed: Math.max(0.6, speed / 3.6) };
-  return { clip: 'Walk_Loop', speed: Math.max(0.5, speed / 1.5) };
+  // Mirando: braço estendido (quadro do disparo); andando, as pernas seguem a locomoção.
+  if (f.aiming) return { clip: 'Pistol_Shoot', time: clips('Pistol_Shoot').impact, speed: 1, ...walking };
+  // Locomoção: andar/trotar/correr misturados, com a cadência acompanhando a velocidade (o pé não patina).
+  const loco = { speed, running: !!f.running };
+  if (speed < 0.3) return { clip: 'Idle_Loop', speed: 1, loco };
+  if (f.running) return { clip: 'Sprint_Loop', speed: Math.max(0.6, speed / 6.5), loco };
+  if (speed > 2.6) return { clip: 'Jog_Fwd_Loop', speed: Math.max(0.6, speed / 3.6), loco };
+  return { clip: 'Walk_Loop', speed: Math.max(0.5, speed / 1.5), loco };
 }

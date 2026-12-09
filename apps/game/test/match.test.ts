@@ -1,4 +1,4 @@
-import { Buttons, DEFAULT_VISUAL, scoreToWinFor, type ServerMessage } from '@torcidas/shared';
+import { Buttons, DEFAULT_VISUAL, MATCH, scoreToWinFor, type ServerMessage } from '@torcidas/shared';
 import { describe, expect, it } from 'vitest';
 import { GameMatch, RECONNECT_TICKS, SESSION_MIN_TICKS, SESSION_WIN_TICKS, type SessionReport } from '../src/match';
 
@@ -109,7 +109,7 @@ describe('cidade sem fim: sessões', () => {
     const end = inbox.find((x) => x.t === 'matchEnd');
     expect(end && end.t === 'matchEnd' && end.result.session).toBe(true);
     expect(m.state.roster.ana).toBeUndefined();
-    expect(m.bots(0)).toBe(10);
+    expect(m.bots(0)).toBe(MATCH.teamSize);
     m.quit('ana');
     expect(reports).toHaveLength(1);
   });

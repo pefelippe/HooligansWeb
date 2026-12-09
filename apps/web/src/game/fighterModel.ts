@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
-import type { AnimPick, ClipInfo } from './fighterAnim';
+import { AnimDriver } from './animDriver';
+import type { AnimPick, ClipInfo, Motion } from './fighterAnim';
 import type { CharacterVisual } from '@torcidas/shared';
 import { smoothOutlineNormals, toonShader } from './toon';
 
@@ -535,19 +536,11 @@ const _r = new THREE.Quaternion();
 const _x = new THREE.Vector3();
 
 /** Cópia de cada clipe (compartilhada como os originais) para o mixer fazer fade de um clipe para ele mesmo. */
-const altClips = new WeakMap<THREE.AnimationClip, THREE.AnimationClip>();
-function altOf(clip: THREE.AnimationClip): THREE.AnimationClip {
-  let alt = altClips.get(clip);
-  if (!alt) altClips.set(clip, (alt = clip.clone()));
-  return alt;
-}
-
 export class SkinnedFighter {
   readonly object: THREE.Object3D;
   private readonly mixer: THREE.AnimationMixer;
   private readonly asset: FighterAsset;
-  private current: THREE.AnimationAction | null = null;
-  private readonly thighR: THREE.Object3D | undefined;
+  private readonly driver: AnimDriver;
   /** Ossos da pose de pulo: [osso, ângulo em torno do X do modelo com tuck = 1]. */
   private readonly tuckBones: [THREE.Object3D, number][];
   private readonly hipTilt: THREE.Object3D | undefined;
@@ -608,7 +601,9 @@ export class SkinnedFighter {
     }
     this.object.scale.set(width, 1, width);
     this.mixer = new THREE.AnimationMixer(this.object);
-    this.thighR = this.object.getObjectByName('thigh_r');
+    const bones = new Map<string, THREE.Object3D>();
+    this.object.traverse((o) => bones.set(o.name, o));
+    this.driver = new AnimDriver(this.mixer, this.asset.clips, this.object, (n) => bones.get(n));
     // Ordem pai → filho: a canela gira depois da coxa já girada.
     const tuck: [string, number][] = [['thigh_r', -1.5], ['calf_r', 1.7], ['thigh_l', -0.5], ['calf_l', 0.9], ['lowerarm_l', -0.7], ['lowerarm_r', -0.7]];
     this.tuckBones = tuck.flatMap(([n, a]) => {
@@ -661,37 +656,12 @@ export class SkinnedFighter {
     return this.asset.info.get(name) ?? { duration: 1, impact: 0.4 };
   }
 
-  apply(pick: AnimPick, dt: number): void {
+  apply(pick: AnimPick, dt: number, motion?: Motion): void {
     // O mixer só reescreve o osso quando o valor do clipe muda: com o tempo parado, o ajuste do
     // quadro anterior ficaria acumulando. Desfaz antes de atualizar.
-    for (const [bone, q] of this.overridden) bone.quaternion.copy(q);
+    for (let i = this.overridden.length - 1; i >= 0; i--) this.overridden[i]![0].quaternion.copy(this.overridden[i]![1]);
     this.overridden.length = 0;
-    const clip = this.asset.clips.get(pick.clip);
-    if (clip) {
-      // O mesmo clipe recomeçando (segundo golpe no mesmo hitstun, leve atrás de leve): o tempo voltaria
-      // ao início num quadro só. Troca para a cópia do clipe e faz o fade entre as duas.
-      const cur = this.current?.getClip();
-      const same = !!cur && (cur === clip || cur === altClips.get(clip));
-      const rewound = same && pick.time !== undefined && pick.time < this.current!.time - 0.05;
-      const action = !same ? this.mixer.clipAction(clip) : rewound ? this.mixer.clipAction(cur === clip ? altOf(clip) : clip) : this.current!;
-      if (action !== this.current) {
-        const fade = pick.time === undefined ? 0.18 : 0.07;
-        action.reset().setEffectiveWeight(1).play();
-        // Boneco recém-criado entra direto no clipe: com fade ele sai da pose T (braços abertos e fechando).
-        if (this.current) {
-          action.fadeIn(fade);
-          this.current.fadeOut(fade);
-        }
-        this.current = action;
-      }
-      if (pick.time === undefined) {
-        action.timeScale = pick.speed;
-      } else {
-        action.timeScale = 0;
-        action.time = Math.min(pick.time, clip.duration - 1e-3);
-      }
-    }
-    this.mixer.update(dt);
+    this.driver.apply(pick, dt, motion);
     if (this.armSpread) {
       this.object.updateMatrixWorld(true);
       this.object.getWorldQuaternion(_r);
@@ -703,14 +673,6 @@ export class SkinnedFighter {
       this.object.getWorldQuaternion(_r);
       _x.set(1, 0, 0).applyQuaternion(_r);
       for (const [bone, a] of this.tuckBones) this.rotateWorld(bone, _r.setFromAxisAngle(_x, a * pick.tuck));
-    }
-    if (pick.kick && this.thighR) {
-      // Chute: gira a coxa para a frente em torno do X do modelo, por cima do clipe.
-      this.object.updateMatrixWorld(true);
-      this.object.getWorldQuaternion(_r);
-      _x.set(1, 0, 0).applyQuaternion(_r);
-      this.rotateWorld(this.thighR, _r.setFromAxisAngle(_x, -1.45 * pick.kick));
-      if (this.hipTilt) this.rotateWorld(this.hipTilt, _r.setFromAxisAngle(_x, 0.3 * pick.kick));
     }
     if (pick.recoil && this.hipTilt) {
       // Bloqueio segurando o golpe: o tronco vai para trás (eixo X do modelo; negativo = para trás, frente é +Z).

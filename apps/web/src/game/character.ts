@@ -14,7 +14,7 @@ import {
   visualSeed,
 } from '@torcidas/shared';
 import * as THREE from 'three';
-import { pickAnim } from './fighterAnim';
+import { type AnimPick, type Motion, pickAnim } from './fighterAnim';
 import { bodyMaterial, fighterAsset, hairAsset, outfitFor, SkinnedFighter, sleeveFor } from './fighterModel';
 import { buildBack, buildGlasses, buildHands, buildHat, buildNeck, HAT_HIDES_HAIR, type WardrobeCtx } from './wardrobe';
 import { vrmAsset, VrmFighter } from './vrmFighter';
@@ -253,6 +253,12 @@ const _gs = new THREE.Vector3();
 const _gm = new THREE.Matrix4();
 const _gw = new THREE.Matrix4();
 const THROW_SECS = 0.45;
+/** Provocação (id do servidor) → clipe. */
+const EMOTE_CLIP: Record<string, string> = { danca: 'Dance_Loop', bracos: 'Idle_FoldArms_Loop', nao: 'Idle_No_Loop', sim: 'Yes', papo: 'Idle_Talking_Loop', coceira: 'Zombie_Scratch' };
+/** Aterrissagem do pulo (s). */
+const LAND_SECS = 0.4;
+/** Estados em pé e no controle: pernas seguem o passo e a cabeça olha o alvo. */
+const UPRIGHT = new Set(['idle', 'attack', 'charging', 'block', 'blockstun', 'shout', 'healing']);
 /** Estrela de 5 pontas (contorno preto atrás) para o "tonto" de HQ. */
 const STAR_GEO = (() => {
   const sh = new THREE.Shape();
@@ -323,10 +329,19 @@ export class CharacterView {
   /** Yaw desenhado e velocidade suavizados (a simulação vira e acelera na hora; o boneco não pode piscar). */
   private visYaw = Number.NaN;
   private speedEma = 0;
+  /** Água: quanto o corpo afunda (m) e quanto deita para a frente nadando (rad), suavizados. */
+  private sink = 0;
+  private swimTilt = 0;
   /** Segundos que ainda faltam do gesto de arremesso (vem do evento, não do estado). */
   private throwT = 0;
   private lastPos = new THREE.Vector2(Number.NaN, Number.NaN);
   private velLocal = new THREE.Vector2();
+  /** Ajustes procedurais suavizados (ver Motion). */
+  private readonly motion = { legYaw: 0, lean: 0, pitch: 0, look: 0, turn: 0, accel: 0, prevSpeed: 0, prevFacing: Number.NaN };
+  /** Aterrissagem: tempo no ar, clipe e quanto falta dele. */
+  private airT = 0;
+  private landT = 0;
+  private landClip = 'Jump_Land';
   private weaponId = '';
   private breath: number;
   /** Sobrancelhas de nanquim (glTF): `side` +1 = esquerda do boneco (+X). */
@@ -979,6 +994,65 @@ export class CharacterView {
     if (parts.length) this.head.add(...parts);
   }
 
+  /** Na moto (o engine liga antes do update): 0 a pé, 1 piloto, 2 garupa. */
+  riding = 0;
+  /** Onde a cabeça olha (o alvo travado), ou null. */
+  lookAt: { x: number; z: number } | null = null;
+
+  /**
+   * Ajustes por cima do clipe: pernas para o lado do passo (mirando/travado, o tronco fica no alvo),
+   * inclinação na curva e na arrancada, cabeça para o alvo e tranco na direção do golpe recebido.
+   */
+  private motionFor(f: FighterSnapshot, dt: number): Motion {
+    const m = this.motion;
+    const k = (rate: number) => 1 - Math.exp(-dt * rate);
+    const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+    const clamp = (v: number, lim: number) => Math.max(-lim, Math.min(lim, v));
+    const upright = UPRIGHT.has(f.state) && !f.airborne;
+    const out: Motion = {};
+    if (dt > 0) {
+      const turn = Number.isNaN(m.prevFacing) ? 0 : wrap(f.facing - m.prevFacing) / dt;
+      m.turn += (clamp(turn, 12) - m.turn) * k(8);
+      m.accel += ((this.speedEma - m.prevSpeed) / dt - m.accel) * k(6);
+    }
+    m.prevFacing = f.facing;
+    m.prevSpeed = this.speedEma;
+    // Direção do passo no espaço do boneco (0 = para a frente); de costas, as pernas apontam para o lado oposto.
+    let leg = 0;
+    if (upright && this.speedEma > 0.4) {
+      const b = Math.atan2(this.velLocal.x, this.velLocal.y);
+      out.reverse = Math.abs(b) > 1.75;
+      leg = clamp(out.reverse ? wrap(b - Math.sign(b) * Math.PI) : b, 1.1);
+    }
+    m.legYaw += (leg - m.legYaw) * k(10);
+    m.lean += ((upright ? clamp(-m.turn * this.speedEma * 0.035, 0.25) : 0) - m.lean) * k(10);
+    m.pitch += ((upright ? Math.max(-0.15, Math.min(0.2, m.accel * 0.035)) : 0) - m.pitch) * k(10);
+    let look = 0;
+    if (upright && this.lookAt) {
+      const a = wrap(Math.atan2(this.lookAt.x - f.pos.x, this.lookAt.z - f.pos.z) - this.visYaw);
+      if (Math.abs(a) < 1.9) look = clamp(a, 1.1);
+    }
+    m.look += (look - m.look) * k(8);
+    out.legYaw = m.legYaw;
+    out.lean = m.lean;
+    out.pitch = m.pitch;
+    out.look = m.look;
+    if (f.state === 'hitstun' && this.speedEma > 0.3) {
+      // Tranco: entra rápido e volta devagar, para o lado em que o golpe empurrou.
+      const t = Math.min(1, f.stateTick / Math.max(1, f.stateDuration));
+      const amp = 0.3 * (t < 0.2 ? t / 0.2 : 1 - (t - 0.2) / 0.8);
+      out.flinch = { x: this.velLocal.x * amp, z: this.velLocal.y * amp };
+    }
+    return out;
+  }
+
+  /** Põe o boneco no banco da moto, virado para onde ela aponta (depois do update do quadro). */
+  placeOn(pos: THREE.Vector3, yaw: number): void {
+    this.root.position.copy(pos);
+    this.visYaw = yaw;
+    this.yawG.rotation.y = yaw;
+  }
+
   /** Marca este boneco como o alvo travado do jogador. */
   setLocked(on: boolean): void {
     this.locked = on;
@@ -1109,6 +1183,24 @@ export class CharacterView {
     } else {
       p.spineX += Math.sin(this.breath) * 0.02;
       p.pelvisY += Math.sin(this.breath) * 0.008;
+    }
+
+    // Nadando: braços em moinho (crawl) e pernas batendo; parado, braços abertos boiando.
+    if (f.water === 'fundo' && f.state === 'idle') {
+      const w = this.walkPhase * 1.2;
+      const moving = speed > 0.5;
+      p.shL = moving ? -Math.PI + Math.sin(w) * 2.2 : -0.4 + Math.sin(this.breath) * 0.3;
+      p.shR = moving ? -Math.PI - Math.sin(w) * 2.2 : -0.4 - Math.sin(this.breath) * 0.3;
+      p.shLz = moving ? 0.2 : 0.9;
+      p.shRz = moving ? -0.2 : -0.9;
+      p.elL = p.elR = -0.3;
+      p.hipL = Math.sin(w * 2) * 0.35;
+      p.hipR = -Math.sin(w * 2) * 0.35;
+      p.kneeL = p.kneeR = 0.25;
+      p.spineX = 0;
+      p.headX = moving ? -0.9 : 0;
+      p.pelvisY = 0;
+      return { p, crisp: false, roll: 0 };
     }
 
     // No ar (pulo): pernas recolhidas, braços para cima. Em cima do carro é chão.
@@ -1551,13 +1643,23 @@ export class CharacterView {
   }
 
   update(f: FighterSnapshot, camera: THREE.Camera, dt: number): void {
-    this.root.position.set(f.pos.x, f.y, f.pos.z);
+    // Água: no raso a água cobre as canelas; nadando, o corpo deita na superfície; parado no fundo, só a cabeça fica de fora.
+    const swimming = f.water === 'fundo' && f.state !== 'downed' && f.state !== 'ko' && f.state !== 'dead';
+    const stroking = swimming && this.speedEma > 0.5;
+    const ease = 1 - Math.exp(-dt * 6);
+    this.sink += ((f.water === 'raso' ? 0.35 : !f.water ? 0 : stroking ? 0.2 : swimming ? 1.15 : 0.3) - this.sink) * ease;
+    this.swimTilt += ((stroking ? 1.3 : 0) - this.swimTilt) * ease;
+    // Deitado, o corpo gira em volta do pé: recua meio corpo para o centro ficar na posição da simulação.
+    const back = this.swimTilt * 0.65;
+    this.root.position.set(f.pos.x - Math.sin(this.visYaw || 0) * back, f.y - this.sink, f.pos.z - Math.cos(this.visYaw || 0) * back);
     // Gira até o yaw da simulação em ~60 ms (sem o giro de 180° num quadro só).
     if (Number.isNaN(this.visYaw)) this.visYaw = f.facing;
     let dYaw = f.facing - this.visYaw;
     dYaw = Math.atan2(Math.sin(dYaw), Math.cos(dYaw));
     this.visYaw += dYaw * (1 - Math.exp(-dt * 18));
+    this.yawG.rotation.order = 'YXZ';
     this.yawG.rotation.y = this.visYaw;
+    this.yawG.rotation.x = this.swimTilt;
     // Anel no chão: com Euler XYZ, +Y local aponta para dirFromYaw(facing) quando z = facing + PI.
     this.guard.rotation.set(-Math.PI / 2, 0, f.facing + Math.PI);
     this.guard.position.y = 0.04 - (f.airborne ? f.y : 0);
@@ -1589,8 +1691,27 @@ export class CharacterView {
       const info = (n: string) => this.skinned?.info(n) ?? { duration: 1, impact: 0.4 };
       this.throwT = Math.max(0, this.throwT - dt);
       // Arremesso: gesto de braço por cima da locomoção (só quando o boneco está livre).
-      const pick = this.throwT > 0 && f.state === 'idle' ? { clip: THROW_CLIP, time: info(THROW_CLIP).duration * (1 - this.throwT / THROW_SECS), speed: 1 } : pickAnim(f, findMove(data, f.move), this.speedEma, info);
-      this.skinned.apply(pick, dt);
+      const walking = this.speedEma >= 0.3 ? { upper: true, loco: { speed: this.speedEma, running: !!f.running } } : {};
+      // Aterrissagem: o corpo absorve a queda (queda longa, mais pesada). Correndo, o passo segue.
+      if (f.airborne) this.airT += dt;
+      else {
+        if (this.airT > 0.25 && this.speedEma < 2.5) {
+          this.landT = LAND_SECS;
+          this.landClip = this.airT > 0.7 ? 'NinjaJump_Land' : 'Jump_Land';
+        }
+        this.airT = 0;
+      }
+      this.landT = Math.max(0, this.landT - dt);
+      const pick: AnimPick = this.riding
+        ? { clip: this.riding === 1 ? 'Driving_Loop' : 'Sitting_Idle_Loop', speed: 1 }
+        : swimming && f.state === 'idle' ? { clip: stroking ? 'Sprint_Loop' : 'Idle_Loop', speed: stroking ? Math.max(0.5, this.speedEma / 4) : 1 }
+        : this.throwT > 0 && f.state === 'idle' ? { clip: THROW_CLIP, time: info(THROW_CLIP).duration * (1 - this.throwT / THROW_SECS), speed: 1, ...walking }
+        : f.emote && f.state === 'idle' && EMOTE_CLIP[f.emote] ? { clip: EMOTE_CLIP[f.emote]!, speed: 1 }
+        : this.landT > 0 && f.state === 'idle' && !f.airborne ? { clip: this.landClip, time: Math.min(info(this.landClip).duration, (LAND_SECS - this.landT) * 1.6), speed: 1 }
+        : pickAnim(f, findMove(data, f.move), this.speedEma, info);
+      // Longe da câmera os ajustes procedurais não aparecem: poupa 80 lutadores na cidade.
+      const near = camera.position.distanceToSquared(this.root.position) < 25 * 25;
+      this.skinned.apply(pick, dt, swimming || this.riding || !near ? undefined : this.motionFor(f, dt));
       this.face(f, dt);
       this.syncGrip();
     } else {

@@ -28,6 +28,8 @@ export const Buttons = {
   AIM: 1 << 19,
   /** Entrar no carro mais perto / sair do carro. */
   CAR: 1 << 20,
+  /** Ativa a fúria (só com a barra cheia). */
+  FURY: 1 << 21,
 } as const;
 
 export interface PlayerInput {
@@ -52,5 +54,5 @@ export function sanitizeInput(input: PlayerInput, fallbackAim: number): PlayerIn
     moveX /= len;
     moveZ /= len;
   }
-  return { moveX, moveZ, aim: fin(input.aim, fallbackAim), buttons: (input.buttons | 0) & 0x1fffff };
+  return { moveX, moveZ, aim: fin(input.aim, fallbackAim), buttons: (input.buttons | 0) & 0x3fffff };
 }

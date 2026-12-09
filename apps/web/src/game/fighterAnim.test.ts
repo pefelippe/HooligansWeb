@@ -1,6 +1,7 @@
 import { DEFAULT_COMBAT_DATA, findMove, type MoveDef } from '@torcidas/shared';
 import { describe, expect, it } from 'vitest';
-import { attackClip, attackTime, CHARGE_POSE, MAX_CLIP_SPEED, pickAnim, recoil, TICK_S } from './fighterAnim';
+import { isUpperTrack } from './animDriver';
+import { attackClip, attackTime, CHARGE_POSE, kickPose, locoMix, MAX_CLIP_SPEED, pickAnim, recoil, TICK_S } from './fighterAnim';
 
 const clip = { duration: 1, impact: 0.4 };
 const jab = findMove(DEFAULT_COMBAT_DATA, 'punhos.l1') as MoveDef;
@@ -93,5 +94,54 @@ describe('pickAnim', () => {
   it('todo golpe dos dados tem clipe', () => {
     const all = [...Object.values(DEFAULT_COMBAT_DATA.common), ...Object.values(DEFAULT_COMBAT_DATA.weapons).flatMap((w) => [...w.moves.light, w.moves.heavy, w.moves.special])];
     for (const m of all) expect(attackClip(m)).toMatch(/^[A-Z]/);
+  });
+});
+
+describe('mistura da locomoção', () => {
+  const sum = (w: Record<string, number>) => Object.values(w).reduce((a, b) => a + b, 0);
+  it('os pesos somam 1 e mudam sem salto com a velocidade', () => {
+    let prev = locoMix(0, true).w;
+    for (let v = 0.01; v <= 8; v += 0.01) {
+      const { w, rate } = locoMix(v, true);
+      expect(sum(w)).toBeCloseTo(1);
+      for (const k of Object.keys(w)) expect(Math.abs(w[k]! - prev[k]!)).toBeLessThan(0.05);
+      expect(rate).toBeGreaterThanOrEqual(0);
+      prev = w;
+    }
+  });
+  it('parado é idle; sem o sprint ligado não corre', () => {
+    expect(locoMix(0, false).w.Idle_Loop).toBe(1);
+    expect(locoMix(7, false).w.Sprint_Loop).toBe(0);
+    expect(locoMix(7, true).w.Sprint_Loop).toBe(1);
+  });
+  it('soco andando fica no tronco; chute e parado são do corpo todo', () => {
+    const walk = pickAnim({ ...base, stateTick: jab.startup }, jab, 2, () => clip);
+    expect(walk).toMatchObject({ clip: 'Punch_Jab', upper: true, loco: { speed: 2 } });
+    expect(pickAnim({ ...base, stateTick: jab.startup }, jab, 0, () => clip).upper).toBeUndefined();
+    const kick = findMove(DEFAULT_COMBAT_DATA, 'chute') as MoveDef;
+    expect(kick.kind).toBe('kick');
+    expect(pickAnim({ ...base, stateTick: 1 }, kick, 2, () => clip).upper).toBeUndefined();
+  });
+  it('tronco = coluna, braços e cabeça; pernas = pelve e pernas', () => {
+    for (const t of ['spine_01.quaternion', 'Head.quaternion', 'upperarm_r.quaternion', 'index_02_l.quaternion']) expect(isUpperTrack(t)).toBe(true);
+    for (const t of ['pelvis.position', 'pelvis.quaternion', 'thigh_l.quaternion', 'ball_r.quaternion']) expect(isUpperTrack(t)).toBe(false);
+  });
+});
+
+describe('chute', () => {
+  const kick = findMove(DEFAULT_COMBAT_DATA, 'chute') as MoveDef;
+  it('recolhe, estica no ativo e volta ao chão sem salto', () => {
+    expect(kickPose(kick, 0)).toEqual({ kick: 0, knee: 0 });
+    expect(kickPose(kick, Math.round(kick.startup * 0.6))).toMatchObject({ knee: expect.closeTo(1, 1) });
+    expect(kickPose(kick, kick.startup + 1)).toEqual({ kick: 1, knee: 0 });
+    const end = kickPose(kick, kick.startup + kick.active + kick.recovery);
+    expect(end.kick).toBeCloseTo(0);
+    expect(end.knee).toBeCloseTo(0);
+    let prev = kickPose(kick, 0);
+    for (let t = 1; t <= kick.startup + kick.active + kick.recovery; t++) {
+      const p = kickPose(kick, t);
+      expect(Math.abs(p.kick - prev.kick)).toBeLessThan(0.35);
+      prev = p;
+    }
   });
 });
