@@ -602,3 +602,69 @@ export function findTraverse(map: Solids, p: Vec2, level: number, dir: Vec2, r: 
   if (Math.abs(to.x - box.x) > box.hw || Math.abs(to.z - box.z) > box.hd || !free(to)) return null;
   return { kind: 'subir', to, top: box.h, ticks: air ? t.airMantleTicks : Math.round(t.climbBaseTicks + t.climbTicksPerMeter * alto) };
 }
+
+/** Obstáculo que se move (carro dirigível): retângulo girado. Dado simples: vai no SimState e na predição. */
+export interface Mover {
+  x: number;
+  z: number;
+  yaw: number;
+  hw: number;
+  hd: number;
+  h: number;
+}
+
+/** Para o referencial do mover (x para a direita, z para a frente). */
+function toLocal(m: Mover, v: Vec2, point: boolean): Vec2 {
+  const dx = point ? v.x - m.x : v.x;
+  const dz = point ? v.z - m.z : v.z;
+  const s = Math.sin(m.yaw);
+  const c = Math.cos(m.yaw);
+  return { x: dx * c - dz * s, z: dx * s + dz * c };
+}
+
+/** Empurra para fora do retângulo do mover (engordado por r) pelo lado mais curto. Devolve se empurrou. */
+export function pushOutOfMover(m: Mover, pos: Vec2, r: number): boolean {
+  const l = toLocal(m, pos, true);
+  const penX = m.hw + r - Math.abs(l.x);
+  const penZ = m.hd + r - Math.abs(l.z);
+  if (penX <= 0 || penZ <= 0) return false;
+  const s = Math.sin(m.yaw);
+  const c = Math.cos(m.yaw);
+  // Eixos do mover no mundo: direita = (c, -s), frente = (s, c).
+  if (penX < penZ) {
+    const k = (l.x >= 0 ? 1 : -1) * penX;
+    pos.x += c * k;
+    pos.z -= s * k;
+  } else {
+    const k = (l.z >= 0 ? 1 : -1) * penZ;
+    pos.x += s * k;
+    pos.z += c * k;
+  }
+  return true;
+}
+
+/**
+ * Pular por cima de um carro dirigível: correndo, desliza no capô; andando, passa por cima mais devagar.
+ * shortcut: não dá para ficar em pé no teto de carro dirigível (o chão não acompanha o carro); vale quando der para "surfar".
+ */
+export function moverTraverse(map: Solids, movers: readonly Mover[], p: Vec2, level: number, dir: Vec2, r: number, running: boolean, t: TraverseConstants): TraversePlan | null {
+  let best: { m: Mover; tIn: number; tOut: number } | null = null;
+  for (const m of movers) {
+    if (m.h <= level + STEP_UP) continue;
+    const span = rayBox(toLocal(m, p, true), toLocal(m, dir, false), { x: 0, z: 0, hw: m.hw, hd: m.hd, h: m.h, kind: 'carro', color: '' }, r);
+    if (!span || span[0] > t.probe || span[1] < 0 || (best && span[0] >= best.tIn)) continue;
+    best = { m, tIn: span[0], tOut: span[1] };
+  }
+  if (!best || best.m.h - level > CLIMB_MAX) return null;
+  const ld = toLocal(best.m, dir, false);
+  const depth = 2 * (Math.abs(ld.x) * best.m.hw + Math.abs(ld.z) * best.m.hd);
+  if (depth > t.hoodMaxDepth + 0.6) return null; // de comprido não passa: contorna
+  const to = { x: p.x + dir.x * (best.tOut + 0.35), y: 0, z: p.z + dir.z * (best.tOut + 0.35) };
+  to.y = groundHeight(map.boxes, to, level);
+  if (resolveCircleCollision({ x: to.x, z: to.z }, r, map, to.y) > 1e-6) return null;
+  if (movers.some((m) => pushOutOfMover(m, { x: to.x, z: to.z }, r))) return null;
+  const low = best.m.h - level <= t.vaultMaxHeight;
+  const kind: TraverseKind = running && !low ? 'capo' : 'pular';
+  const ticks = running ? (low ? t.vaultRunTicks : t.hoodTicks) : Math.round((low ? t.vaultTicks : t.hoodTicks) * 1.4);
+  return { kind, to, top: best.m.h, ticks };
+}

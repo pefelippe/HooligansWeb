@@ -19,7 +19,7 @@ import { Buttons, NEUTRAL_INPUT, type PlayerInput, sanitizeInput } from './input
 import type { CombatConstants, CombatData, MoveDef, TeamSide, Vec2, WeaponDef } from './types';
 import { TICK_RATE } from './types';
 import { DEFAULT_COMBAT_DATA } from './weapons';
-import { findTraverse, type GameMap, groundHeight, resolveCircleCollision, segmentBoxHit, type TraversePlan } from '../map';
+import { findTraverse, type GameMap, groundHeight, type Mover, moverTraverse, pushOutOfMover, resolveCircleCollision, segmentBoxHit, type TraversePlan } from '../map';
 
 // Simulação de combate com tick fixo de 60 Hz. Determinística: mesmo estado + mesmos
 // inputs = mesmo resultado. Roda igual no servidor (autoritativo), no cliente
@@ -53,6 +53,8 @@ export interface SimState {
   /** Bombas e gás em voo (opcional: a predição do cliente não carrega). */
   throwables?: Throwable[];
   clouds?: GasCloud[];
+  /** Carros dirigíveis deste tick (a partida preenche; a predição copia do snapshot). Sólidos para quem está a pé. */
+  movers?: Mover[];
 }
 
 export interface Throwable {
@@ -310,6 +312,15 @@ function stepFighters(s: SimState, inputs: Readonly<Record<string, PlayerInput |
   updateThrowables(s, data, events);
   for (const f of s.fighters) endOfTick(s, f, data, events);
   separate(s, data, events);
+  if (s.movers?.length) pushOutOfMovers(s, s.movers, data.constants.hurtRadius);
+}
+
+/** Lataria sólida: quem ficou dentro de um carro sai pelo lado mais curto (no meio da travessia, não). */
+function pushOutOfMovers(s: SimState, movers: readonly Mover[], r: number): void {
+  for (const f of s.fighters) {
+    if (f.state === 'traverse') continue;
+    for (const m of movers) if (f.y < m.h - 0.2) pushOutOfMover(m, f.pos, r);
+  }
 }
 
 // ---------------------------------------------------------------- avanço de estado
@@ -422,6 +433,7 @@ function lastAttacker(s: SimState, f: Fighter): Fighter | null {
 
 const STUNNED: ReadonlySet<string> = new Set(['hitstun', 'staggered', 'guardbreak', 'knockdown']);
 const STRIKES: ReadonlySet<BufferedAction> = new Set(['light', 'heavy', 'kick']);
+const QUEUED_IN_ATTACK: ReadonlySet<BufferedAction> = new Set(['light', 'heavy', 'kick', 'shove']);
 
 /** Tocou o chão: pisão explode, queda atordoado machuca, correndo rola, queda alta parado fica lento. */
 function land(s: SimState, f: Fighter, g: number, data: CombatData, events: SimEvent[]): void {
@@ -553,8 +565,10 @@ function processInput(s: SimState, f: Fighter, input: PlayerInput, data: CombatD
       break;
     }
   }
-  // O buffer não envelhece durante o hitstop (apertar no impacto ainda vale depois dele).
-  if (f.hitstop > 0 && f.buffer && f.buffer.tick < s.tick) f.buffer.tick++;
+  // O buffer não envelhece durante o hitstop (apertar no impacto ainda vale depois dele), nem um golpe
+  // apertado no meio de outro golpe: sai no cancel window ou no fim dele, em vez de sumir num golpe longo.
+  // Esquiva e pulo continuam com a janela curta (defesa atrasada é pior que nenhuma).
+  if (f.buffer && f.buffer.tick < s.tick && (f.hitstop > 0 || (f.state === 'attack' && QUEUED_IN_ATTACK.has(f.buffer.action)))) f.buffer.tick++;
   if (f.buffer && s.tick - f.buffer.tick > c.inputBufferTicks) f.buffer = null;
 
   if (pressed & Buttons.LOCK) f.lockTarget = f.lockTarget ? null : findLockTarget(s, f, input.aim, data);
@@ -666,6 +680,11 @@ function processInput(s: SimState, f: Fighter, input: PlayerInput, data: CombatD
           }
         } else if ((a === 'dodge' || a === 'special' || a === 'jump') && tryStart(s, f, a, data, events)) {
           f.buffer = null;
+        } else if (a === 'heavy' && m.def.kind === 'light' && inCancelWindow(f)) {
+          // Leve → pesado no cancel window: armadilha de frame (o alvo sai do hitstun a tempo de bloquear).
+          // Chute e empurrão ficam de fora: saindo daqui acertam ainda no hitstun (knockdown garantido).
+          f.facing = desiredYaw;
+          if (tryStart(s, f, a, data, events)) f.buffer = null;
         }
       }
       // Leve na recuperação: segurar bloqueio cancela direto na guarda.
@@ -822,7 +841,11 @@ function tryStart(s: SimState, f: Fighter, action: BufferedAction, data: CombatD
       if (airborne && !coyote) return false; // fica no buffer: pula ao aterrissar
       const len = Math.hypot(f.moveDir.x, f.moveDir.z);
       const dir = len > 0.1 ? { x: f.moveDir.x / len, z: f.moveDir.z / len } : dirFromYaw(f.facing);
-      const plan = s.collision ? findTraverse(s.collision, f.pos, f.y, dir, c.hurtRadius, f.running && !f.carrying, c.traverse) : null;
+      const run = f.running && !f.carrying;
+      // Carro dirigível primeiro: é o que está colado em quem aperta o pulo.
+      const plan = s.collision
+        ? ((s.movers?.length ? moverTraverse(s.collision, s.movers, f.pos, f.y, dir, c.hurtRadius, run, c.traverse) : null) ?? findTraverse(s.collision, f.pos, f.y, dir, c.hurtRadius, run, c.traverse))
+        : null;
       if (plan) {
         // Correndo, pular e deslizar são de graça (a corrida não quebra).
         if (!(f.running && plan.kind !== 'subir') && !spendStamina(s, f, c.traverse.cost)) return false;

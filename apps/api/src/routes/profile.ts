@@ -18,11 +18,11 @@ export async function profileRoutes(app: FastifyInstance) {
     if (!user) return reply.code(401).send({ error: 'nao_autenticado' });
     const [p] = await db.select().from(schema.profile).where(eq(schema.profile.userId, user.id));
     const [st] = await db.select().from(schema.stats).where(eq(schema.stats.userId, user.id));
-    const day = gameDay();
+    const day = gameDay(Date.now());
     const [d] = await db.select().from(schema.daily).where(and(eq(schema.daily.userId, user.id), eq(schema.daily.day, day)));
     const daily = {
       day,
-      renewInMs: msToNextDay(),
+      renewInMs: msToNextDay(Date.now()),
       firstWinUsed: d?.firstWin ?? false,
       list: dailyChallenges(day, user.id).map((c, i) => ({ ...c, progress: d?.progress[i] ?? 0 })),
     };
@@ -115,7 +115,7 @@ export async function profileRoutes(app: FastifyInstance) {
       const matchId = typeof req.body?.matchId === 'string' ? req.body.matchId : null;
       // Desafios e 1ª vitória só na partida rápida: sala só com bots não vira fábrica de XP.
       const ranked = req.body?.ranked === true;
-      const day = gameDay();
+      const day = gameDay(Date.now());
       for (const pl of req.body?.players ?? []) {
         if (typeof pl.userId !== 'string') continue;
         const r = { kos: n(pl.kos), deaths: n(pl.deaths), assists: n(pl.assists), captures: n(pl.captures), won: pl.won === true, mvp: pl.mvp === true };

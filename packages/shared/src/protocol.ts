@@ -8,7 +8,7 @@ import type { MapSize, MatchSize } from './map';
 import type { CharacterVisual } from './visual';
 
 // Protocolo cliente <-> game server (JSON por enquanto; binário depois do marco de netcode).
-export const PROTOCOL_VERSION = 15;
+export const PROTOCOL_VERSION = 17;
 
 /** Claims do ticket JWT emitido pela API ao entrar na fila. */
 export interface MatchTicketClaims {
@@ -159,6 +159,8 @@ export interface MatchSnapshotInfo {
   score: PerTeam;
   /** null = sem fim. */
   ticksLeft: number | null;
+  /** Meta de placar (briga de sala); ausente = só o tempo. */
+  scoreToWin?: number;
   phase: MatchState['phase'];
   /** Respawn atual (ticks): cresce ao longo da partida. */
   respawnTicks: number;
@@ -178,6 +180,7 @@ export function toMatchInfo(m: MatchState, ticksLeft: number | null): MatchSnaps
   return {
     score: m.score,
     ticksLeft,
+    ...(m.scoreToWin !== null ? { scoreToWin: m.scoreToWin } : {}),
     phase: m.phase,
     respawnTicks: m.sim.respawnTicks,
     points: m.points.map((p) => ({ id: p.id, owner: p.owner, capTeam: p.capTeam, progress: Math.round(p.progress * 1000) / 1000, contested: p.contested })),

@@ -1,4 +1,4 @@
-import { type TeamSide, type Torcida, torcidaOfTeam, TORCIDAS } from '@torcidas/shared';
+import { type TeamSide, type Torcida, torcidaOfTeam } from '@torcidas/shared';
 import type { ReactNode } from 'react';
 
 // Peças visuais reutilizadas pela home e pelo HUD.

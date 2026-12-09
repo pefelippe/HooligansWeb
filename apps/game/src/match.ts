@@ -13,6 +13,7 @@ import {
   type MatchResult,
   type MatchState,
   mapSizeFor,
+  scoreToWinFor,
   perTeam,
   type PlayerInput,
   removePlayer,
@@ -134,7 +135,15 @@ export class GameMatch {
     this.maxPerTeam = opts.maxPerTeam ?? MATCH.teamSize;
     // Fila: a cidade. Sala: o mapa do tamanho da sala.
     this.onSession = opts.onSession;
-    this.state = createMatch(id, seed, opts.durationTicks === undefined ? (opts.roomId ? MATCH.durationTicks : null) : opts.durationTicks, 'briga', opts.roomId ? mapSizeFor(this.maxPerTeam) : 'cidade');
+    // Sala: briga com tempo e meta de placar (objetivo curto). Fila: cidade sem fim, sem meta.
+    this.state = createMatch(
+      id,
+      seed,
+      opts.durationTicks === undefined ? (opts.roomId ? MATCH.durationTicks : null) : opts.durationTicks,
+      'briga',
+      opts.roomId ? mapSizeFor(this.maxPerTeam) : 'cidade',
+      opts.roomId ? scoreToWinFor(this.maxPerTeam) : null,
+    );
     this.autoBots = opts.autoBots ?? true;
     this.roomId = opts.roomId ?? null;
     this.state.teams.forEach((team, k) => {

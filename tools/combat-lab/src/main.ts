@@ -6,6 +6,7 @@ import {
   createSim,
   type Fighter,
   getTorcida,
+  inCancelWindow,
   type PlayerInput,
   type SimEvent,
   type SimState,
@@ -321,8 +322,9 @@ function card(f: Fighter, title: string) {
       <span style="width:${pct(d.startup)};background:var(--startup)"></span>
       <span style="width:${pct(d.active)};background:var(--active)"></span>
       <span style="width:${pct(d.recovery)};background:var(--recovery)"></span>
+      ${d.cancelWindow ? `<i class="cancel" title="cancel window" style="left:${pct(d.cancelWindow[0] - 1)};width:${pct(d.cancelWindow[1] - d.cancelWindow[0] + 1)}"></i>` : ''}
       <i class="cursor" style="left:${pct(f.stateTick - 0.5)}"></i></div>`;
-    frame = `${d.id} · frame ${f.stateTick}/${total} · ${attackPhase(d, f.stateTick)}`;
+    frame = `${d.id} · frame ${f.stateTick}/${total} · ${attackPhase(d, f.stateTick)}${inCancelWindow(f) ? ' · <b style="color:#7bf1a8">CANCEL</b>' : ''}`;
   } else if (f.state === 'charging' && f.move) {
     frame = `carga ${f.stateTick}/${f.move.def.chargeTicks ?? 0}`;
   } else if (f.stateDuration) {
@@ -335,7 +337,7 @@ function card(f: Fighter, title: string) {
     <div class="row"><span>${f.state}${parry}</span><span class="muted">${frame}</span></div>
     ${bar(f.hp, c.maxHp, '#e63946')}${bar(f.stamina, c.maxStamina, '#4cc9f0')}
     <div class="row muted"><span>HP ${f.hp.toFixed(1)}</span><span>EST ${f.stamina.toFixed(1)}</span><span>hitstop ${f.hitstop}</span></div>
-    <div class="row muted"><span>sangr. ${f.bleeds.length}</span><span>buffer ${f.buffer?.action ?? '-'}</span><span>lock ${f.lockTarget ?? '-'}</span></div>
+    <div class="row muted"><span>sangr. ${f.bleeds.length}</span><span>buffer ${f.buffer ? `${f.buffer.action} ${sim.tick - f.buffer.tick}/${c.inputBufferTicks}` : '-'}</span><span>lock ${f.lockTarget ?? '-'}</span></div>
     ${timeline}</div>`;
 }
 

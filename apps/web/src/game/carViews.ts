@@ -61,7 +61,7 @@ export class CarViews {
 
   constructor(private readonly scene: THREE.Scene) {}
 
-  update(cars: readonly CarInfo[] | undefined, dt: number): void {
+  update(cars: readonly CarInfo[] | undefined, _dt: number): void {
     const seen = new Set<string>();
     for (const c of cars ?? []) {
       seen.add(c.id);
@@ -82,12 +82,10 @@ export class CarViews {
       }
       g.visible = !c.dead;
       this.riders.get(c.id)?.forEach((r, i) => (r.visible = !!c.seats[i]));
-      // Snapshot chega a ~20 Hz: aproxima rápido; salto grande (vaga, respawn) vai direto.
-      const far = Math.hypot(g.position.x - c.x, g.position.z - c.z) > 6;
-      const k = far ? 1 : 1 - Math.exp(-dt * 18);
-      g.position.x += (c.x - g.position.x) * k;
-      g.position.z += (c.z - g.position.z) * k;
-      g.rotation.y += Math.atan2(Math.sin(c.yaw - g.rotation.y), Math.cos(c.yaw - g.rotation.y)) * k;
+      // Já vem interpolado entre snapshots no mesmo instante dos lutadores (net.ts, lerpCars).
+      g.position.x = c.x;
+      g.position.z = c.z;
+      g.rotation.y = c.yaw;
     }
     for (const [id, g] of this.views) {
       if (seen.has(id)) continue;

@@ -534,6 +534,14 @@ const _p = new THREE.Quaternion();
 const _r = new THREE.Quaternion();
 const _x = new THREE.Vector3();
 
+/** Cópia de cada clipe (compartilhada como os originais) para o mixer fazer fade de um clipe para ele mesmo. */
+const altClips = new WeakMap<THREE.AnimationClip, THREE.AnimationClip>();
+function altOf(clip: THREE.AnimationClip): THREE.AnimationClip {
+  let alt = altClips.get(clip);
+  if (!alt) altClips.set(clip, (alt = clip.clone()));
+  return alt;
+}
+
 export class SkinnedFighter {
   readonly object: THREE.Object3D;
   private readonly mixer: THREE.AnimationMixer;
@@ -660,7 +668,12 @@ export class SkinnedFighter {
     this.overridden.length = 0;
     const clip = this.asset.clips.get(pick.clip);
     if (clip) {
-      const action = this.mixer.clipAction(clip);
+      // O mesmo clipe recomeçando (segundo golpe no mesmo hitstun, leve atrás de leve): o tempo voltaria
+      // ao início num quadro só. Troca para a cópia do clipe e faz o fade entre as duas.
+      const cur = this.current?.getClip();
+      const same = !!cur && (cur === clip || cur === altClips.get(clip));
+      const rewound = same && pick.time !== undefined && pick.time < this.current!.time - 0.05;
+      const action = !same ? this.mixer.clipAction(clip) : rewound ? this.mixer.clipAction(cur === clip ? altOf(clip) : clip) : this.current!;
       if (action !== this.current) {
         const fade = pick.time === undefined ? 0.18 : 0.07;
         action.reset().setEffectiveWeight(1).play();
@@ -698,6 +711,13 @@ export class SkinnedFighter {
       _x.set(1, 0, 0).applyQuaternion(_r);
       this.rotateWorld(this.thighR, _r.setFromAxisAngle(_x, -1.45 * pick.kick));
       if (this.hipTilt) this.rotateWorld(this.hipTilt, _r.setFromAxisAngle(_x, 0.3 * pick.kick));
+    }
+    if (pick.recoil && this.hipTilt) {
+      // Bloqueio segurando o golpe: o tronco vai para trás (eixo X do modelo; negativo = para trás, frente é +Z).
+      this.object.updateMatrixWorld(true);
+      this.object.getWorldQuaternion(_r);
+      _x.set(1, 0, 0).applyQuaternion(_r);
+      this.rotateWorld(this.hipTilt, _r.setFromAxisAngle(_x, -0.25 * pick.recoil));
     }
   }
 

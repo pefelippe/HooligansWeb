@@ -6,6 +6,8 @@ const DODGE = DEFAULT_CONSTANTS.dodge;
 const KD_RISE = 15;
 /** Segundos iniciais do LayToIdle em que o corpo ainda está deitado parado. */
 const LAY_START = 0.43;
+/** Hitstun a partir do qual a reação é de golpe forte (3º do combo, pesado, contra-golpe). */
+const HEAVY_HITSTUN = 22;
 
 // Estado da simulação → clipe do Quaternius. Função pura (sem three) para testar.
 // Clipes de golpe e de reação são posicionados pelo tick (`time`), não pelo relógio:
@@ -26,6 +28,8 @@ export interface AnimPick {
   kick?: number;
   /** Pulo: joelho direito para cima, esquerdo dobrado e antebraços levemente flexionados (0..1). */
   tuck?: number;
+  /** Tronco jogado para trás (o bloqueio segurou um golpe), 0..1. */
+  recoil?: number;
 }
 
 type Snap = Pick<FighterSnapshot, 'state' | 'stateTick' | 'stateDuration' | 'airborne' | 'running' | 'dodgeKind' | 'traverse'> & Partial<Pick<FighterSnapshot, 'aiming'>>;
@@ -52,14 +56,32 @@ export function attackClip(def: MoveDef): string {
   return ['Sword_Regular_A', 'Sword_Regular_B', 'Sword_Regular_C', 'Sword_Attack'][idx - 1] ?? 'Sword_Regular_A';
 }
 
-/** startup → [0, impacto], active → um respiro depois do impacto, recovery → resto do clipe. */
+/** O clipe nunca toca mais rápido que isto num golpe: acima disso o braço "teleporta" e o telegraph some. */
+export const MAX_CLIP_SPEED = 1.6;
+/** Pose do pesado carregando (fração do impacto): o braço puxado para trás. */
+export const CHARGE_POSE = 0.35;
+/** Ticks até a carga chegar na pose puxada (telegraph do pesado). */
+const CHARGE_WINDUP = 10;
+
+/**
+ * startup → até o impacto, active → um respiro depois dele, recovery → parte do resto.
+ * O golpe usa só a fatia do clipe que cabe em MAX_CLIP_SPEED: corta o começo (pose de guarda,
+ * igual à do idle) e o fim (volta à guarda, que o fade para o idle faz). O pesado parte da pose de carga.
+ */
 export function attackTime(def: MoveDef, tick: number, c: ClipInfo): number {
   const after = Math.max(0, c.duration - c.impact);
   const hold = Math.min(0.08, after * 0.2);
-  if (tick <= def.startup) return (c.impact * tick) / Math.max(1, def.startup);
+  const from = def.chargeTicks ? c.impact * CHARGE_POSE : Math.max(0, c.impact - def.startup * TICK_S * MAX_CLIP_SPEED);
+  if (tick <= def.startup) return from + ((c.impact - from) * Math.max(0, tick)) / Math.max(1, def.startup);
   if (tick <= def.startup + def.active) return c.impact + (hold * (tick - def.startup)) / Math.max(1, def.active);
   const k = Math.min(1, (tick - def.startup - def.active) / Math.max(1, def.recovery));
-  return c.impact + hold + (after - hold) * k;
+  return c.impact + hold + Math.min(after - hold, def.recovery * TICK_S * MAX_CLIP_SPEED) * k;
+}
+
+/** Recuo do bloqueio: empurra rápido e volta devagar (0..1). */
+export function recoil(tick: number, duration: number): number {
+  const k = Math.min(1, tick / Math.max(1, duration));
+  return k < 0.25 ? k / 0.25 : 1 - (k - 0.25) / 0.75;
 }
 
 const prog = (t: number, d: number) => Math.min(1, t / Math.max(1, d));
@@ -100,12 +122,15 @@ export function pickAnim(f: Snap, def: MoveDef | undefined, speed: number, clips
       return pick;
     }
     case 'charging': {
+      // Telegraph: o braço vai puxando para trás nos primeiros ticks e segura ali até soltar.
       const clip = def ? attackClip(def) : 'Sword_Attack';
-      return { clip, time: clips(clip).impact * 0.35, speed: 1 };
+      const k = prog(t, CHARGE_WINDUP);
+      return { clip, time: clips(clip).impact * CHARGE_POSE * k * (2 - k), speed: 1 };
     }
     case 'block':
-    case 'blockstun':
       return at('Sword_Block', 0.45);
+    case 'blockstun':
+      return { ...at('Sword_Block', 0.45), recoil: recoil(t, f.stateDuration) };
     case 'dodge':
       // A esquiva entra sem duração no estado: o tempo vem das constantes (senão o clipe pula pro fim).
       // Passo: desliza em pé (o Crouch_Idle_Loop parecia agachar).
@@ -117,7 +142,8 @@ export function pickAnim(f: Snap, def: MoveDef | undefined, speed: number, clips
       return k < 0.5 ? at('NinjaJump_Start', k * 2) : at('NinjaJump_Land', (k - 0.5) * 2);
     }
     case 'hitstun':
-      return at(f.stateDuration % 2 ? 'Hit_Head' : 'Hit_Chest', prog(t, f.stateDuration));
+      // Golpe forte (atordoa mais) joga a cabeça; o leve acerta o peito.
+      return at(f.stateDuration >= HEAVY_HITSTUN ? 'Hit_Head' : 'Hit_Chest', prog(t, f.stateDuration));
     case 'staggered':
     case 'guardbreak':
       return at('Idle_Shield_Break', prog(t, f.stateDuration));

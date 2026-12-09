@@ -33,7 +33,7 @@ import { CharacterView } from './character';
 import { fighterAsset } from './fighterModel';
 import { loadVrmModel, vrmAsset } from './vrmFighter';
 import { CombatFx, type ComicStyle } from './fx';
-import { ThrowFx } from './throwFx';
+import { shotLength, ThrowFx } from './throwFx';
 import { ScreenMarkers } from './markers';
 import { CONTEST_COLOR, ControlPoints, POINT_COLORS } from './points';
 import { GameConnection, type Welcome } from './net';
@@ -166,6 +166,9 @@ export class GameEngine {
   private lastCapturing: string | null = null;
   private lastAttacked = new Set<string>();
   private lastFighters: FighterSnapshot[] = [];
+  /** Quadro atual (para o traço do tiro): lutadores interpolados e quem está sentado num carro. */
+  private frameFighters: FighterSnapshot[] = [];
+  private frameSeated = new Set<string>();
   /** Assistência de mira: segura a mira no inimigo enquanto o golpe sai. */
   private assist: { id: string; until: number } | null = null;
   /** Lock-on: um puxão forte do mouse troca de alvo. */
@@ -611,7 +614,10 @@ export class GameEngine {
       const range = shot.hitbox.shape === 'capsule' ? shot.hitbox.to : 20;
       const dir = dirFromYaw(f.facing);
       const free = this.map ? segmentBoxHit(this.map.boxes, { x: f.pos.x, y: f.y + 1.35, z: f.pos.z }, { x: f.pos.x + dir.x * range, y: f.y + 1.35, z: f.pos.z + dir.z * range }) : 1;
-      this.throwFx?.shot(f.pos, f.facing, range * free);
+      const hb = shot.hitbox;
+      // Mesmos lutadores desenhados neste quadro; quem está no carro não leva bala (a sim tira da briga).
+      const enemies = this.frameFighters.filter((o) => o.team !== f.team && !this.frameSeated.has(o.id) && o.state !== 'ko' && o.state !== 'dead').map((o) => o.pos);
+      this.throwFx?.shot(f.pos, f.facing, shotLength(f.pos, f.facing, range * free, enemies, (hb.shape === 'capsule' ? hb.radius : 0) + DEFAULT_COMBAT_DATA.constants.hurtRadius));
       this.sfxAt('gunshot', f.pos, undefined, 1.2);
     }
     if (!mine) {
@@ -1150,6 +1156,8 @@ export class GameEngine {
       if (i >= 0) sample.fighters[i] = predicted;
     }
 
+    this.frameFighters = sample.fighters;
+    this.frameSeated = new Set((sample.match.cars ?? []).flatMap((c) => c.seats).filter((id): id is string => !!id));
     // Cria/atualiza/remove bonecos.
     const seen = new Set<string>();
     let me: FighterSnapshot | null = null;
@@ -1186,7 +1194,7 @@ export class GameEngine {
     this.lastFighters = sample.fighters;
     // Carros: quem está dentro some (o carro aparece); você, dentro, acompanha o carro desenhado.
     this.cars?.update(sample.match.cars, dt);
-    const seated = new Set((sample.match.cars ?? []).flatMap((c) => c.seats).filter((id): id is string => !!id));
+    const seated = this.frameSeated;
     const myCar = me && sample.match.cars?.find((c) => c.seats.includes(me!.id));
     const drawn = myCar && this.cars?.drawn(myCar.id);
     if (me && drawn) me.pos = { x: drawn.x, z: drawn.z };

@@ -1,0 +1,168 @@
+HOOLIGANS / TORCIDAS: VISÃO GERAL DO PROJETO E DA TECNOLOGIA
+==============================================================
+(estado da branch main em 08/12/2026)
+
+Jogo de briga de torcidas no navegador, multiplayer, numa Fortaleza estilizada
+de 700 x 360 m. Só para desktop. Tudo é TypeScript.
+
+
+1. ESTRUTURA (monorepo pnpm + turbo)
+------------------------------------
+apps/web           Cliente: React 19, three.js 0.186 e Vite 8. Tem o menu, o lobby, a loja e o
+                   jogo 3D (src/game, src/ui).
+apps/api           API HTTP: Fastify 5, better-auth (login), Drizzle ORM e Postgres.
+                   Cuida de perfil, fila, salas e emissão de tickets.
+apps/game          Servidor do jogo: Node com "ws" (WebSocket) e http. Simulação
+                   autoritativa, salas e partidas em memória.
+packages/shared    Código que cliente e servidor compartilham: a simulação de combate
+                   (determinística), o mapa e a cidade, carros e motos, bots, protocolo e codec
+                   binário, economia, XP, desafios do dia, catálogo de visual e torcidas.
+tools/combat-lab   App Vite para ajustar o combate (você contra um boneco, hitboxes
+                   e frame data ao vivo).
+assets-src/        Fontes CC0 da Quaternius (ignoradas pelo git).
+docs/              Planos: cidade, mundo, movimento/combate, personagens, "viciante".
+
+Como rodar: docker compose up -d (Postgres 17 e Redis 7), depois
+pnpm --filter @torcidas/api db:migrate e pnpm dev.
+Portas: web :5173, API :3000, game :4000 e combat-lab :5174
+(scripts/check-ports.mjs avisa se alguma porta já estiver ocupada).
+
+
+2. RENDERIZAÇÃO: PERSONAGENS
+----------------------------
+- Modelo padrão: glTF com pele (skinned), em apps/web/public/models/fighter.glb (~1 MB,
+  compressão meshopt). Cabelo e barba ficam em hair.glb.
+- Esses arquivos são gerados por apps/web/scripts/build-models.mjs
+  (pnpm --filter @torcidas/web models). O script usa gltf-transform + meshoptimizer sobre os
+  pacotes CC0 da Quaternius (Universal Base Characters e as animações UAL 1/2). Não usa Blender.
+  Ele remove texturas e UV, mantém só os clipes usados (Idle, Sprint, Punch_*, Sword_*, Roll,
+  Slide, ClimbUp, OverhandThrow, Pistol_Shoot…) e redireciona as animações para o esqueleto.
+- Carregamento (src/game/fighterModel.ts): a geometria é compartilhada; material, esqueleto e
+  AnimationMixer são de cada lutador. A roupa é pintada no shader.
+- Plano B: se o glb falhar, entra um boneco procedural (character.ts) com pose por código.
+- VRM opcional (vrmFighter.ts, @pixiv/three-vrm): carrega fighter.vrm se ele existir, e os
+  clipes do glb são redirecionados para o humanoide VRM. Esse arquivo NÃO está no repo hoje.
+- Animação (fighterAnim.ts): função pura que leva o estado do sim ao clipe. Os golpes seguem
+  o tick do frame data, não o relógio. Chute e voadora usam pose procedural.
+- Estilo cartoon (toon.ts): MeshToonMaterial com sombra de 2 tons, aro de luz por time
+  (aliado/inimigo) e contorno de casca invertida com espessura constante na tela.
+- Guarda-roupa (wardrobe.ts): cada peça é uma malha com cor por vértice (uma draw call).
+  O catálogo e a validação ficam em packages/shared/src/visual.ts. O que o jogador escolhe é
+  salvo no perfil (jsonb).
+
+
+3. RENDERIZAÇÃO: ARMAS E EFEITOS
+--------------------------------
+- Todas as armas são geometria procedural feita com cilindros e caixas do three
+  (character.ts, setWeapon): garrafa, caco, faca, punhal, cassetete, taco, barra,
+  soqueira, bomba, gás, pistola e revólver. No glTF a arma segue o osso da mão.
+- Arremessos e tiros (throwFx.ts): lata em arco, clarão, nuvem de gás e traçante.
+- Os dados das armas (frame data, hitbox em arco ou cápsula, tiro) ficam em
+  packages/shared/src/combat/weapons.ts e valem igual no cliente e no servidor.
+
+
+4. RENDERIZAÇÃO: CIDADE, RUAS, PRÉDIOS E VEÍCULOS
+-------------------------------------------------
+- Layout fixo, feito à mão, em packages/shared/src/city.ts: CITY = 700 x 360 m, avenidas
+  reais (Beira-Mar, Monsenhor Tabosa…), ruas a cada 60 m, quarteirões de 50x44, marcos
+  (Dragão do Mar, Castelão, Cocó…), 4 sedes de torcida e pontos de dominação.
+- Uma seed sorteia só os detalhes (carros, barracas, altura dos prédios).
+  Cliente e servidor geram o MESMO mapa a partir da seed (generateMap), então o mapa não
+  trafega pela rede.
+- map.ts cuida da colisão (caixas com altura, grade espacial, travessias como capô e grade)
+  e da navegação dos bots.
+- Malhas (apps/web/src/game/scene.ts):
+  * tudo que é parado é fundido por material (mergeGeometries), para fazer poucas draw calls
+    (meta de 150 ou menos);
+  * InstancedMesh para faixas, poças de luz e fachos;
+  * prédios com loja no térreo, janelas acesas (CanvasTexture + emissiveMap), platibanda e
+    caixa d'água; casas com telhado de telha, tudo com cor por vértice;
+  * meio-fio, muro pichado nas bordas e carros feitos de perfil extrudado.
+- Iluminação: noite fixa, céu em canvas, névoa, luz Hemisphere + Directional com sombra de
+  2048 e PointLights nos postes e nas sedes.
+- Qualidade (quality.ts): 4 níveis. Baixa sozinha se o jogo ficar 3 s abaixo de 50 FPS.
+- Veículos (packages/shared/src/cars.ts): carro e moto dirigíveis, simulados no shared
+  (logo, também no servidor). Visual em carViews.ts. As motos têm piloto e garupa.
+
+
+5. MULTIPLAYER / NETCODE
+------------------------
+- Servidor autoritativo (apps/game). Cada processo roda N partidas num loop fixo de 60 Hz
+  (TICK_RATE = 60), com correção de drift.
+- Simulação determinística em packages/shared/src/combat (sim.ts e fsm.ts, com 18 estados).
+  O mesmo step() roda no servidor e no cliente.
+- Cliente → servidor: só inputs (botões + direção), com número de sequência
+  (InputQueue, em shared/src/net.ts).
+- Servidor → cliente: snapshot binário (shared/src/codec.ts) a 30 Hz, ou 20 Hz acima de
+  30 lutadores. Leva versão, tick, ackSeq, tabela de strings e campos fixos por
+  lutador. É o estado inteiro, sem delta (~3,7 KB). PROTOCOL_VERSION = 17.
+- Filtro de interesse por distância (entra a 80 m e sai a 95 m). Aliados e o alvo travado
+  vêm sempre.
+- Predição no cliente: o seu lutador roda localmente e é reconciliado pelo ackSeq,
+  reaplicando os inputs pendentes. O erro pequeno é suavizado. Os outros lutadores são
+  interpolados com 4 ticks de atraso (apps/web/src/game/net.ts).
+- Ainda não há compensação de lag (TODO).
+
+
+6. LOBBIES, FILA E SALAS
+------------------------
+Fluxo da fila rápida ("cidade sem fim"):
+  1. O cliente chama POST /queue na API (joinQueue, em apps/web/src/queue.ts, que repete com
+     backoff enquanto recebe 503).
+  2. A API chama POST /internal/allocate no game (header x-internal-secret).
+  3. O game devolve uma cidade com vaga ou cria uma nova. A vaga de quem caiu fica guardada
+     por 60 s.
+  4. A API assina um ticket JWT HS256 (jose, válido por 2 min, segredo MATCH_TICKET_SECRET)
+     com userId, matchId, time, nick, nível, visual e URL do servidor.
+  5. O cliente abre o WebSocket no game com o ticket, e o game o valida com jwtVerify.
+Salas privadas: GET/POST /rooms e /rooms/join na API (routes/rooms.ts) repassam para
+  /internal/rooms* no game. A sala vive em memória (apps/game/src/rooms.ts): até 50
+  lutadores, o líder adiciona bots e expulsa, e a sala some 5 min depois de vazia.
+Bots (packages/shared/src/bots.ts): máquina de estados (perseguir, atacar, recuar e papéis no
+  bandeirão). Completam vagas e servem no teste de carga.
+Torcidas (shared/src/torcidas.ts): Cearalove, Lions do Pici, Bonde da Jacarecanga e Galera de
+  Messejana. O time vem da torcida escolhida no perfil.
+Redis: está no docker-compose, mas o código ainda NÃO usa. Está planejado para escalar a
+  fila e as sessões entre vários servidores. Hoje é um único game server, com tudo em
+  memória.
+
+
+7. LOGIN E PERSISTÊNCIA
+-----------------------
+- better-auth com Google como provedor. Login anônimo só fora de produção (smoke tests).
+- Postgres via Drizzle (apps/api/src/db/schema.ts):
+  * user, session, account, verification: tabelas do better-auth;
+  * profile: nick único, torcida, visual (jsonb), banimento;
+  * stats: partidas, vitórias, KOs, mortes, assistências, XP;
+  * daily: desafios do dia, 1ª vitória e matchIds (para idempotência).
+- O dinheiro é só da partida: não é salvo. A loja está grátis (FREE_SHOP = true).
+
+
+8. GAMEPLAY (resumo)
+--------------------
+- Combate: golpe leve em combo de 3, pesado carregado, bloqueio e parry, rolamento e esquiva
+  perfeita, empurrão, cabeçada, chute, voadora, lock-on, pisão, esmagar contra o carro,
+  curativo e bandagem, levantar aliado caído e parkour (capô, grade, subir em carro).
+- "Raça": especial da arma (50) e grito da torcida (100).
+- 12 armas, mais os arremessáveis (bomba e gás). As armas de fogo são raras.
+- Sedes: galpão de cada torcida. Na própria cura; na rival, o inimigo perde vida. É o spawn.
+- Modos: "briga" (KOs + dominações: captura em 8 s, renda para o time) e "bandeirão" (melhor
+  de 3). A fila rápida é a cidade sem fim, sem timer.
+- Economia no estilo CS: dinheiro inicial, série de KOs, recompensa (bounty) e bônus de virada.
+- HUD (ui/Game.tsx + hud.css): placar, dominações, minimapa em canvas, feed de KOs, placar no
+  Tab e marcadores na tela.
+- Áudio 100% sintetizado em WebAudio, sem arquivos de som: batucada dinâmica (music.ts),
+  efeitos por material do golpe (sfx.ts) e sons de menu.
+
+
+9. TESTES, CI E DEPLOY
+----------------------
+- Vitest (278 casos): shared (combate, movimento, mapa, cidade, carros, netcode, codec,
+  partidas, bots, XP, visual), game (match, rooms) e web (animação, toon, qualidade,
+  marcadores, fila).
+- Scripts em apps/game/scripts: smoke (fluxo completo api + game), rooms-smoke e load
+  (carga com bots, mede o tick e o tamanho do snapshot).
+- CI no GitHub Actions: lint, typecheck, test e build.
+- Deploy: web na Vercel (vercel.json repassa /api/auth e /backend para a API).
+  A API e o game rodam no Render (render.yaml, plano free, Node 24).
+  O game server em Fortaleza está planejado para depois.

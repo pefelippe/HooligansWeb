@@ -1,4 +1,4 @@
-import { Buttons, DEFAULT_VISUAL, type ServerMessage } from '@torcidas/shared';
+import { Buttons, DEFAULT_VISUAL, scoreToWinFor, type ServerMessage } from '@torcidas/shared';
 import { describe, expect, it } from 'vitest';
 import { GameMatch, RECONNECT_TICKS, SESSION_MIN_TICKS, SESSION_WIN_TICKS, type SessionReport } from '../src/match';
 
@@ -133,5 +133,23 @@ describe('cidade sem fim: sessões', () => {
     const m = new GameMatch('s', 1, () => {}, { roomId: 'r' });
     expect(m.endless).toBe(false);
     expect(m.ticksLeft()).toBeGreaterThan(0);
+  });
+
+  it('sala tem meta de placar e acaba quando um time chega nela', () => {
+    let ended: unknown = null;
+    const m = new GameMatch('s', 1, (_m, r) => (ended = r), { roomId: 'r', maxPerTeam: 1, bots: [0, 0] });
+    expect(m.state.scoreToWin).toBe(scoreToWinFor(1));
+    m.state.score[1] = scoreToWinFor(1);
+    m.tick();
+    expect(m.state.phase).toBe('ended');
+    expect(ended).toMatchObject({ winner: 1 });
+  });
+
+  it('cidade sem fim não tem meta', () => {
+    const m = new GameMatch('c', 1, () => {});
+    expect(m.state.scoreToWin).toBeNull();
+    m.state.score[0] = 10_000;
+    m.tick();
+    expect(m.state.phase).toBe('playing');
   });
 });

@@ -26,6 +26,24 @@ interface Cloud {
 
 // Caixa de 1 m ao longo de +Z a partir da origem (escala no comprimento do tiro).
 const TRACER_GEO = new THREE.BoxGeometry(0.04, 0.04, 1).translate(0, 0, 0.5);
+
+/**
+ * Comprimento do traço: a bala da simulação para no primeiro inimigo da linha (firstInLine), então o
+ * traço também, em vez de atravessar o alvo até a parede. `radius` = raio da cápsula + raio do corpo.
+ */
+export function shotLength(from: Vec2, yaw: number, range: number, targets: readonly Vec2[], radius: number): number {
+  const dx = Math.sin(yaw);
+  const dz = Math.cos(yaw);
+  let best = range;
+  for (const t of targets) {
+    const ox = t.x - from.x;
+    const oz = t.z - from.z;
+    const along = ox * dx + oz * dz;
+    if (along <= 0 || along >= best) continue;
+    if (Math.abs(ox * dz - oz * dx) <= radius) best = along;
+  }
+  return best;
+}
 const CAN_GEO = new THREE.CylinderGeometry(0.13, 0.13, 0.32, 10);
 const BOMB_MAT = new THREE.MeshStandardMaterial({ color: 0x3a2a1a, roughness: 0.8 });
 const GAS_CAN_MAT = new THREE.MeshStandardMaterial({ color: 0x9aa36a, roughness: 0.5, metalness: 0.3 });
@@ -54,7 +72,7 @@ export class ThrowFx {
     this.blasts.push({ ball, ring, age: 0 });
   }
 
-  /** Traço do tiro: some em 0,12 s. */
+  /** Traço do tiro: some em 0,12 s. `range` já cortado na parede e no primeiro alvo (shotLength). */
   shot(from: Vec2, yaw: number, range: number): void {
     const line = new THREE.Mesh(TRACER_GEO, new THREE.MeshBasicMaterial({ color: 0xfff2a8, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
     line.scale.set(1, 1, range);

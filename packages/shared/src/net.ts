@@ -1,9 +1,10 @@
 import type { Fighter } from './combat/fsm';
-import { NEUTRAL_INPUT, type PlayerInput } from './combat/input';
+import { Buttons, NEUTRAL_INPUT, type PlayerInput } from './combat/input';
 import { cloneSim, createFighter, type SimState, step } from './combat/sim';
 import type { CombatData } from './combat/types';
 import { DEFAULT_COMBAT_DATA } from './combat/weapons';
-import type { FighterSnapshot } from './protocol';
+import { type Car, carMovers, predictCar } from './cars';
+import type { FighterSnapshot, MatchSnapshotInfo } from './protocol';
 
 // Netcode: fila de inputs no servidor (um input por tick, sem perder toques de botão)
 // e predição do cliente (aplica o próprio input na hora e reconcilia com o servidor).
@@ -62,6 +63,8 @@ export class Predictor {
   /** Respawn atual da partida (vem do snapshot): sem ele, a predição renasceria antes do servidor. */
   respawnTicks: number;
   private pending: SeqInput[] = [];
+  /** Seu carro previsto (só quando você dirige): o servidor confirma, a reconciliação corrige. */
+  car: Car | null = null;
 
   constructor(
     readonly selfId: string,
@@ -80,10 +83,16 @@ export class Predictor {
     this.pending.push({ seq, input });
     if (this.pending.length > 240) this.pending.shift(); // 4 s sem resposta: descarta o mais velho
     if (this.state) step(this.state, { [this.selfId]: input }, this.data);
+    this.driveCar(input);
+  }
+
+  private driveCar(input: PlayerInput): void {
+    // Entrar e sair ficam com o servidor: na predição o botão do carro não conta.
+    if (this.car && this.base.collision) predictCar(this.base.collision, this.car, { ...input, buttons: input.buttons & ~Buttons.CAR });
   }
 
   /** Volta ao estado do servidor (tick `tick`, input `ackSeq` já aplicado) e reaplica os inputs ainda não confirmados. */
-  reconcile(tick: number, ackSeq: number, serverSelf: Fighter, others: readonly FighterSnapshot[]): void {
+  reconcile(tick: number, ackSeq: number, serverSelf: Fighter, others: readonly FighterSnapshot[], cars?: MatchSnapshotInfo['cars']): void {
     this.pending = this.pending.filter((p) => p.seq > ackSeq);
     const self = cloneFighter(serverSelf);
     const dummies = others
@@ -98,8 +107,17 @@ export class Predictor {
       respawnTicks: this.respawnTicks,
       ...(this.base.collision ? { collision: this.base.collision } : {}),
       ...(this.base.rules ? { rules: this.base.rules } : {}),
+      // Carros parados onde o snapshot mostra: lataria sólida e pular por cima também na predição.
+      ...(cars?.length ? { movers: carMovers(cars) } : {}),
     };
-    for (const p of this.pending) step(this.state, { [this.selfId]: p.input }, this.data);
+    const mine = serverSelf.vehicle ? cars?.find((c) => c.id === serverSelf.vehicle && c.seats[0] === this.selfId && !c.dead) : undefined;
+    this.car = mine
+      ? { id: mine.id, kind: mine.moto ? 'moto' : 'carro', pos: { x: mine.x, z: mine.z }, yaw: mine.yaw, speed: mine.speed, hp: mine.hp, color: mine.color, seats: [...mine.seats], home: { x: mine.x, z: mine.z, yaw: mine.yaw }, deadUntil: 0, hits: {} }
+      : null;
+    for (const p of this.pending) {
+      step(this.state, { [this.selfId]: p.input }, this.data);
+      this.driveCar(p.input);
+    }
   }
 
   get unconfirmed(): number {

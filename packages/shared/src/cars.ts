@@ -4,16 +4,18 @@ import { Buttons, type PlayerInput } from './combat/input';
 import { knockAway } from './combat/sim';
 import { TICK_RATE, type Vec2 } from './combat/types';
 import { DEFAULT_COMBAT_DATA } from './combat/weapons';
-import { type GameMap, resolveCircleCollision } from './map';
+import { type GameMap, type Mover, resolveCircleCollision } from './map';
 
 // Carros dirigíveis (cidade). Ficam na partida, fora do mapa estático (a grade de colisão é das caixas
 // paradas). Quem está dentro sai da briga (`Fighter.vehicle`): não bate, não apanha, não domina.
-// v1: só o servidor simula (sem predição do motorista); carro parado ou de aliado não bloqueia quem
-// está a pé; carro não bate em carro; bots não dirigem.
+// v1: só o servidor simula (sem predição do motorista); a lataria é sólida para quem está a pé e dá para
+// pular por cima (SimState.movers), mas não dá para ficar em pé no teto; carro não bate em carro; bots não dirigem.
 
 export const CAR = {
   hw: 0.95,
   hd: 2.2,
+  /** Altura da lataria (pular por cima). */
+  h: 1.45,
   seats: 4,
   /** m/s: ~2,5× a corrida. */
   maxSpeed: 18,
@@ -48,6 +50,7 @@ export const MOTO: typeof CAR = {
   ...CAR,
   hw: 0.4,
   hd: 1.05,
+  h: 1.1,
   seats: 2,
   maxSpeed: 22,
   reverseSpeed: 3,
@@ -133,6 +136,8 @@ export function carDistance(car: Pick<Car, 'pos' | 'yaw'> & { kind?: VehicleKind
 }
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+/** Raspando na parede, a lataria gira até isto por tick (rad) para se alinhar com ela. */
+export const WALL_ALIGN = 0.1;
 
 /** Ponto do carro no mundo a partir do referencial dele (x direita, z frente). */
 function local(car: Car, p: Vec2): Vec2 {
@@ -145,6 +150,16 @@ interface CarWorld {
   tick: number;
   fighters: Fighter[];
   collision: Pick<GameMap, 'boxes' | 'circles' | 'halfW' | 'halfD'>;
+}
+
+/**
+ * Predição do motorista no cliente: só dirigir e bater na parede, igual ao servidor (stepCars faz o mesmo
+ * nesta ordem). Atropelar, amassar e explodir ficam com o servidor; a reconciliação corrige.
+ */
+export function predictCar(collision: CarWorld['collision'], car: Car, input: PlayerInput | undefined): void {
+  const dt = 1 / TICK_RATE;
+  drive(car, input, dt);
+  move({ tick: 0, fighters: [], collision }, car, dt);
 }
 
 /**
@@ -208,6 +223,17 @@ export function stepCars(w: CarWorld, cars: Car[], inputs: Readonly<Record<strin
   return events;
 }
 
+/** Carros inteiros como obstáculos da simulação (lataria sólida, pular por cima). Destruído não conta. */
+export function carMovers(cars: readonly { pos?: Vec2; x?: number; z?: number; yaw: number; kind?: VehicleKind; moto?: true; deadUntil?: number; dead?: boolean }[]): Mover[] {
+  const out: Mover[] = [];
+  for (const c of cars) {
+    if (c.deadUntil || c.dead) continue;
+    const S = vehicleSpec(c.kind ?? (c.moto ? 'moto' : 'carro'));
+    out.push({ x: c.pos?.x ?? c.x ?? 0, z: c.pos?.z ?? c.z ?? 0, yaw: c.yaw, hw: S.hw, hd: S.hd, h: S.h });
+  }
+  return out;
+}
+
 /** Vai para onde o motorista aponta: vira na direção do WASD e acelera; apontar para trás freia e dá ré. */
 function drive(car: Car, input: PlayerInput | undefined, dt: number): void {
   const CAR = vehicleSpec(car.kind);
@@ -236,15 +262,26 @@ function move(w: CarWorld, car: Car, dt: number): void {
   if (Math.abs(car.speed) < 1e-3) return;
   const S = vehicleSpec(car.kind);
   const f = dirFromYaw(car.yaw);
+  const from = car.pos;
   car.pos = { x: car.pos.x + f.x * car.speed * dt, z: car.pos.z + f.z * car.speed * dt };
   const front = { x: car.pos.x + f.x * S.bodyOffset, z: car.pos.z + f.z * S.bodyOffset };
   const back = { x: car.pos.x - f.x * S.bodyOffset, z: car.pos.z - f.z * S.bodyOffset };
   const pushed = Math.max(resolveCircleCollision(front, S.bodyRadius, w.collision), resolveCircleCollision(back, S.bodyRadius, w.collision));
   car.pos = { x: (front.x + back.x) / 2, z: (front.z + back.z) / 2 };
   if (pushed > 0.02) {
-    const impact = Math.abs(car.speed);
-    if (impact > 6) car.hp -= (impact - 6) * S.crashDamagePerMs;
-    car.speed *= 0.2;
+    // Fica a parte do movimento que a parede deixou: de frente ~0 (para), raspando ~cos do ângulo.
+    const dx = car.pos.x - from.x;
+    const dz = car.pos.z - from.z;
+    const keep = Math.max(0, Math.min(1, (dx * f.x + dz * f.z) / (car.speed * dt)));
+    const lost = Math.abs(car.speed) * (1 - keep);
+    if (lost > 6) car.hp -= (lost - 6) * S.crashDamagePerMs;
+    car.speed *= keep;
+    // Raspando (até ~60°): a lataria se alinha com a parede, senão o nariz entra nela de novo a cada tick.
+    // No máximo WALL_ALIGN por tick: a câmera de quem dirige segue a lataria, giro seco dá tranco.
+    if (keep > 0.5 && Math.hypot(dx, dz) > 1e-4) {
+      const d = wrap(Math.atan2(dx, dz) + (car.speed < 0 ? Math.PI : 0) - car.yaw);
+      car.yaw = wrap(car.yaw + Math.max(-WALL_ALIGN, Math.min(WALL_ALIGN, d)));
+    }
   }
 }
 

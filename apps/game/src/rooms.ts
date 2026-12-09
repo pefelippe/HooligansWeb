@@ -1,4 +1,4 @@
-import { type CharacterVisual, isTeam, type LobbyServerMessage, type MatchSize, type MatchTicketClaims, type RoomInfo, type RoomSummary, type TeamSide } from '@torcidas/shared';
+import { type CharacterVisual, type LobbyServerMessage, type MatchSize, type MatchTicketClaims, type RoomInfo, type RoomSummary, type TeamSide } from '@torcidas/shared';
 import { randomInt, randomUUID } from 'node:crypto';
 
 // Salas: lobby + partidas. O líder configura (bots, pública/privada, expulsar) e começa;

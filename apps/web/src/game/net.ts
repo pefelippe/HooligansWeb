@@ -198,8 +198,22 @@ export class GameConnection {
         move: sameState ? fa.move : alpha < 0.5 ? fa.move : fb.move,
       });
     }
-    return { tick: a.tick + span * alpha, match: b.match, fighters };
+    // Carros no mesmo instante dos lutadores (senão o atropelamento aparece antes de o carro chegar).
+    return { tick: a.tick + span * alpha, match: { ...b.match, cars: lerpCars(a.match.cars, b.match.cars, alpha) }, fighters };
   }
+}
+
+type CarInfo = NonNullable<MatchSnapshotInfo['cars']>[number];
+
+/** Carros entre dois snapshots: posição e yaw interpolados; o resto (assentos, vida) do mais novo. Salto grande (vaga, respawn) não interpola. */
+export function lerpCars(a: readonly CarInfo[] | undefined, b: CarInfo[] | undefined, alpha: number): CarInfo[] | undefined {
+  if (!b || !a || alpha >= 1) return b;
+  const prev = new Map(a.map((c) => [c.id, c]));
+  return b.map((cb) => {
+    const ca = prev.get(cb.id);
+    if (!ca || ca.dead !== cb.dead || Math.hypot(cb.x - ca.x, cb.z - ca.z) > 6) return cb;
+    return { ...cb, x: ca.x + (cb.x - ca.x) * alpha, z: ca.z + (cb.z - ca.z) * alpha, yaw: lerpAngle(ca.yaw, cb.yaw, alpha) };
+  });
 }
 
 function lerpAngle(a: number, b: number, t: number): number {

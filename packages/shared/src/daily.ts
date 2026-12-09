@@ -7,12 +7,12 @@ const DAY_MS = 86_400_000;
 const FORTALEZA_MS = -3 * 3_600_000;
 
 /** Dia de jogo, "AAAA-MM-DD". */
-export function gameDay(now: number = Date.now()): string {
+export function gameDay(now: number): string {
   return new Date(now + FORTALEZA_MS).toISOString().slice(0, 10);
 }
 
 /** Quanto falta para o próximo dia de jogo (desafios novos). */
-export function msToNextDay(now: number = Date.now()): number {
+export function msToNextDay(now: number): number {
   const local = now + FORTALEZA_MS;
   return DAY_MS - (((local % DAY_MS) + DAY_MS) % DAY_MS);
 }

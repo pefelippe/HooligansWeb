@@ -1,11 +1,11 @@
 import { isAlive, isStanding, type Fighter } from './combat/fsm';
-import { type Car, type CarEvent, createCars, stepCars } from './cars';
+import { type Car, type CarEvent, createCars, carMovers, stepCars } from './cars';
 import { dist } from './combat/geometry';
 import type { PlayerInput } from './combat/input';
 import { buy, type BuyResult } from './combat/shop';
 import { createFighter, createSim, equipItem, type SimEvent, type SimState, spawnPoint, step, type StepHooks } from './combat/sim';
 import { addMoney, ECONOMY } from './combat/economy';
-import { type PerTeam, perTeam, TEAM_COUNT, TEAMS, type TeamSide, TICK_RATE, type Vec2 } from './combat/types';
+import { type PerTeam, perTeam, TEAMS, type TeamSide, TICK_RATE, type Vec2 } from './combat/types';
 import { DEFAULT_COMBAT_DATA } from './combat/weapons';
 import { type ControlPointDef, type GameMap, generateMap, inDominacao, inRect, type MapSize } from './map';
 import type { CharacterVisual } from './visual';
@@ -117,6 +117,8 @@ export interface MatchState {
   capturing: PerTeam<ControlPointDef['id'] | null>;
   /** null = sem fim (cidade da fila rápida: gente entra e sai, o placar segue). */
   endsAtTick: number | null;
+  /** Briga de sala: quem chega neste placar primeiro vence antes do tempo. null = só o tempo (ou sem fim). */
+  scoreToWin: number | null;
   phase: 'playing' | 'ended';
   roster: Record<string, RosterEntry>;
   result: MatchResult | null;
@@ -147,7 +149,19 @@ export function simSedes(map: GameMap): SimState['sedes'] {
   return map.sedes.map((sd) => ({ team: sd.team, pos: sd.spawn, area: sd.area }));
 }
 
-export function createMatch(id: string, seed: number, durationTicks: number | null = MATCH.durationTicks, mode: MatchMode = 'briga', mapSize: MapSize = 'medio'): MatchState {
+/** Meta de placar da briga de sala: cresce com o tamanho (mais gente, mais KOs por minuto). */
+export function scoreToWinFor(perTeam: number): number {
+  return 50 + 5 * perTeam;
+}
+
+export function createMatch(
+  id: string,
+  seed: number,
+  durationTicks: number | null = MATCH.durationTicks,
+  mode: MatchMode = 'briga',
+  mapSize: MapSize = 'medio',
+  scoreToWin: number | null = null,
+): MatchState {
   const map = generateMap(seed, mapSize);
   const sim = createSim([], {
     sedes: simSedes(map),
@@ -175,6 +189,7 @@ export function createMatch(id: string, seed: number, durationTicks: number | nu
     points: map.controlPoints.map((cp) => ({ id: cp.id, owner: null, capTeam: null, progress: 0, contested: false })),
     playerCaptures: {},
     endsAtTick: durationTicks,
+    scoreToWin: mode === 'briga' ? scoreToWin : null,
     phase: 'playing',
     roster: {},
     result: null,
@@ -325,6 +340,7 @@ export function stepMatch(m: MatchState, inputs: Readonly<Record<string, PlayerI
   if (m.phase !== 'playing') return [];
   m.sim.respawnTicks = respawnTicksAt(m);
   const carEvents = m.cars.length ? stepCars({ tick: m.sim.tick + 1, fighters: m.sim.fighters, collision: m.sim.collision ?? m.map }, m.cars, inputs, m.carHeld) : [];
+  if (m.cars.length) m.sim.movers = carMovers(m.cars);
   const events: MatchEvent[] = [...carEvents, ...step(m.sim, inputs, DEFAULT_COMBAT_DATA, hooks)];
   for (const e of events) {
     if (e.type !== 'ko') continue;
@@ -343,7 +359,10 @@ export function stepMatch(m: MatchState, inputs: Readonly<Record<string, PlayerI
   }
   if (m.mode === 'bandeirao') stepFlags(m, events);
   else stepPoints(m, events);
-  const won = m.mode === 'bandeirao' && m.captures.some((n) => n >= DEFAULT_COMBAT_DATA.constants.flag.capturesToWin);
+  const target = m.scoreToWin;
+  const won =
+    (m.mode === 'bandeirao' && m.captures.some((n) => n >= DEFAULT_COMBAT_DATA.constants.flag.capturesToWin)) ||
+    (target !== null && m.score.some((n) => n >= target));
   if (won || (m.endsAtTick !== null && m.sim.tick >= m.endsAtTick)) {
     m.phase = 'ended';
     for (const fl of m.flags) {

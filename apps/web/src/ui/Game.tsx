@@ -341,7 +341,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
             {secs !== null && (
               <div className={`h-clock ${secs <= 60 ? 'urgent' : ''}`}>
                 <b>{fmtClock(secs)}</b>
-                <small>{secs <= 60 ? 'Último minuto' : 'Tempo'}</small>
+                <small>{secs <= 60 ? 'Último minuto' : hud.match.scoreToWin ? `Primeiro a ${hud.match.scoreToWin}` : 'Tempo'}</small>
               </div>
             )}
           </div>

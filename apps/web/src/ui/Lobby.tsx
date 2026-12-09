@@ -1,4 +1,4 @@
-import { type LobbyClientMessage, type LobbyServerMessage, PROTOCOL_VERSION, type RoomInfo, type TeamSide, TORCIDAS } from '@torcidas/shared';
+import { type LobbyClientMessage, type LobbyServerMessage, PROTOCOL_VERSION, type RoomInfo, TORCIDAS } from '@torcidas/shared';
 import { useEffect, useRef, useState } from 'react';
 import { Game } from './Game';
 import { Badge, Key } from './kit';

@@ -27,6 +27,7 @@ body { margin: 0; overflow: hidden; background: var(--bg); }
 .bar > i { display: block; height: 100%; }
 .timeline { display: flex; height: 12px; margin-top: 6px; position: relative; border-radius: 3px; overflow: hidden; }
 .timeline > span { height: 100%; }
+.timeline > .cancel { position: absolute; bottom: 0; height: 4px; background: #7bf1a8; }
 .timeline > .cursor { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #fff; }
 .row { display: flex; justify-content: space-between; gap: 8px; }
 .muted { color: var(--muted); }

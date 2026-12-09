@@ -167,7 +167,8 @@ describe('golpes', () => {
     // Aperta leve a cada 6 ticks (soltando entre um e outro); o buffer segura até o cancel window.
     const ev = run(s, data, 80, (t) => ({ a: inp(t < 40 && t % 6 === 1 ? LIGHT : 0, FACE_PLUS_Z), b: inp(0, FACE_MINUS_Z) }));
     const moves = ofType(ev, 'hit').map((h) => h.move);
-    expect(moves).toEqual(['punhos.l1', 'punhos.l2', 'punhos.l3']);
+    // Quem continua apertando depois do 3º recomeça o combo (o leve fica na fila até o l3 acabar).
+    expect(moves.slice(0, 3)).toEqual(['punhos.l1', 'punhos.l2', 'punhos.l3']);
   });
 
   it('sem estamina não ataca (anti-spam)', () => {

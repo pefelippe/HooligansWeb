@@ -30,7 +30,7 @@ const HEAVY_BASE: Omit<MoveDef, 'id'> = {
   damage: 16,
   staminaCost: 22,
   hitbox: { shape: 'arc', range: 1.3, halfAngleDeg: 45 },
-  hitstun: 26,
+  hitstun: 30, // +4 no acerto (26 deixava o pesado em +0: arriscar 14 ticks de startup sem ganhar nada)
   blockstun: 16,
   knockback: 4,
   hitstop: 6,
