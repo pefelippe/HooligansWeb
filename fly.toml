@@ -1,0 +1,32 @@
+# Game server no Fly.io, em São Paulo (perto de Fortaleza). A API e o web continuam no Render e na Vercel.
+# Segredos (iguais aos da API no Render): fly secrets set MATCH_TICKET_SECRET=... INTERNAL_SECRET=...
+# Uma máquina só: a partida vive na memória, então duas máquinas separariam os jogadores (deploy com --ha=false).
+app = "hooligans-game"
+primary_region = "gru"
+
+[build]
+  dockerfile = "apps/game/Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  GAME_PORT = "8080"
+  API_INTERNAL_URL = "https://hooligans-api.onrender.com"
+  GAME_PUBLIC_URL = "wss://hooligans-game.fly.dev"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/health"
+    interval = "15s"
+    timeout = "5s"
+    grace_period = "20s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
