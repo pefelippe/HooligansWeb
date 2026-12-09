@@ -8,3 +8,6 @@
 !.env.example
 assets-src
 docs
+.claude
+.agents
+.github
