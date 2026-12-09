@@ -92,7 +92,7 @@ export function App() {
     }
   }, []);
   useEffect(() => {
-    load().catch(() => setError('API fora do ar (http://localhost:3000)'));
+    load().catch(() => setError(import.meta.env.PROD ? 'Servidor fora do ar. Tente de novo em instantes.' : 'API fora do ar (http://localhost:3000)'));
   }, [load]);
 
   // Convite por link: entra na sala assim que estiver logado e com perfil.

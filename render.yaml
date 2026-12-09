@@ -6,7 +6,7 @@ services:
     runtime: node
     plan: free
     buildCommand: corepack enable && pnpm install --frozen-lockfile --prod=false
-    startCommand: pnpm --filter @torcidas/api start
+    startCommand: pnpm --filter @torcidas/api db:migrate && pnpm --filter @torcidas/api start
     healthCheckPath: /health
     envVars:
       - key: NODE_VERSION
