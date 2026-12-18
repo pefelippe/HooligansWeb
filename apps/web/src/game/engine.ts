@@ -1,10 +1,12 @@
 import {
   angleDiff,
-  AV_HW,
   AVENIDAS,
+  CALCADA,
   CITY_SEDES,
   cityBlocks,
   ORLA,
+  REGIOES,
+  RUAS_NS,
   type Torcida,
   Buttons,
   carDistance,
@@ -16,6 +18,7 @@ import {
   type Fighter,
   type FighterSnapshot,
   generateMap,
+  groundHeight,
   inRect,
   mapCollision,
   type GameMap,
@@ -25,10 +28,13 @@ import {
   Predictor,
   sedeFacing,
   segmentBoxHit,
+  SHOT_FROM_Y,
+  SHOT_TO_Y,
   simSedes,
   type RosterEntry,
   type TeamSide,
   TICK_MS,
+  TICK_RATE,
   toSnapshot,
   TORCIDAS,
   type Vec2,
@@ -42,13 +48,15 @@ import * as THREE from 'three';
 import { CharacterView } from './character';
 import { fighterAsset } from './fighterModel';
 import { loadVrmModel, vrmAsset } from './vrmFighter';
-import { CombatFx, type ComicStyle } from './fx';
-import { shotLength, ThrowFx } from './throwFx';
+import { CombatFx, type ComicStyle, pointScale } from './fx';
+import { aimDistance, shotLength, ThrowFx } from './throwFx';
 import { ScreenMarkers } from './markers';
 import { CONTEST_COLOR, ControlPoints, POINT_COLORS } from './points';
 import { GameConnection, type Welcome } from './net';
-import { QUALITY_LEVELS, type QualityState, stepQuality } from './quality';
-import { buildScene } from './scene';
+import { pixelRatioFor, QUALITY_LEVELS, type QualityState, stepQuality } from './quality';
+import { waterTime } from './water';
+import { aplicarHora, bakeEnvironment, CICLO_S, followSun, horaFixa, SHADOW_FOOT, SHADOW_HELI, setShadowArea, type SkyRig } from './sky';
+import { buildScene, dropGates } from './scene';
 import { CarViews } from './carViews';
 import { initialsOf, inkOn, SHIELD } from '../ui/kit';
 import { setMusicIntensity, startMusic, stopMusic, toggleMusic, isMusicOn } from './music';
@@ -78,7 +86,7 @@ export interface HudState {
   rtt: number;
   /** Desempenho (só em dev): FPS, tempo de frame, draw calls, triângulos e nível de qualidade. */
   perf: { fps: number; ms: number; calls: number; tris: number; quality: number } | null;
-  /** Dicas de contexto (X: levantar, R: especial...). */
+  /** Dicas de contexto (E: entrar no carro, 1: curativo...). */
   prompts: string[];
   warnings: string[];
   muted: boolean;
@@ -95,6 +103,8 @@ export interface FeedEntry {
   from?: { nick: string; team: TeamSide; toTeam: boolean };
 }
 
+export type WheelKind = 'arma' | 'emote';
+
 export interface EngineCallbacks {
   onHud(h: HudState): void;
   /** Feed do topo: sistema (nocautes, dominações) ou chat de jogador (`from`). */
@@ -110,7 +120,8 @@ export interface EngineCallbacks {
   /** Apertou 1–5 ou girou a roda do mouse: a barra de itens aparece por uns segundos. */
   onHotbar?(): void;
   /** Z segurado: roda de armas. Direção do mouse acumulada; null = fechou (commit = soltou a tecla). */
-  onWheel(v: { x: number; y: number } | null, commit: boolean): void;
+  /** Roda segurada (Z = armas, T = provocações): posição do mouse; soltar manda `commit`. */
+  onWheel(v: { x: number; y: number } | null, commit: boolean, kind: WheelKind): void;
   /** Tab segurado: placar. */
   onScoreboard(show: boolean): void;
   /** O jogador soltou o mouse (Esc com pointer lock): abre o menu. */
@@ -120,7 +131,12 @@ export interface EngineCallbacks {
   onNotice?(text: string, kind: 'ally' | 'enemy' | 'cash'): void;
   /** Momento de tela: cura (flash verde na borda) e fúria pronta (faixa "FÚRIA PRONTA · B"). */
   onPulse?(kind: 'heal' | 'furyReady'): void;
+  /** Letreiro grande no meio da tela (sequência de nocautes, captura). */
+  onBanner?(text: string, kind: 'streak' | 'capture'): void;
 }
+
+/** Letreiro da sequência de nocautes sem morrer (índice = nocautes). */
+const STREAK = [null, null, 'DUPLO!', 'TRIPLO!', 'IMPARÁVEL!'] as const;
 
 const SENS_KEY = 'torcidas.sens';
 function readSens(): number {
@@ -133,6 +149,8 @@ function readSens(): number {
 }
 
 const CAM_DIST = 4.4;
+/** Distância da câmera em cada veículo (m): tem que caber ele inteiro e a rua em volta. */
+const RIDE_CAM: Record<VehicleKind, number> = { bicicleta: 6.5, moto: 7.5, carro: 10.5, van: 12.5, tanque: 12.5, helicoptero: 15 };
 
 /** Textos do E perto/dentro de cada veículo. */
 const VEICULO: Record<VehicleKind, { dirigir: string; carona: string; sair: string }> = {
@@ -153,6 +171,8 @@ const BIG_W = 1400;
 /** Faixa de mar acima da areia e margem nas outras bordas do mapa inteiro (m). */
 const BIG_SEA = 16;
 const MAP_PAD = 4;
+/** Moldura dos quarteirões no mapa inteiro, por região. */
+const REGIAO_COR: Record<string, string> = { 'Beira-Mar': '#4cc3e0', Paracuru: '#f2c230', Caucaia: '#ef6f5a', Aquiraz: '#4fc27a', Pacajus: '#f08c2e' };
 /** Mundo -> pixels do chão pré-desenhado. */
 interface MapProj {
   sx: number;
@@ -223,6 +243,12 @@ function crest(g: CanvasRenderingContext2D, t: Torcida, x: number, y: number, w:
   g.restore();
 }
 const SHOULDER = 0.7;
+/** Giro vertical da câmera (rad): de quase reto para cima a quase reto para baixo. */
+const PITCH_MIN = -0.9;
+const PITCH_MAX = 1.4;
+const FP_KEY = 'torcidas.primeiraPessoa';
+/** Estados em que a 1ª pessoa sai (o corpo cai ou voa e a câmera nos olhos enjoa). */
+const FP_OFF_STATES = new Set(['knockdown', 'getup', 'ko', 'dead', 'traverse']);
 /** Assistência de mira (sem lock-on): alcance e meia-abertura do cone. */
 const ASSIST_RANGE = 3;
 const ASSIST_HALF_ANGLE = (35 * Math.PI) / 180;
@@ -230,18 +256,23 @@ const ASSIST_HALF_ANGLE = (35 * Math.PI) / 180;
 const OTHERS_FX_RANGE = 20;
 
 /** Renderizador do jogo (o modo `?shot` usa o mesmo, para os prints medirem o que o jogador vê). */
+/** Plano próximo da câmera (m): com a câmera nunca a menos de ~0,4 m de nada, 0,2 dá folga de precisão ao chão. */
+export const NEAR = 0.2;
+
 export function createRenderer(canvas: HTMLCanvasElement): THREE.WebGLRenderer {
-  // Profundidade logarítmica: os pisos do chão ficam a décimos de mm um do outro e piscavam de longe (helicóptero).
-  const r = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
-  r.setPixelRatio(QUALITY_LEVELS[0].pixelRatio);
+  // Profundidade normal: o chão tem camadas com folga de 2 cm (scene.ts, LAYER) e o near é 0,2 m.
+  const r = new THREE.WebGLRenderer({ canvas, antialias: true });
   r.shadowMap.enabled = true;
-  r.shadowMap.type = THREE.PCFSoftShadowMap;
+  r.shadowMap.type = THREE.PCFShadowMap; // o PCFSoft saiu do three (0.186 já trocava por este, com aviso)
+  // Cor de cinema (ACES) e saída sRGB: mais contraste e cor sem custo por frame.
+  r.toneMapping = THREE.ACESFilmicToneMapping;
+  r.outputColorSpace = THREE.SRGBColorSpace;
   return r;
 }
 
 export class GameEngine {
   private readonly renderer: THREE.WebGLRenderer;
-  private readonly camera = new THREE.PerspectiveCamera(65, 1, 0.1, 300);
+  private readonly camera = new THREE.PerspectiveCamera(65, 1, NEAR, 300);
   private scene: THREE.Scene | null = null;
   private map: GameMap | null = null;
   private readonly conn: GameConnection;
@@ -257,6 +288,14 @@ export class GameEngine {
   private hudAcc = 0;
   private yaw = Math.PI / 2;
   private pitch = 0.25;
+  private rig: SkyRig | null = null;
+  /** Hora travada por `?hora=` ou pelo painel de dev; null = ciclo. */
+  private hora: number | null = null;
+  private welcomeTick = 0;
+  /** Tecla P: câmera nos olhos (a pé). Carro, caído e KO voltam sozinhos para a 3ª pessoa. */
+  private firstPerson = localStorage.getItem(FP_KEY) === '1';
+  /** 1ª pessoa valendo neste frame. */
+  private fpNow = false;
   private shake = 0;
   /** Pulso de zoom da câmera (acerto na fúria), decai até 0. */
   private furyPulse = 0;
@@ -275,8 +314,11 @@ export class GameEngine {
   private sens = readSens();
   /** 0..1: transição da câmera para a mira (aproxima e fecha o campo de visão). */
   private aimT = 0;
+  /** Distância da câmera, suavizada (entrar e sair de veículo). */
+  private camFar = CAM_DIST;
   /** Roda de itens aberta: vetor do mouse (a câmera não gira enquanto isso). */
   private wheel: { x: number; y: number } | null = null;
+  private wheelKind: WheelKind = 'arma';
   inputEnabled = true;
   private readonly cleanup: (() => void)[] = [];
   /** Estado anterior de cada lutador, para disparar sons de assobio, passos, pulo e aterrissagem. */
@@ -285,6 +327,8 @@ export class GameEngine {
   private meNow: FighterSnapshot | null = null;
   // Predição do próprio lutador.
   private predictor: Predictor | null = null;
+  /** Colisão que a predição usa (o portão da sede invadida muda nela). */
+  private solids: ReturnType<typeof mapCollision> | null = null;
   private predPrev: Vec2 | null = null;
   /** Correção visual: erro de reconciliação que decai em vez de "teleportar". */
   private predOffset = { x: 0, z: 0 };
@@ -312,6 +356,16 @@ export class GameEngine {
   /** Lock-on: um puxão forte do mouse troca de alvo. */
   private flick = { acc: 0, at: 0 };
   private sun: THREE.DirectionalLight | null = null;
+  private shadowFrame = 0;
+  /** Soco de zoom do hitstop (decai), câmera lenta do seu nocaute (s restantes), sequência de nocautes. */
+  private hitPunch = 0;
+  private slowmo = 0;
+  private streak = 0;
+  /** Nocauteados voando: rastro até o instante (ms). */
+  private readonly flying = new Map<string, number>();
+  private closeDev: (() => void) | null = null;
+  /** F2 soltou o mouse: não é o Esc, não abre o menu. */
+  private devSolta = false;
   /** B segurado: minimapa vira o mapa inteiro. */
   private bigMap = false;
 
@@ -379,6 +433,7 @@ export class GameEngine {
     this.points?.dispose();
     this.markers?.dispose();
     this.cars?.dispose();
+    this.closeDev?.();
     this.renderer.dispose();
     stopMusic();
     stopAllLoops();
@@ -442,6 +497,13 @@ export class GameEngine {
     this.conn.equip(item);
   }
 
+  /** Provocação escolhida na roda; sem escolha, sorteia (nunca a mesma duas vezes seguidas). O servidor só aceita parado. */
+  emote(id?: string): void {
+    const pool = EMOTES.filter((x) => x !== this.lastEmote);
+    this.lastEmote = id && (EMOTES as readonly string[]).includes(id) ? id : (pool[Math.floor(Math.random() * pool.length)] ?? EMOTES[0]);
+    this.conn.emote(this.lastEmote);
+  }
+
   toggleMute(): void {
     setMuted(!isMuted());
   }
@@ -474,17 +536,44 @@ export class GameEngine {
     }
   }
 
+  /** Dia e noite pelo relógio do servidor: todos na partida veem a mesma hora. */
+  private passarHora(now: number): void {
+    if (!this.rig || !this.scene) return;
+    // Antes do primeiro snapshot o relógio é 0: vale o tick das boas-vindas.
+    const tick = Math.max(this.welcomeTick, this.conn.serverTick(now));
+    aplicarHora(this.rig, this.scene, this.renderer, this.hora ?? tick / TICK_RATE / CICLO_S);
+  }
+
+  /** Painel de dev (F2 no `pnpm dev`, ou `?dev`): comandos da partida, cor e luz ao vivo. */
+  private openDev(): void {
+    const { scene, rig } = this;
+    if (!scene || !rig) return;
+    void import('./devPanel').then((m) => {
+      if (this.scene === scene && !this.closeDev) this.closeDev = m.openDevPanel(this.renderer, scene, rig, (cmd, kind) => this.conn.dev(cmd, kind));
+    });
+  }
+
   private onWelcome(w: Welcome): void {
     this.welcome = w;
-    this.map = generateMap(w.seed, w.mapSize);
-    const { scene, sun } = buildScene(this.map, w.team);
+    this.map = generateMap(w.seed, w.mapSize, w.teams);
+    const { scene, sun, rig } = buildScene(this.map, w.team);
+    bakeEnvironment(this.renderer, scene);
+    this.rig = rig;
+    this.hora = horaFixa();
+    this.welcomeTick = w.tick;
+    this.passarHora(performance.now());
+    // ?dev: painel de cor e luz ao vivo (import dinâmico, fora do bundle de produção).
+    const devAberto = !!this.closeDev || new URLSearchParams(location.search).has('dev');
+    this.closeDev?.();
+    this.closeDev = null;
     this.scene = scene;
     this.sun = sun;
+    if (devAberto) this.openDev();
     sun.castShadow = QUALITY_LEVELS[this.quality.level]!.shadows;
     this.fx?.dispose();
     this.fx = new CombatFx(scene);
     this.cars?.dispose();
-    this.cars = new CarViews(scene, this.map?.boxes ?? []);
+    this.cars = new CarViews(scene, this.map?.boxes ?? [], this.fx);
     this.throwFx = new ThrowFx(scene);
     this.points?.dispose();
     this.points = new ControlPoints(scene, this.map, w.team);
@@ -494,8 +583,7 @@ export class GameEngine {
     this.predictor = new Predictor(w.you, {
       sedes: simSedes(this.map),
       arenaHalfSize: Math.max(this.map.halfW, this.map.halfD, this.map.northZ ?? 0),
-      collision: mapCollision(this.map),
-      rules: { downed: true },
+      collision: (this.solids = mapCollision(this.map)),
     });
     this.miniBase = null;
     this.bigBase = null;
@@ -509,6 +597,8 @@ export class GameEngine {
   private reconcile(tick: number, ackSeq: number, self: Fighter | undefined, fighters: FighterSnapshot[]): void {
     const p = this.predictor;
     if (!p || !self) return;
+    const ativo = this.conn.latest?.match.points[0]?.id;
+    if (this.solids) this.solids.sedeAberta = this.map?.controlPoints.find((c) => c.id === ativo)?.sede;
     const respawn = this.conn.latest?.match.respawnTicks;
     if (respawn) p.respawnTicks = respawn;
     const before = p.self ? { ...p.self.pos } : null;
@@ -562,6 +652,9 @@ export class GameEngine {
     playSound(name, { volume: sp.volume * gain, pan: sp.pan, ...(material ? { material } : {}) });
   }
 
+  /** Última coisa que você tinha na mão (som de sacar). */
+  private heldId: string | null = null;
+
   private materialOf(id: string): HitMaterial {
     const f = this.conn.latest?.fighters.get(id);
     const w = f ? DEFAULT_COMBAT_DATA.weapons[f.weapon] : undefined;
@@ -606,14 +699,24 @@ export class GameEngine {
         case 'hit': {
           const crit = e.backstab || e.counter || e.knockdown;
           const mine = e.attacker === you || e.target === you;
-          this.damageFx(e.target, e.damage, e.target === you ? 'taken' : e.attacker === you ? (crit ? 'crit' : 'dealt') : 'other', mine);
-          this.sparkFx(e.target, crit ? '#ffb020' : '#ffd27a', crit ? 24 : 14, mine);
-          if (!mine) break;
+          const fury = !!snap?.fighters.get(e.attacker)?.furyMode;
+          this.damageFx(e.target, e.damage, e.target === you ? 'taken' : e.attacker === you ? (fury ? 'fury' : crit ? 'crit' : 'dealt') : 'other', mine);
+          this.sparkFx(e.target, fury ? '#ff4d3a' : crit ? '#ffb020' : '#ffd27a', crit ? 24 : 14, mine);
           const heavy = e.knockdown || e.damage >= 15;
+          // Golpe pesado: rastro de brasa do atacante até o alvo.
+          if (heavy && (mine || this.nearMe(e.target))) {
+            const a = this.views.get(e.attacker)?.root.position;
+            const b = this.views.get(e.target)?.root.position;
+            if (a && b) this.fx?.trail(a, b, fury ? '#ff3b2f' : '#ffb84a');
+          }
+          if (!mine) break;
           this.comicFx(e.target, crit ? 'heavy' : heavy ? 'heavy' : 'hit', e.knockdown ? 'BAM!' : heavy ? 'POW!' : e.counter ? 'CRACK!' : ['PÁ!', 'TUM!', 'SOC!'][Math.floor(Math.random() * 3)]!, heavy ? 1.3 : 1);
           this.sfxAt(heavy ? 'heavyHit' : 'hit', posOf(e.target), this.materialOf(e.attacker));
           if (e.furyCombo && e.attacker === you) this.furyHitFx(e.target, e.furyCombo);
-          this.shake = Math.max(this.shake, e.knockdown ? 0.35 : heavy ? 0.25 : 0.15);
+          // Tremida proporcional ao golpe (dano e derrubada); "reduzir flashes" deixa bem mais leve.
+          this.shake = Math.max(this.shake, Math.min(0.5, 0.08 + e.damage * 0.012 + (e.knockdown ? 0.15 : 0)) * (reduceFlashes() ? 0.3 : 1));
+          // Hitstop também na câmera: um soco de zoom curtinho.
+          if (!reduceFlashes()) this.hitPunch = Math.min(1, 0.4 + e.damage / 30);
           if (e.counter && e.attacker === you) feed('CONTRA-GOLPE!', true);
           if (e.target === you && snap) {
             const a = snap.fighters.get(e.attacker);
@@ -660,21 +763,18 @@ export class GameEngine {
           playSound('heal', { volume: 0.7 });
           this.healFx(e.amount);
           break;
-        case 'downed':
-          if (e.by === you && this.meNow?.furyMode) this.furyFinisher(e.target);
-          else if (e.target === you || e.by === you) playSound('downed');
-          feed(`${this.name(e.target)} caiu${e.by ? ` (${this.name(e.by)})` : ''}`, e.target === you || e.by === you);
-          break;
-        case 'revive':
-          if (e.target === you || e.by === you) playSound('revive');
-          feed(`${this.name(e.by)} levantou ${this.name(e.target)}`, e.target === you || e.by === you);
-          break;
         case 'pointCaptured': {
           const mine = e.team === this.welcome?.team;
           feed(`${mine ? 'Seu time' : 'O rival'} dominou ${this.dominacao(e.point)}`, e.by.includes(you));
-          if (mine) this.cb.onNotice?.(`${this.dominacao(e.point)} é nosso!`, 'ally');
           if (e.by.includes(you)) playSound('buy', { volume: 0.8 });
-          if (mine) this.fireworks(3);
+          if (mine) {
+            // Captura vira festa: confete e fogos na cor do time, letreiro grande.
+            const cores = TORCIDAS[e.team]?.cores ?? ['#ffffff', '#ffd23f'];
+            const cp = this.map?.controlPoints.find((d) => d.id === e.point)?.label;
+            if (cp) this.fx?.confetti(new THREE.Vector3(cp.x, 1.5, cp.z), [cores[0], cores[1], '#ffffff']);
+            this.fireworks(4, [cores[0], cores[1]]);
+            this.cb.onBanner?.(`${this.dominacao(e.point).toUpperCase()} É NOSSA!`, 'capture');
+          }
           break;
         }
         case 'income':
@@ -683,12 +783,30 @@ export class GameEngine {
             playSound('buy', { volume: 0.35 });
           }
           break;
+        case 'pointMoved': {
+          const sede = this.map?.controlPoints.find((d) => d.id === e.point)?.sede;
+          this.cb.onBanner?.(sede === undefined ? `DOMINAÇÃO MUDOU: ${this.dominacao(e.point).toUpperCase()}` : sede === this.welcome?.team ? 'NOSSO PORTÃO CAIU: DEFENDA A SEDE!' : 'O PORTÃO CAIU: TOME A SEDE DELES!', 'capture');
+          playSound(sede === undefined ? 'uiOk' : 'shout', { volume: 1.2 });
+          break;
+        }
         case 'pointLost':
           feed(`${e.team === this.welcome?.team ? 'Seu time perdeu' : 'O rival perdeu'} ${this.dominacao(e.point)}`, e.team === this.welcome?.team);
           break;
         case 'ko': {
           const mine = e.target === you || e.killer === you || e.assists.includes(you);
           feed(`${e.killer ? this.name(e.killer) : 'a sede'} nocauteou ${this.name(e.target)}`, mine);
+          if (mine) this.flying.set(e.target, performance.now() + 700);
+          if (e.target === you) this.streak = 0;
+          if (e.killer === you) {
+            // Nocaute seu: câmera lenta curtinha (só aqui), "KABUM!" e a sequência de nocautes.
+            if (!reduceFlashes()) this.slowmo = 0.3;
+            this.comicFx(e.target, 'boom', 'KABUM!', 2.2);
+            const word = STREAK[Math.min(++this.streak, STREAK.length - 1)];
+            if (word) {
+              this.cb.onBanner?.(word, 'streak');
+              playSound('shout', { volume: 1.1 });
+            }
+          }
           if (e.killer === you && this.meNow?.furyMode) this.furyFinisher(e.target);
           else if (mine) {
             playSound('ko', { volume: 1.1 });
@@ -721,16 +839,23 @@ export class GameEngine {
           const car = this.conn.latest?.match.cars?.find((c) => c.id === e.car);
           if (!car) break;
           this.throwFx?.explode(car);
+          this.cars?.debris(car);
           this.sfxAt('explosion', car, undefined, 1.4);
           break;
         }
         case 'explosion': {
           const mine = e.fighter === you || e.hit.includes(you);
           this.throwFx?.explode(e.pos);
+          // Canhão: coice da torre e fumaça na boca do tanque de quem atirou.
+          if (e.fonte === 'canhao') {
+            const tank = this.conn.latest?.match.cars?.find((c) => c.kind === 'tanque' && c.seats.includes(e.fighter));
+            if (tank) this.cars?.recoil(tank.id);
+          }
           this.sfxAt('explosion', e.pos, undefined, 1.4);
           this.fx?.comic(new THREE.Vector3(e.pos.x, 2.2, e.pos.z), 'KABUM!', 'boom', 1.8);
           if (mine) playSound('special', { volume: 1.1 });
-          feed(`Bomba de ${this.name(e.fighter)}${e.hit.length ? ` derrubou ${e.hit.length}` : ''}`, mine);
+          const what = e.fonte === 'canhao' ? 'Canhão do tanque de' : e.fonte === 'queda' ? 'Helicóptero de' : 'Bomba de';
+          feed(`${what} ${this.name(e.fighter)}${e.fonte === 'queda' ? ' caiu' : ''}${e.hit.length ? ` derrubou ${e.hit.length}` : ''}`, mine);
           break;
         }
         case 'gas':
@@ -773,19 +898,20 @@ export class GameEngine {
   }
 
   /** Número de dano sobre o alvo. Golpes entre outros: pequeno e apagado, e só perto de você. */
-  private damageFx(target: string, amount: number, kind: 'dealt' | 'crit' | 'taken' | 'chip' | 'bleed' | 'other', mine: boolean): void {
+  private damageFx(target: string, amount: number, kind: 'dealt' | 'crit' | 'fury' | 'taken' | 'chip' | 'bleed' | 'other', mine: boolean): void {
     const v = this.views.get(target);
     if (!this.fx || !v || (!mine && !this.nearMe(target))) return;
     const n = Math.max(1, Math.round(amount));
     const styles = {
-      dealt: { color: '#ffffff', size: 1, opacity: 1 },
+      dealt: { color: '#ffe14d', size: 1, opacity: 1 },
       crit: { color: '#ffb020', size: 1.4, opacity: 1 },
+      fury: { color: '#ff3b3b', size: 1.5, opacity: 1 },
       taken: { color: '#ff4d5e', size: 1.1, opacity: 1 },
       chip: { color: '#9aa3ad', size: 0.8, opacity: mine ? 1 : 0.55 },
       bleed: { color: '#c0263f', size: 0.65, opacity: mine ? 1 : 0.55 },
       other: { color: '#d6dbe2', size: 0.7, opacity: 0.55 },
     } as const;
-    this.fx.number(v.root, kind === 'crit' ? `${n}!` : String(n), styles[kind]);
+    this.fx.number(v.root, kind === 'crit' || kind === 'fury' ? `${n}!` : String(n), styles[kind]);
   }
 
   private comicFx(target: string, style: ComicStyle, word: string, size: number): void {
@@ -823,7 +949,7 @@ export class GameEngine {
   }
 
   /**
-   * Feedback de vida a cada frame: alarme + coração com histerese, bip de caído, "tick" da regeneração
+   * Feedback de vida a cada frame: alarme + coração com histerese, "tick" da regeneração
    * na sede (+10 de vida), alívio ao sair do perigo e o zumbido da fúria pronta. Sem alocar.
    */
   private lifeFeedback(me: FighterSnapshot | null, inOwnSede: boolean): void {
@@ -832,19 +958,12 @@ export class GameEngine {
     if (!me || !alive) {
       if (this.danger) stopLoop('alarm');
       stopLoop('heartbeat');
-      stopLoop('downedBeep');
       stopLoop('furyHum');
       this.danger = 0;
       this.lastHp = -1;
       return;
     }
-    if (me.state === 'downed') {
-      stopLoop('alarm', 0.2);
-      stopLoop('heartbeat', 0.2);
-      startLoop('downedBeep');
-      this.danger = 2;
-    } else {
-      stopLoop('downedBeep', 0.2);
+    {
       const prev = this.danger;
       this.danger = perigo(me.hp, max, prev);
       if (this.danger) {
@@ -873,10 +992,9 @@ export class GameEngine {
   }
 
   /** Festa da torcida: rojões saem da borda do estádio e estouram no céu. Só visual + som. */
-  private fireworks(n: number): void {
+  private fireworks(n: number, colors: readonly string[] = ['#ffd23f', '#ff4d5e', '#4dd2ff', '#7dff6a', '#ffffff', '#ff8af0']): void {
     const st = this.map?.stadium;
     if (!this.fx || !st) return;
-    const colors = ['#ffd23f', '#ff4d5e', '#4dd2ff', '#7dff6a', '#ffffff', '#ff8af0'];
     for (let i = 0; i < n; i++) {
       const a = Math.PI + (i / Math.max(1, n - 1)) * Math.PI + (Math.random() - 0.5) * 0.3;
       const from = new THREE.Vector3(st.x + Math.cos(a) * st.rx, st.h, st.z + Math.sin(a) * st.rz);
@@ -900,22 +1018,44 @@ export class GameEngine {
       this.sparkFx(f.id, '#d6f0ff', f.water === 'fundo' ? 18 : 10, mine);
       if (mine) this.sfxAt('land', f.pos, undefined, 0.5);
     }
-    if (mine && f.state === 'attack' && f.move && (f.move !== p.move || f.stateTick < p.stateTick)) {
+    // Trocou de arma: o som dela saindo (punho não faz barulho).
+    const held = f.inHand ?? f.weapon;
+    if (mine && this.heldId && held !== this.heldId && held !== 'punhos') {
+      const fogo = !!DEFAULT_COMBAT_DATA.weapons[held]?.municao;
+      this.sfxAt('sacar', f.pos, fogo ? undefined : held === f.weapon ? this.materialOf(f.id) : 'metal', 0.7);
+    }
+    if (mine) this.heldId = held;
+    // Recarga: pente saindo no começo, ferrolho no fim.
+    if (f.state === 'reloading' && p.state !== 'reloading') this.sfxAt('sacar', f.pos, 'metal', 0.8);
+    if (p.state === 'reloading' && f.state === 'idle') this.sfxAt('sacar', f.pos, undefined, 0.9);
+    if (mine && f.state === 'attack' && f.move && !SHOT_MOVES.has(f.move) && (f.move !== p.move || f.stateTick < p.stateTick)) {
       const def = DEFAULT_COMBAT_DATA.weapons[f.weapon];
       const big = f.move.endsWith('.h') || f.move.endsWith('.esp') || def?.id === 'taco' || def?.id === 'barra';
-      this.sfxAt(big ? 'bigWhoosh' : 'whoosh', f.pos, undefined, 0.8);
+      this.sfxAt(big ? 'bigWhoosh' : 'whoosh', f.pos, this.materialOf(f.id), 0.8);
     }
     // Tiro: traço (até a primeira parede) e estampido no primeiro frame ativo.
     const shot = f.state === 'attack' && f.move ? SHOT_MOVES.get(f.move) : undefined;
     if (shot && f.stateTick > shot.startup && p.stateTick <= shot.startup) {
       const range = shot.hitbox.shape === 'capsule' ? shot.hitbox.to : 20;
+      const radius = (shot.hitbox.shape === 'capsule' ? shot.hitbox.radius : 0) + DEFAULT_COMBAT_DATA.constants.hurtRadius;
       const dir = dirFromYaw(f.facing);
-      const free = this.map ? segmentBoxHit(this.map.boxes, { x: f.pos.x, y: f.y + 1.35, z: f.pos.z }, { x: f.pos.x + dir.x * range, y: f.y + 1.35, z: f.pos.z + dir.z * range }) : 1;
-      const hb = shot.hitbox;
-      // Mesmos lutadores desenhados neste quadro; quem está no carro não leva bala (a sim tira da briga).
-      const enemies = this.frameFighters.filter((o) => o.team !== f.team && !this.frameSeated.has(o.id) && o.state !== 'ko' && o.state !== 'dead').map((o) => o.pos);
-      this.throwFx?.shot(f.pos, f.facing, shotLength(f.pos, f.facing, range * free, enemies, (hb.shape === 'capsule' ? hb.radius : 0) + DEFAULT_COMBAT_DATA.constants.hurtRadius));
-      this.sfxAt('gunshot', f.pos, undefined, 1.2);
+      const boxes = this.map?.boxes ?? [];
+      const from = new THREE.Vector3(f.pos.x, f.y + SHOT_FROM_Y, f.pos.z);
+      // Mesmo alvo da simulação: o mais perto na linha, sem parede nem laje no meio. Quem está no carro não leva bala.
+      let len = range;
+      let slope = mine ? -Math.tan(this.lookPitch()) : 0;
+      for (const o of this.frameFighters) {
+        if (o.team === f.team || this.frameSeated.has(o.id) || o.state === 'ko' || o.state === 'dead') continue;
+        const d = shotLength(f.pos, f.facing, len, [o.pos], radius);
+        if (d >= len || segmentBoxHit(boxes, from, { x: o.pos.x, y: o.y + SHOT_TO_Y, z: o.pos.z }) < 1) continue;
+        len = d;
+        slope = (o.y + SHOT_TO_Y - from.y) / Math.max(0.5, d);
+      }
+      // Para baixo, a bala acaba no chão.
+      if (slope < 0) len = Math.min(len, -from.y / slope);
+      const to = new THREE.Vector3(from.x + dir.x * len, from.y + slope * len, from.z + dir.z * len);
+      this.throwFx?.shot(from, to.lerpVectors(from, to, segmentBoxHit(boxes, from, to)));
+      this.sfxAt(f.weapon === 'revolver' ? 'gunshotRevolver' : 'gunshot', f.pos, undefined, 1.2);
     }
     if (!mine) {
       this.prev.set(f.id, { ...p, stateTick: f.stateTick, water: f.water });
@@ -943,10 +1083,21 @@ export class GameEngine {
     );
   }
 
+  /** Pilotando o helicóptero fora do chão: E gira (só se desce pousado). */
+  private heliNoAr(): boolean {
+    const c = this.predictor?.car;
+    return c?.kind === 'helicoptero' && !!this.map && (c.y ?? 0) - groundHeight(this.map.boxes, c.pos, c.y ?? 0) > 0.5;
+  }
+
   private carInReach(): boolean {
     const you = this.welcome?.you;
     const me = you ? this.conn.latest?.fighters.get(you) : undefined;
-    return !!me && me.state !== 'downed' && me.state !== 'ko' && me.state !== 'dead' && !!this.reachableCar(me);
+    return !!me && me.state !== 'ko' && me.state !== 'dead' && !!this.reachableCar(me);
+  }
+
+  /** Nocauteado ou esperando renascer: sem roda de provocações, de armas nem arremessável. */
+  private get caido(): boolean {
+    return this.meNow?.state === 'ko' || this.meNow?.state === 'dead';
   }
 
   /** Em pé na garagem da própria sede (fora de veículo). */
@@ -954,7 +1105,7 @@ export class GameEngine {
     const you = this.welcome?.you;
     const me = you ? this.conn.latest?.fighters.get(you) : undefined;
     const g = this.map?.sedes.find((sd) => sd.team === this.welcome?.team)?.garage;
-    return !!me && !!g && !this.frameSeated.has(me.id) && me.state !== 'downed' && me.state !== 'ko' && me.state !== 'dead' && inRect(me.pos, g);
+    return !!me && !!g && !this.frameSeated.has(me.id) && me.state !== 'ko' && me.state !== 'dead' && inRect(me.pos, g);
   }
 
   private contextHints(me: FighterSnapshot | null, fighters: FighterSnapshot[], points: MatchSnapshotInfo['points'] = [], capturing?: MatchSnapshotInfo['capturing']): { prompts: string[]; warnings: string[] } {
@@ -962,7 +1113,6 @@ export class GameEngine {
     const warnings: string[] = [];
     const c = DEFAULT_CONSTANTS;
     if (!me || me.state === 'ko' || me.state === 'dead') return { prompts, warnings };
-    if (me.state === 'downed') return { prompts, warnings };
     if (me.water === 'fundo') {
       warnings.push(me.ar < c.agua.ar * 0.3 ? 'Fôlego acabando: volte para a margem' : 'Água funda: nadando, sem golpes');
       return { prompts: ['Shift: braçada forte (gasta mais ar)'], warnings };
@@ -972,7 +1122,7 @@ export class GameEngine {
     if (car?.seats.includes(me.id)) {
       const heli = car.kind === 'helicoptero';
       // Helicóptero no ar: só se desce pousado. Tanque: o clique atira.
-      const ctl = heli ? ['Espaço: subir · Shift/C: descer', (car.y ?? 0) > 0.6 ? 'Pouse para descer' : VEICULO[car.kind ?? 'carro'].sair] : car.kind === 'tanque' && car.seats[0] === me.id ? ['Clique: canhão', VEICULO.tanque.sair] : [VEICULO[car.kind ?? 'carro'].sair];
+      const ctl = heli ? ['W/S: subir e descer · A/D: girar · setas ou numpad: inclinar', (car.y ?? 0) > 0.6 ? 'Pouse para descer' : VEICULO[car.kind ?? 'carro'].sair] : car.kind === 'tanque' && car.seats[0] === me.id ? ['Clique: canhão', VEICULO.tanque.sair] : [VEICULO[car.kind ?? 'carro'].sair];
       if (this.map?.controlPoints.some((p) => inDominacao(me.pos, p))) warnings.push('De veículo não domina: desça para tomar');
       return { prompts: ctl, warnings };
     }
@@ -986,12 +1136,6 @@ export class GameEngine {
       if (st.contested) warnings.push(`${cp.nome} em disputa: tire o rival daí`);
       else if (st.owner !== me.team && busy !== null && busy !== cp.id) warnings.push(`Seu time já está dominando ${this.dominacao(busy)}: um local por vez`);
     }
-    const ally = fighters.find(
-      (f) => f.team === me.team && f.id !== me.id && f.state === 'downed' && Math.hypot(f.pos.x - me.pos.x, f.pos.z - me.pos.z) <= c.downed.reviveRange,
-    );
-    if (me.state === 'reviving') prompts.push('X: segure para levantar');
-    else if (ally && this.inCombat(me, ally, fighters)) warnings.push('Em combate: não dá para levantar');
-    else if (ally) prompts.push(`X (segure): levantar ${this.name(ally.id)}`);
     if (me.curativos > 0 && me.hp < c.maxHp * 0.5) prompts.push(`1: usar curativo (${me.curativos})`);
     else if (me.bandagens > 0 && me.hp < c.maxHp * 0.6) prompts.push(`2: bandagem (${me.bandagens})`);
     const parkour = this.parkourHint(me, fighters);
@@ -1018,24 +1162,12 @@ export class GameEngine {
     return plan.kind === 'pular' ? 'Espaço: pular por cima' : plan.kind === 'capo' ? 'Espaço: deslizar no capô' : 'Espaço: subir';
   }
 
-  /** Mesma regra do servidor (canRevive): dano recente ou inimigo perto impedem levantar. */
-  private inCombat(me: FighterSnapshot, ally: FighterSnapshot, fighters: FighterSnapshot[]): boolean {
-    const d = DEFAULT_CONSTANTS.downed;
-    const self = this.predictor?.self;
-    const tick = this.conn.serverTick(performance.now());
-    const fought = !!self && self.lastCombatTick > 0 && tick - self.lastCombatTick < d.combatLockTicks;
-    const standing = (f: FighterSnapshot) => f.state !== 'ko' && f.state !== 'dead' && f.state !== 'downed';
-    const near = (a: Vec2, b: Vec2) => Math.hypot(a.x - b.x, a.z - b.z) <= d.enemyBlockRange;
-    return fought || fighters.some((f) => f.team !== me.team && standing(f) && (near(f.pos, me.pos) || near(f.pos, ally.pos)));
-  }
-
-
   /**
    * Minimapa (300 × 210 px) centrado em você, norte = mar. Aliados sempre; inimigos só perto de você ou de um aliado.
    * Com M, o mapa inteiro no estilo "visto de cima" (quarteirões, praças, orla, sedes com escudo).
    * O chão de cada modo é pré-desenhado uma vez (cache); a cada quadro só entram dominações e lutadores.
    */
-  private drawMinimap(me: FighterSnapshot | null, fighters: FighterSnapshot[], points: MatchSnapshotInfo['points']): void {
+  private drawMinimap(me: FighterSnapshot | null, fighters: FighterSnapshot[], points: MatchSnapshotInfo['points'], cars: MatchSnapshotInfo['cars'] = []): void {
     const c = this.minimap;
     const map = this.map;
     if (!c || !map || !this.welcome) return;
@@ -1052,10 +1184,10 @@ export class GameEngine {
       // O CSS do mapa inteiro cabe na tela pela proporção real (a cidade é mais alta que larga).
       c.parentElement?.style.setProperty('--map-aspect', (W / H).toFixed(4));
     }
-    // Projeção do chão pré-desenhado: x0 = borda oeste, z1 = borda norte.
-    const x0 = -map.halfW - (big ? MAP_PAD : 0);
+    // Projeção do chão pré-desenhado: norte (+z) para cima. De frente para +z, o +x fica à esquerda: x0 é a borda +x.
+    const x0 = map.halfW + (big ? MAP_PAD : 0);
     const z1 = map.halfD + top;
-    const proj: MapProj = { sx, x: (x: number) => (x - x0) * sx, z: (z: number) => (z1 - z) * sx };
+    const proj: MapProj = { sx, x: (x: number) => (x0 - x) * sx, z: (z: number) => (z1 - z) * sx };
     const base = big ? (this.bigBase ??= this.paintBigBase(map, proj, W, H)) : (this.miniBase ??= this.paintMiniBase(map, proj));
     const ox = big ? 0 : W / 2 - proj.x(me?.pos.x ?? 0);
     const oz = big ? 0 : H / 2 - proj.z(me?.pos.z ?? 0);
@@ -1075,7 +1207,7 @@ export class GameEngine {
       g.strokeStyle = color;
       g.lineWidth = p.contested ? 2.5 : 1.2;
       for (const r of cp.area) {
-        const rx = px(r.x - r.hw);
+        const rx = px(r.x + r.hw);
         const ry = pz(r.z + r.hd);
         g.fillRect(rx, ry, r.hw * 2 * sx, r.hd * 2 * sx);
         if (!big) g.strokeRect(rx, ry, r.hw * 2 * sx, r.hd * 2 * sx);
@@ -1121,6 +1253,23 @@ export class GameEngine {
       g.fillText(cp.curto, cx, cy);
     }
     const myTeam = this.welcome.team;
+    // Veículos: retângulo na direção em que aponta; os da sua torcida na cor de aliado, os outros cinza. Helicóptero: losango.
+    for (const v of cars ?? []) {
+      if (v.dead || v.wreck) continue;
+      const S = vehicleSpec(v.kind);
+      g.save();
+      g.translate(px(v.x), pz(v.z));
+      g.rotate(-v.yaw); // frente (sin, cos) no mundo; yaw 0 = norte = para cima
+      g.fillStyle = v.team === myTeam ? POINT_COLORS.ally : '#c9ced8';
+      g.strokeStyle = '#0e1116';
+      g.lineWidth = 1;
+      const w = Math.max(3, S.hw * 2 * sx);
+      const l = Math.max(5, S.hd * 2 * sx);
+      if (v.kind === 'helicoptero') g.rotate(Math.PI / 4);
+      g.fillRect(-w / 2, -l / 2, w, v.kind === 'helicoptero' ? w : l);
+      g.strokeRect(-w / 2, -l / 2, w, v.kind === 'helicoptero' ? w : l);
+      g.restore();
+    }
     const allies = fighters.filter((f) => f.team === myTeam && f.state !== 'dead');
     const seen = (f: FighterSnapshot) => allies.some((a) => Math.hypot(a.pos.x - f.pos.x, a.pos.z - f.pos.z) < 16);
     const blink = Math.floor(performance.now() / 300) % 2 === 0;
@@ -1130,7 +1279,7 @@ export class GameEngine {
       if (!ally && !seen(f)) continue;
       const x = px(f.pos.x);
       const y = pz(f.pos.z);
-      if (f.state === 'downed' || f.state === 'ko') {
+      if (f.state === 'ko') {
         if (ally && !blink) continue;
         g.strokeStyle = ally ? '#7ee787' : '#ff6b6b';
         g.lineWidth = 2;
@@ -1153,9 +1302,9 @@ export class GameEngine {
       }
     }
     if (me) {
-      // Você: seta na direção da câmera. Mundo (x, z) -> mapa (x, -z).
+      // Você: seta na direção da câmera. Mundo (x, z) -> mapa (-x, -z).
       const d = dirFromYaw(this.yaw);
-      const ang = Math.atan2(-d.z, d.x);
+      const ang = Math.atan2(-d.z, -d.x);
       g.save();
       g.translate(px(me.pos.x), pz(me.pos.z));
       g.rotate(ang);
@@ -1194,10 +1343,10 @@ export class GameEngine {
     b.height = h;
     const g = b.getContext('2d');
     if (!g) return b;
-    const rect = (r: { x: number; z: number; hw: number; hd: number }) => g.fillRect(p.x(r.x - r.hw), p.z(r.z + r.hd), r.hw * 2 * p.sx, r.hd * 2 * p.sx);
+    const rect = (r: { x: number; z: number; hw: number; hd: number }) => g.fillRect(p.x(r.x + r.hw), p.z(r.z + r.hd), r.hw * 2 * p.sx, r.hd * 2 * p.sx);
     g.fillStyle = '#1b1f26';
     g.fillRect(0, 0, b.width, b.height);
-    const GROUND: Record<string, string> = { asfalto: '#23272e', calcada: '#33363b', areia: '#5a5038', grama: '#2b3d2a', agua: '#1d3a52', praca: '#3c3a36', terra: '#3d3226', concreto: '#2a2d32' };
+    const GROUND: Record<string, string> = { asfalto: '#23272e', patio: '#2d3138', calcada: '#4a4e55', areia: '#5a5038', grama: '#2b3d2a', agua: '#1d3a52', praca: '#3c3a36', terra: '#3d3226', concreto: '#2a2d32' };
     for (const r of map.ground ?? []) {
       g.fillStyle = GROUND[r.kind] ?? '#222';
       rect(r);
@@ -1207,14 +1356,15 @@ export class GameEngine {
       g.fillStyle = box.kind === 'carro' ? '#3a404b' : box.kind === 'onibus' ? '#59606c' : box.kind === 'predio' || box.kind === 'casa' ? '#4d5260' : box.kind === 'marco' ? '#8a7a5a' : '#6b5536';
       rect(box);
     }
-    map.sedes.forEach((sd, team) => {
+    map.sedes.forEach((sd) => {
+      const team = sd.team;
       const a = sd.area;
       const mine = team === this.welcome?.team;
       g.fillStyle = mine ? 'rgba(80,170,255,0.18)' : 'rgba(255,80,80,0.18)';
       rect(a);
       g.strokeStyle = mine ? 'rgba(80,170,255,0.7)' : 'rgba(255,80,80,0.7)';
       g.lineWidth = 1.5;
-      g.strokeRect(p.x(a.x - a.hw), p.z(a.z + a.hd), a.hw * 2 * p.sx, a.hd * 2 * p.sx);
+      g.strokeRect(p.x(a.x + a.hw), p.z(a.z + a.hd), a.hw * 2 * p.sx, a.hd * 2 * p.sx);
     });
     return b;
   }
@@ -1229,7 +1379,7 @@ export class GameEngine {
     const g = b.getContext('2d');
     if (!g) return b;
     const s = p.sx;
-    const box = (r: { x: number; z: number; hw: number; hd: number }, inset = 0) => [p.x(r.x - r.hw) + inset, p.z(r.z + r.hd) + inset, r.hw * 2 * s - inset * 2, r.hd * 2 * s - inset * 2] as const;
+    const box = (r: { x: number; z: number; hw: number; hd: number }, inset = 0) => [p.x(r.x + r.hw) + inset, p.z(r.z + r.hd) + inset, r.hw * 2 * s - inset * 2, r.hd * 2 * s - inset * 2] as const;
     const fillRound = (r: { x: number; z: number; hw: number; hd: number }, color: string, inset = 0, radius = 3 * s) => {
       g.beginPath();
       g.roundRect(...box(r, inset), radius);
@@ -1257,35 +1407,19 @@ export class GameEngine {
     g.fillRect(0, seaY, W, p.z(ORLA.areia) - seaY);
     g.fillStyle = '#d6cfc0';
     g.fillRect(0, p.z(ORLA.areia), W, (ORLA.areia - ORLA.calcadao) * s);
-    // Quarteirões: anel mais escuro e miolo claro (sem os prédios um a um).
-    const inset = 7 * s;
+    // Quarteirões: a calçada em volta e o miolo claro (sem os prédios um a um).
     for (const q of cityBlocks()) {
-      fillRound(q, q.style === 'centro' ? '#c9bfac' : '#c4cab2');
-      fillRound(q, q.style === 'centro' ? '#e4ddcf' : '#dfe3d2', inset);
+      fillRound({ ...q, hw: q.hw + CALCADA, hd: q.hd + CALCADA }, REGIAO_COR[q.regiao] ?? '#a9a89f', 0, 5 * s);
+      fillRound(q, '#e4ddcf');
     }
     // Lugares por cima dos quarteirões: praças, parques, terra, pátios, a lagoa.
     const trees = map.decor?.filter((d) => d.kind === 'arvore') ?? [];
     for (const r of map.ground ?? []) {
-      const [rx, ry, rw, rh] = box(r);
+      const [, , rw, rh] = box(r);
       const cx = p.x(r.x);
       const cy = p.z(r.z);
-      if (r.kind === 'praca') {
-        fillRound(r, '#a9cf8a');
-        if (r.hw < 15) continue; // canteiro pequeno: sem caminhos
-        g.strokeStyle = '#f3efe4';
-        g.lineWidth = 4;
-        g.beginPath();
-        g.moveTo(rx + 4, cy);
-        g.lineTo(rx + rw - 4, cy);
-        g.moveTo(cx, ry + 4);
-        g.lineTo(cx, ry + rh - 4);
-        g.stroke();
-        g.beginPath();
-        g.arc(cx, cy, Math.min(rw, rh) * 0.2, 0, Math.PI * 2);
-        g.lineWidth = 5;
-        g.stroke();
-      } else if (r.kind === 'grama') {
-        fillRound(r, '#7fb069');
+      if (r.kind === 'praca' || r.kind === 'grama') {
+        fillRound(r, r.kind === 'praca' ? '#a9cf8a' : '#7fb069');
         g.fillStyle = '#5a8f48';
         for (const t of trees) {
           if (Math.abs(t.x - r.x) > r.hw || Math.abs(t.z - r.z) > r.hd) continue;
@@ -1301,43 +1435,89 @@ export class GameEngine {
       } else if (r.kind === 'terra') fillRound(r, '#c49a6c');
       // Calçada da cidade inteira (o chão por baixo de tudo) não pinta: senão cobre a grade.
       else if (r.kind === 'calcada' && Math.min(r.hw, r.hd) > 5 && r.hw < 100) fillRound(r, '#d9e6c9');
-      // Lotes de asfalto (estacionamentos, shoppings); as ruas são finas e ficam com a cor do fundo.
-      else if ((r.kind === 'concreto' && r.hw < 100) || (r.kind === 'asfalto' && Math.min(r.hw, r.hd) > 6 && r.hw < 200)) fillRound(r, '#cbc6bb');
+      // Lotes de asfalto (estacionamentos); as ruas são desenhadas depois.
+      else if ((r.kind === 'concreto' && r.hw < 100) || r.kind === 'patio') fillRound(r, '#cbc6bb');
+    }
+    // Campo de futebol só onde tem um (o das sedes fica no 3º andar, debaixo do escudo).
+    g.strokeStyle = '#f3efe4';
+    g.lineWidth = 1.5;
+    for (const c of map.decor ?? []) {
+      if (c.kind !== 'campinho' || c.h) continue;
+      const [x, y, w, h] = box({ x: c.x, z: c.z, hw: c.w / 2, hd: c.d / 2 });
+      g.fillStyle = '#5a9f48';
+      g.fillRect(x, y, w, h);
+      g.strokeRect(x, y, w, h);
+      g.beginPath();
+      g.moveTo(x + w / 2, y);
+      g.lineTo(x + w / 2, y + h);
+      g.stroke();
     }
     // Marcos (catedral, estação, teatro...): um bloco mais escuro.
     g.fillStyle = '#a8a296';
     for (const m of map.boxes) if (m.kind === 'marco' && m.hw > 3) g.fillRect(...box(m));
-    // Avenidas com faixa amarela tracejada.
-    for (const a of AVENIDAS) {
-      const y = p.z(a.z);
-      g.fillStyle = '#3b404b';
-      g.fillRect(0, y - AV_HW * s, W, AV_HW * 2 * s);
-      g.strokeStyle = 'rgba(242,201,76,0.75)';
-      g.lineWidth = 1.5;
-      g.setLineDash([10, 8]);
-      g.beginPath();
-      g.moveTo(0, y);
-      g.lineTo(W, y);
-      g.stroke();
-      g.setLineDash([]);
+    // Ruas nos dois sentidos, com faixa amarela tracejada.
+    const ruas = map.ground?.filter((r) => r.kind === 'asfalto') ?? [];
+    g.fillStyle = '#3b404b';
+    for (const r of ruas) g.fillRect(...box(r));
+    g.strokeStyle = 'rgba(242,201,76,0.75)';
+    g.lineWidth = 1.5;
+    g.setLineDash([10, 8]);
+    g.beginPath();
+    for (const r of ruas) {
+      const [rx, ry, rw, rh] = box(r);
+      g.moveTo(rw > rh ? rx : rx + rw / 2, rw > rh ? ry + rh / 2 : ry);
+      g.lineTo(rw > rh ? rx + rw : rx + rw / 2, rw > rh ? ry + rh / 2 : ry + rh);
     }
+    g.stroke();
+    g.setLineDash([]);
+    // Semáforos: um ponto em cada cruzamento que tem.
+    g.fillStyle = '#ffc21a';
+    for (const a of AVENIDAS)
+      for (const r of RUAS_NS) {
+        if (!map.circles.some((c) => c.kind === 'semaforo' && Math.hypot(c.x - r.x, c.z - a.z) < 12)) continue;
+        g.beginPath();
+        g.arc(p.x(r.x), p.z(a.z), 3, 0, Math.PI * 2);
+        g.fill();
+      }
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     // Nome das avenidas: em cima do asfalto, alternando o lado.
     g.font = "700 11px 'Archivo', sans-serif";
     g.textAlign = 'left';
     g.lineJoin = 'round';
-    AVENIDAS.forEach((a, i) => {
-      const x = p.x(i % 2 ? 40 : -map.halfW + 20);
-      const y = p.z(a.z) + 0.5;
+    const nomeRua = (nome: string, x: number, y: number) => {
       g.strokeStyle = '#3b404b';
       g.lineWidth = 6;
-      g.strokeText(a.nome.toUpperCase(), x, y);
+      g.strokeText(nome.toUpperCase(), x, y);
       g.fillStyle = '#e9edf3';
-      g.fillText(a.nome.toUpperCase(), x, y);
+      g.fillText(nome.toUpperCase(), x, y);
+    };
+    AVENIDAS.forEach((a, i) => {
+      const x = p.x(cityBlocks()[i % 2 ? 2 : 5]!.x + 28);
+      const y = p.z(a.z) + 0.5;
+      nomeRua(a.nome, x, y);
     });
+    RUAS_NS.forEach((r, i) => {
+      g.save();
+      g.translate(p.x(r.x) + 0.5, p.z(cityBlocks().find((q) => q.r === (i % 2 ? 6 : 3))!.z - 28));
+      g.rotate(-Math.PI / 2);
+      nomeRua(r.nome, 0, 0);
+      g.restore();
+    });
+    // Nome das regiões em volta de Fortaleza.
+    g.font = `400 44px ${'Anton'}, sans-serif`;
+    g.textAlign = 'center';
+    for (const r of REGIOES) {
+      if (r.nome === 'Fortaleza') continue;
+      g.strokeStyle = 'rgba(20,24,33,0.85)';
+      g.lineWidth = 9;
+      g.strokeText(r.nome.toUpperCase(), p.x(r.x), p.z(r.z));
+      g.fillStyle = '#ffffff';
+      g.fillText(r.nome.toUpperCase(), p.x(r.x), p.z(r.z));
+    }
     // Sedes: pátio, escudo da torcida, nome e bairro.
-    map.sedes.forEach((sd, team) => {
+    map.sedes.forEach((sd) => {
+      const team = sd.team;
       const t = TORCIDAS[team];
       if (!t) return;
       const a = sd.area;
@@ -1387,7 +1567,9 @@ export class GameEngine {
     const THROW_KEYS: Record<string, 'bomba' | 'gas'> = { Digit3: 'bomba', Digit4: 'gas' };
     on('keydown', (e) => {
       if (e.target instanceof HTMLInputElement) return;
-      if (e.code === 'Tab' || e.code === 'Space') e.preventDefault();
+      if (e.code === 'Tab' || e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+      // Ctrl desce o helicóptero: Ctrl+S/D/A não salvam a página nem viram favorito (Ctrl+W o Chrome não deixa segurar).
+      if (e.ctrlKey && this.predictor?.self?.vehicle) e.preventDefault();
       if (e.repeat) return;
       if (e.code === 'KeyJ') {
         this.cb.onToggleShop();
@@ -1398,19 +1580,43 @@ export class GameEngine {
         this.cb.onBigMap?.(this.bigMap);
         return;
       }
+      if (import.meta.env.DEV && e.code === 'F2') {
+        // Solta o mouse para clicar no painel (sem abrir o menu); clicar no jogo prende de novo.
+        e.preventDefault();
+        if (this.closeDev) {
+          this.closeDev();
+          this.closeDev = null;
+        } else {
+          this.openDev();
+          this.devSolta = document.pointerLockElement === this.canvas;
+          document.exitPointerLock();
+        }
+        return;
+      }
+      if (import.meta.env.DEV && e.code === 'KeyX' && this.inputEnabled) {
+        this.conn.dev('voar');
+        this.cb.onNotice?.(this.predictor?.self?.voo ? 'Voo desligado' : 'Voando: Espaço sobe, C desce, Shift acelera, X pousa', 'ally');
+        return;
+      }
       if (e.code === 'KeyN') {
         toggleMusic();
         return;
       }
-      if (e.code === 'KeyT' && this.inputEnabled) {
-        // Provocação sorteada (nunca a mesma duas vezes seguidas); o servidor só aceita parado.
-        const pool = EMOTES.filter((x) => x !== this.lastEmote);
-        this.lastEmote = pool[Math.floor(Math.random() * pool.length)] ?? EMOTES[0];
-        this.conn.emote(this.lastEmote);
+      if (e.code === 'KeyP') {
+        this.firstPerson = !this.firstPerson;
+        localStorage.setItem(FP_KEY, this.firstPerson ? '1' : '0');
+        this.cb.onNotice?.(this.firstPerson ? 'Primeira pessoa (P volta)' : 'Terceira pessoa', 'ally');
+        return;
+      }
+      if (e.code === 'KeyT' && this.inputEnabled && !this.wheel && !this.caido) {
+        // Segurado: roda de provocações (soltar no centro sorteia uma).
+        this.wheelKind = 'emote';
+        this.wheel = { x: 0, y: 0 };
+        this.cb.onWheel(this.wheel, false, 'emote');
         return;
       }
       // E perto de um veículo (ou dentro dele) entra/sai em vez de empurrar.
-      if (e.code === 'KeyE' && this.carInReach()) {
+      if (e.code === 'KeyE' && !this.heliNoAr() && this.carInReach()) {
         this.carKey = true;
         return;
       }
@@ -1425,16 +1631,17 @@ export class GameEngine {
         return;
       }
       if (e.code === 'KeyZ') {
-        if (!this.inputEnabled) return;
+        if (!this.inputEnabled || this.wheel || this.caido) return;
+        this.wheelKind = 'arma';
         this.wheel = { x: 0, y: 0 };
-        this.cb.onWheel(this.wheel, false);
+        this.cb.onWheel(this.wheel, false, 'arma');
         return;
       }
       if (/^Digit[1-5]$/.test(e.code)) this.cb.onHotbar?.();
       const throwable = THROW_KEYS[e.code];
       if (throwable) {
         const me = this.meNow;
-        if (this.inputEnabled && me && (throwable === 'bomba' ? me.bombas : me.gases) > 0) this.conn.equip(me.inHand === throwable ? me.weapon : throwable);
+        if (this.inputEnabled && me && !this.caido && (throwable === 'bomba' ? me.bombas : me.gases) > 0) this.conn.equip(me.inHand === throwable ? me.weapon : throwable);
         return;
       }
       this.keys.add(e.code);
@@ -1444,9 +1651,9 @@ export class GameEngine {
     on('keyup', (e) => {
       this.keys.delete(e.code);
       if (e.code === 'KeyE') this.carKey = false;
-      if (e.code === 'KeyZ' && this.wheel) {
+      if (this.wheel && e.code === (this.wheelKind === 'emote' ? 'KeyT' : 'KeyZ')) {
         this.wheel = null;
-        this.cb.onWheel(null, true);
+        this.cb.onWheel(null, true, this.wheelKind);
       }
       if (e.code === 'Tab' && this.tabDownAt) {
         if (performance.now() - this.tabDownAt < 220) this.latch |= Buttons.LOCK;
@@ -1463,7 +1670,7 @@ export class GameEngine {
       this.mouse = 0;
       if (this.wheel) {
         this.wheel = null;
-        this.cb.onWheel(null, false);
+        this.cb.onWheel(null, false, this.wheelKind);
       }
       this.tabDownAt = 0;
       if (this.scoreboardShown) {
@@ -1476,6 +1683,10 @@ export class GameEngine {
     on('blur', releaseAll);
     // Esc com o mouse preso: o navegador solta o lock sem mandar a tecla. Soltou sem a gente pedir = menu.
     const onLock = () => {
+      if (this.devSolta && document.pointerLockElement !== this.canvas) {
+        this.devSolta = false;
+        return;
+      }
       if (document.pointerLockElement !== this.canvas && this.closeBigMap()) return; // Esc com o mapa aberto só fecha o mapa
       if (document.pointerLockElement !== this.canvas && this.inputEnabled) this.cb.onMenu();
     };
@@ -1510,11 +1721,11 @@ export class GameEngine {
         const y = this.wheel.y + e.movementY;
         const k = Math.min(1, 120 / Math.max(1, Math.hypot(x, y)));
         this.wheel = { x: x * k, y: y * k };
-        this.cb.onWheel(this.wheel, false);
+        this.cb.onWheel(this.wheel, false, this.wheelKind);
         return;
       }
       const sens = this.sens * (1 - 0.45 * this.aimT);
-      this.pitch = Math.max(-0.35, Math.min(1.1, this.pitch + e.movementY * 0.0022 * sens));
+      this.pitch = Math.max(PITCH_MIN, Math.min(PITCH_MAX, this.pitch + e.movementY * 0.0022 * sens));
       if (this.meNow?.lockTarget) {
         // Mira grudada: o mouse não gira a câmera; um puxão forte para o lado troca de alvo.
         const now = performance.now();
@@ -1544,6 +1755,11 @@ export class GameEngine {
     on('resize', () => this.resize());
   }
 
+  /** Para onde a câmera olha na vertical (rad, positivo = para baixo). Em 1ª pessoa o ângulo padrão é olhar reto. */
+  private lookPitch(): number {
+    return this.pitch - (this.fpNow ? 0.25 : 0.1);
+  }
+
   private buildInput() {
     const k = (c: string) => (this.keys.has(c) ? 1 : 0);
     const fwd = k('KeyW') - k('KeyS');
@@ -1553,8 +1769,12 @@ export class GameEngine {
     const base = this.predictor?.car?.yaw ?? this.yaw;
     const f = dirFromYaw(base);
     const r = dirFromYaw(base - Math.PI / 2);
-    let mx = f.x * fwd + r.x * side;
-    let mz = f.z * fwd + r.z * side;
+    const heli = this.predictor?.car?.kind === 'helicoptero';
+    // Helicóptero: W/S frente e trás, A/D de lado (setas/numpad também), Q/E giram, Espaço sobe, Ctrl/Shift/C desce.
+    const pitch = heli ? fwd + Math.max(k('ArrowUp'), k('Numpad8')) - Math.max(k('ArrowDown'), k('Numpad5')) : fwd;
+    const roll = heli ? side + Math.max(k('ArrowRight'), k('Numpad6')) - Math.max(k('ArrowLeft'), k('Numpad4')) : side;
+    let mx = f.x * pitch + r.x * roll;
+    let mz = f.z * pitch + r.z * roll;
     const len = Math.hypot(mx, mz);
     if (len > 1) {
       mx /= len;
@@ -1564,17 +1784,24 @@ export class GameEngine {
     this.latch = 0;
     if (this.mouse & 1) buttons |= Buttons.LIGHT;
     if (this.mouse & 2) buttons |= this.hasGun() ? Buttons.AIM : Buttons.HEAVY;
+    // Com arma de fogo na mão, R recarrega em vez de soltar o combo.
+    if (buttons & Buttons.SPECIAL && this.hasGun()) buttons ^= Buttons.SPECIAL | Buttons.RELOAD;
     if (this.keys.has('KeyF')) buttons |= Buttons.BLOCK;
-    if (this.keys.has('KeyX')) buttons |= Buttons.USE;
     if (this.carKey) buttons |= Buttons.CAR;
     if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) buttons |= Buttons.RUN;
     // Dentro de veículo: Espaço segurado sobe, C ou Shift segurado desce (só o helicóptero usa; a pé são um toque).
     // Vale em qualquer veículo: o carro previsto (`predictor.car`) só existe para o motorista e às vezes chega depois.
     if (this.predictor?.self?.vehicle) {
       if (this.keys.has('Space')) buttons |= Buttons.JUMP;
-      if (this.keys.has('KeyC') || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) buttons |= Buttons.DODGE;
+      if (['KeyC', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight'].some((c) => this.keys.has(c))) buttons |= Buttons.DODGE;
+    }
+    if (this.predictor?.self?.voo) {
+      if (this.keys.has('Space')) buttons |= Buttons.JUMP;
+      if (this.keys.has('KeyC')) buttons |= Buttons.DODGE;
     }
     if (!this.inputEnabled) return { moveX: 0, moveZ: 0, aim: this.yaw, buttons: 0 };
+    // No helicóptero `aim` é para onde o nariz vai: E gira para a direita (yaw diminui), solto = para de girar.
+    if (heli) return { moveX: mx, moveZ: mz, aim: base - (k('KeyE') - k('KeyQ')) * 0.6, buttons };
     return { moveX: mx, moveZ: mz, aim: this.assistAim(buttons), buttons };
   }
 
@@ -1595,16 +1822,22 @@ export class GameEngine {
     // Pistola e arremesso: sem assistência de soco. A mira do centro da tela passa pelo ombro (SHOULDER),
     // então o tiro sai do boneco em direção ao ponto que a mira aponta a D metros.
     if (DEFAULT_COMBAT_DATA.weapons[me.weapon]?.municao || me.inHand) {
-      const D = me.inHand ? DEFAULT_CONSTANTS.throwables.range : 15;
       const fwd = dirFromYaw(this.yaw);
       const right = dirFromYaw(this.yaw - Math.PI / 2);
-      return yawTo(me.pos, { x: me.pos.x + right.x * SHOULDER + fwd.x * D, z: me.pos.z + right.z * SHOULDER + fwd.z * D });
+      const sh = this.fpNow ? 0 : SHOULDER; // 1ª pessoa: a mira sai dos olhos, sem ombro
+      const hb = DEFAULT_COMBAT_DATA.weapons[me.weapon]?.moves.light[0]?.hitbox;
+      // Sem rival na linha, o tiro fecha onde a mira toca o chão (mirando para baixo é bem perto).
+      const look = this.lookPitch();
+      const chao = look > 0.07 ? Math.max(1.5, Math.min(25, 1.65 / Math.tan(look))) : 25;
+      const rivais = this.lastFighters.filter((f) => f.team !== me.team && f.state !== 'ko' && f.state !== 'dead').map((f) => f.pos);
+      const D = me.inHand ? DEFAULT_CONSTANTS.throwables.range : aimDistance(me.pos, this.yaw, sh, rivais, hb?.shape === 'capsule' ? hb.to : 20, chao);
+      return yawTo(me.pos, { x: me.pos.x + right.x * sh + fwd.x * D, z: me.pos.z + right.z * sh + fwd.z * D });
     }
     if (buttons & (Buttons.LIGHT | Buttons.HEAVY | Buttons.KICK) && (!this.assist || now > this.assist.until)) {
       let best: FighterSnapshot | null = null;
       let bestScore = Infinity;
       for (const f of this.lastFighters) {
-        if (f.team === me.team || f.state === 'ko' || f.state === 'dead' || f.state === 'downed') continue;
+        if (f.team === me.team || f.state === 'ko' || f.state === 'dead') continue;
         const d = Math.hypot(f.pos.x - me.pos.x, f.pos.z - me.pos.z);
         const off = Math.abs(angleDiff(yawTo(me.pos, f.pos), this.yaw));
         if (d > ASSIST_RANGE || off > ASSIST_HALF_ANGLE) continue;
@@ -1626,7 +1859,9 @@ export class GameEngine {
   private resize(): void {
     const w = this.canvas.clientWidth || window.innerWidth;
     const h = this.canvas.clientHeight || window.innerHeight;
+    this.renderer.setPixelRatio(pixelRatioFor(this.quality.level, w, h));
     this.renderer.setSize(w, h, false);
+    pointScale.value = this.renderer.domElement.height / 2;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
@@ -1637,7 +1872,6 @@ export class GameEngine {
     this.quality = next;
     if (!changed) return;
     const q = QUALITY_LEVELS[next.level]!;
-    this.renderer.setPixelRatio(q.pixelRatio);
     this.resize();
     if (this.sun) this.sun.castShadow = q.shadows;
   }
@@ -1647,6 +1881,9 @@ export class GameEngine {
     const dt = Math.min(0.1, (now - this.last) / 1000);
     this.last = now;
     this.frameMs += (dt * 1000 - this.frameMs) * 0.1;
+    // Câmera lenta do seu nocaute: só a animação e os efeitos (a simulação segue no tempo real).
+    this.slowmo = Math.max(0, this.slowmo - dt);
+    const vdt = this.slowmo > 0 ? dt * 0.3 : dt;
     if (this.scene && !document.hidden) this.adaptQuality(1000 / this.frameMs, dt);
 
     // Um input por tick de simulação.
@@ -1717,7 +1954,8 @@ export class GameEngine {
       this.emoteNotice(f, r?.nick);
       v.riding = (riders.get(f.id)?.seat ?? -1) + 1;
       v.lookAt = (f.lockTarget && byId.get(f.lockTarget)?.pos) || null;
-      v.update(f, this.camera, dt);
+      if (f.id === you) v.aimPitch = this.lookPitch();
+      v.update(f, this.camera, vdt);
       if (f.id === you) me = f;
     }
     this.lastFighters = sample.fighters;
@@ -1739,7 +1977,7 @@ export class GameEngine {
     this.cars?.update(cars, dt);
     for (const [id, r] of riders) {
       const anchor = this.cars?.riderAnchor(r.car, r.seat);
-      if (anchor) this.views.get(id)?.placeOn(anchor.pos, anchor.yaw);
+      if (anchor) this.views.get(id)?.placeOn(anchor);
     }
     const seated = this.frameSeated;
     const myCar = me && sample.match.cars?.find((c) => c.seats.includes(me!.id));
@@ -1749,7 +1987,13 @@ export class GameEngine {
       me.y = drawn.y;
     }
     for (const [id, v] of this.views) v.setLocked(!!me && me.lockTarget === id);
-    this.fx?.update(dt);
+    this.fx?.update(vdt);
+    // Nocauteado voando: brasa atrás dele por um instante.
+    for (const [id, until] of this.flying) {
+      const r = this.views.get(id)?.root.position;
+      if (!r || now > until) this.flying.delete(id);
+      else this.fx?.glow.emit(2, { x: r.x, y: r.y + 1, z: r.z }, { color: '#ffb84a', speed: 0.4, up: 0.3, life: 0.35, size: 0.3, grow: 0.05, jitter: 0.3 });
+    }
     this.throwFx?.update(dt, this.conn.latest, this.conn.serverTick(now));
     for (const [id, v] of this.views) {
       // Fora do snapshot: longe (o servidor só manda quem está perto) ou saiu da partida. Longe só
@@ -1764,7 +2008,12 @@ export class GameEngine {
     }
 
     this.meNow = me;
-    const mySede = this.map?.sedes[this.welcome.team];
+    // Caiu com a roda aberta: fecha sem escolher nada.
+    if (this.wheel && this.caido) {
+      this.wheel = null;
+      this.cb.onWheel(null, false, this.wheelKind);
+    }
+    const mySede = this.map?.sedes.find((sd) => sd.team === this.welcome!.team);
     this.lifeFeedback(me, !!(me && mySede && inRect(me.pos, mySede.area)));
 
     // No veículo: com o mouse parado por um instante, a câmera volta para trás dele (estilo GTA).
@@ -1796,15 +2045,19 @@ export class GameEngine {
       this.aimT += ((aiming ? 1 : 0) - this.aimT) * Math.min(1, dt * 12);
       // Acerto na fúria: zoom de 2% e tremida que somem em 80 ms.
       this.furyPulse = Math.max(0, this.furyPulse - dt / 0.08);
-      const fov = (65 - 22 * this.aimT) * (1 - 0.02 * this.furyPulse);
+      this.hitPunch = Math.max(0, this.hitPunch - dt / 0.1);
+      this.fpNow = this.firstPerson && !ride && !FP_OFF_STATES.has(me.state);
+      const fov = ((this.fpNow ? 75 : 65) - 22 * this.aimT) * (1 - 0.02 * this.furyPulse - 0.025 * this.hitPunch);
       if (Math.abs(this.camera.fov - fov) > 0.01) {
         this.camera.fov = fov;
         this.camera.updateProjectionMatrix();
       }
-      // Veículo grande: câmera mais longe; helicóptero bem atrás e por cima.
-      const far = ride?.kind === 'helicoptero' ? 3 : ride?.kind === 'tanque' || ride?.kind === 'van' ? 1.6 : 1;
-      const dist = CAM_DIST * far * (1 - 0.5 * this.aimT);
-      const pivot = new THREE.Vector3(me.pos.x + right.x * SHOULDER, 1.65 + this.camY, me.pos.z + right.z * SHOULDER);
+      // Dirigindo: câmera atrás do veículo e centrada, e mais longe quanto mais rápido (até +20%).
+      const far = ride ? RIDE_CAM[ride.kind ?? 'carro'] * (1 + Math.min(0.2, Math.abs(ride.speed) * 0.012)) : CAM_DIST;
+      this.camFar += (far - this.camFar) * Math.min(1, dt * 4);
+      const dist = this.camFar * (1 - 0.5 * this.aimT);
+      const shoulder = ride ? 0 : SHOULDER;
+      const pivot = new THREE.Vector3(me.pos.x + right.x * shoulder, 1.65 + this.camY, me.pos.z + right.z * shoulder);
       const horiz = Math.cos(this.pitch) * dist;
       const cam = new THREE.Vector3(pivot.x - fwd.x * horiz, pivot.y + Math.sin(this.pitch) * dist, pivot.z - fwd.z * horiz);
       cam.x = Math.max(-this.map.halfW + 0.3, Math.min(this.map.halfW - 0.3, cam.x));
@@ -1813,7 +2066,7 @@ export class GameEngine {
       // Não atravessa paredes: puxa a câmera para antes do primeiro obstáculo entre ela e o jogador.
       const hit = segmentBoxHit(this.map.boxes, pivot, cam);
       if (hit < 1) {
-        const t = Math.max(0.12, hit - 0.3 / CAM_DIST);
+        const t = Math.max(0.12, hit - 0.3 / dist);
         cam.lerpVectors(pivot, cam, t);
       }
       this.shake *= Math.pow(0.02, dt);
@@ -1822,23 +2075,44 @@ export class GameEngine {
       cam.x += Math.sin(now * 0.37) * 0.12 * this.furyPulse;
       cam.y += Math.cos(now * 0.41) * 0.12 * this.furyPulse;
       this.camera.position.copy(cam);
-      // Sombra: a câmera de sombra (±50 m) acompanha o jogador; o mapa é grande demais para cobrir inteiro.
+      // Sombra: acompanha o jogador num raio pequeno (um pouco à frente, onde a câmera olha), presa à grade
+      // de texels. No helicóptero cobre muito mais, mais grossa, e só redesenha 1 frame em 3.
       if (this.sun) {
-        // Preso à grade de texels da sombra: andando, a borda das sombras não tremula.
-        const texel = (this.sun.shadow.camera.right - this.sun.shadow.camera.left) / this.sun.shadow.mapSize.x;
-        const sx = Math.round(me.pos.x / texel) * texel;
-        const sz = Math.round(me.pos.z / texel) * texel;
-        this.sun.position.set(sx - 25, 40, sz - 20);
-        this.sun.target.position.set(sx, 0, sz);
-        this.sun.target.updateMatrixWorld();
+        const heli = ride?.kind === 'helicoptero';
+        setShadowArea(this.sun, heli ? SHADOW_HELI : SHADOW_FOOT);
+        const ahead = heli ? 40 : 14;
+        this.sun.shadow.autoUpdate = !heli;
+        if (!heli || this.shadowFrame++ % 3 === 0) {
+          followSun(this.sun, me.pos.x + fwd.x * ahead, me.pos.z + fwd.z * ahead);
+          this.sun.shadow.needsUpdate = true;
+        }
       }
-      this.camera.lookAt(pivot.x + fwd.x * 3, pivot.y - 0.2, pivot.z + fwd.z * 3);
+      if (ride) this.camera.lookAt(pivot.x + fwd.x * 3, pivot.y - 0.2, pivot.z + fwd.z * 3);
+      else {
+        // A pé, olha no ângulo do mouse: mirar num ponto fixo à frente travava a mira perto de 30° para baixo.
+        const p = this.lookPitch();
+        this.camera.lookAt(cam.x + fwd.x * Math.cos(p), cam.y - Math.sin(p), cam.z + fwd.z * Math.cos(p));
+      }
+      if (this.fpNow) {
+        // 1ª pessoa: olhos um pouco à frente da cabeça; o pitch da órbita (0.25 = padrão) vira olhar reto.
+        // shortcut: o próprio boneco some inteiro (sem braços de 1ª pessoa); braços próprios ficam para a fase 1b do plano.
+        const p = this.lookPitch();
+        const eye = new THREE.Vector3(me.pos.x + fwd.x * 0.25, 1.6 + this.camY, me.pos.z + fwd.z * 0.25);
+        this.camera.position.copy(eye);
+        this.camera.position.y += Math.cos(now * 0.11) * this.shake * 0.5;
+        this.camera.lookAt(eye.x + fwd.x * Math.cos(p), eye.y - Math.sin(p), eye.z + fwd.z * Math.cos(p));
+        const mine = this.views.get(me.id);
+        if (mine) mine.root.visible = false;
+      }
     }
+    waterTime.value = now / 1000;
+    this.passarHora(now);
     this.renderer.render(this.scene, this.camera);
-    this.points?.update(sample.match.points, now);
+    this.points?.update(sample.match.points, now, this.camera.position);
     this.markers?.update(this.camera, me?.pos ?? null, sample.match);
+    if (this.map?.size === 'morro') dropGates(this.scene, this.solids?.sedeAberta, dt);
     this.dominationNotices(sample.match);
-    this.drawMinimap(me, sample.fighters, sample.match.points);
+    this.drawMinimap(me, sample.fighters, sample.match.points, sample.match.cars);
     if (this.tabDownAt && !this.scoreboardShown && now - this.tabDownAt >= 220) {
       this.scoreboardShown = true;
       this.cb.onScoreboard(true);
@@ -1850,7 +2124,10 @@ export class GameEngine {
       this.hudAcc = 0;
       const sedes = this.map?.sedes;
       const myTeam = this.welcome.team;
-      const inSede = (team: number) => !!(me && sedes?.[team] && inRect(me.pos, sedes[team].area));
+      const inSede = (team: number) => {
+        const sd = sedes?.find((x) => x.team === team);
+        return !!(me && sd && inRect(me.pos, sd.area));
+      };
       const tick = this.conn.serverTick(now);
       this.cb.onHud({
         connected: true,

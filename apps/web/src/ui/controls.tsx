@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Key } from './kit';
 
 interface Atalho {
@@ -18,8 +19,9 @@ const CONTROL_GROUPS: [string, Atalho[]][] = [
       { k: 'WASD', acao: 'Mover' },
       { k: 'Shift', acao: 'Correr' },
       { k: 'Espaço', acao: 'Pular', hint: 'sobe em grade e carro · correndo: capô' },
-      { k: 'C', acao: 'Passo', hint: 'correndo: rolar' },
+      { k: 'C', acao: 'Passo', hint: 'correndo: rolar · apanhando: escapar do combo' },
       { k: 'V', acao: 'Olhar para trás', hint: 'segure' },
+      { k: 'P', acao: '1ª / 3ª pessoa', hint: 'a pé' },
       { k: 'E', acao: 'Entrar no veículo', hint: 'perto dele · de novo: sair' },
     ],
   ],
@@ -32,6 +34,7 @@ const CONTROL_GROUPS: [string, Atalho[]][] = [
       { k: 'E', acao: 'Empurrão', hint: 'contra o carro esmaga · cabeçada' },
       { k: 'Q', acao: 'Chute', hint: 'correndo, no ar ou do alto muda o golpe' },
       { k: 'R', acao: 'Combo', hint: 'gasta Raça · sequência de golpes, o último derruba' },
+      { k: 'R', acao: 'Recarregar', hint: 'com arma de fogo na mão' },
       { k: 'G', acao: 'Grito da torcida' },
       { k: 'B', acao: 'Fúria', hint: 'com a barra cheia: derruba quem está perto' },
     ],
@@ -52,34 +55,30 @@ const CONTROL_GROUPS: [string, Atalho[]][] = [
     'Veículos',
     [
       { k: 'E', acao: 'Entrar / sair', hint: 'helicóptero: só pousado' },
-      { k: 'Espaço', acao: 'Helicóptero: subir', hint: 'segure' },
-      { k: 'Shift ou C', acao: 'Helicóptero: descer', hint: 'segure · pousa no chão ou na laje' },
+      { k: 'W A S D', acao: 'Helicóptero: andar', hint: 'frente, trás e de lado · setas e 8 5 4 6 também' },
+      { k: 'Q / E', acao: 'Helicóptero: girar', hint: 'no ar · pousado, E sai' },
+      { k: 'Espaço / Ctrl', acao: 'Helicóptero: subir / descer', hint: 'segure · pousa no chão ou na laje' },
       { k: 'Mouse esq.', mouse: 'esq', acao: 'Tanque: canhão', hint: 'mira com a câmera · recarga 3 s' },
     ],
   ],
   [
     'Time e câmera',
     [
-      { k: 'X', acao: 'Levantar aliado' },
       { k: 'Tab', acao: 'Travar mira', hint: 'segure: placar' },
       { k: 'Mouse', acao: 'Trocar alvo travado', hint: 'puxão rápido' },
-      { k: 'T', acao: 'Provocar', hint: 'parado · mexeu, para' },
+      { k: 'T', acao: 'Provocar', hint: 'segure: escolha na roda · toque: sorteia' },
       { k: 'M', acao: 'Mapa inteiro', hint: 'abre / fecha' },
       { k: 'N', acao: 'Música', hint: 'liga / desliga · efeitos no Esc' },
     ],
   ],
 ];
 
-/** Atalhos do jogo: tecla e o que faz (dicas na tela). Tecla repetida vira uma linha só. */
-export const CONTROLS: [string, string][] = [
-  ...CONTROL_GROUPS.flatMap(([, list]) => list)
-    .reduce((m, a) => {
-      const label = `${a.acao}${a.hint ? ' · ' + a.hint : ''}`;
-      return m.set(a.k, m.has(a.k) ? `${m.get(a.k)} · ${label}` : label);
-    }, new Map<string, string>())
-    .entries(),
-  ['H', 'Esconder comandos'],
-];
+/** O que basta para a primeira briga: primeira aba da lista. */
+const BASICO = ['Mover', 'Correr', 'Pular', 'Golpe leve', 'Golpe pesado', 'Bloquear', 'Curativo', 'Roda de armas', 'Entrar no veículo', 'Loja'];
+const ABAS: [string, Atalho[]][] = [['Básico', BASICO.map((n) => CONTROL_GROUPS.flatMap(([, l]) => l).find((a) => a.acao === n)!)], ...CONTROL_GROUPS];
+
+/** Dicas na tela (H): só o básico; a lista inteira fica no Esc. */
+export const CONTROLS: [string, string][] = [...ABAS[0]![1].map((a): [string, string] => [a.k, a.acao]), ['Esc', 'Todos os controles'], ['H', 'Esconder isto']];
 
 /** Mouse com o botão apertado preenchido. */
 function MouseIcon({ side }: { side: 'esq' | 'dir' }) {
@@ -92,39 +91,40 @@ function MouseIcon({ side }: { side: 'esq' | 'dir' }) {
   );
 }
 
-/** Lista de atalhos em grupos (pausa da partida e ajuda da home). */
+/** Atalhos por aba, um assunto de cada vez (pausa da partida e ajuda da home). */
 export function ControlsList() {
+  const [aba, setAba] = useState(0);
   return (
     <div className="ctl">
-      <div className="ctl-groups">
-        {CONTROL_GROUPS.map(([title, list]) => (
-          <section key={title}>
-            <h3 className="ctl-title">{title}</h3>
-            <dl>
-              {list.map((a) => (
-                <div key={a.k + a.acao}>
-                  <dt>
-                    {a.mouse ? (
-                      <Key wide>
-                        <MouseIcon side={a.mouse} />
-                        {a.mouse === 'esq' ? 'Esq.' : 'Dir.'}
-                      </Key>
-                    ) : (
-                      <Key wide={a.k.length > 2}>{a.k}</Key>
-                    )}
-                  </dt>
-                  <dd>
-                    {a.acao}
-                    {a.hint && <small>{a.hint}</small>}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          </section>
+      <div className="ctl-tabs" role="group" aria-label="Assunto">
+        {ABAS.map(([title], i) => (
+          <button key={title} className={`ctl-tab${i === aba ? ' on' : ''}`} aria-pressed={i === aba} onClick={() => setAba(i)}>
+            {title}
+          </button>
         ))}
       </div>
+      <dl className="ctl-list" key={aba}>
+        {ABAS[aba]![1].map((a) => (
+          <div key={a.k + a.acao}>
+            <dt>
+              {a.mouse ? (
+                <Key wide>
+                  <MouseIcon side={a.mouse} />
+                  {a.mouse === 'esq' ? 'Esq.' : 'Dir.'}
+                </Key>
+              ) : (
+                <Key wide={a.k.length > 2}>{a.k}</Key>
+              )}
+            </dt>
+            <dd>
+              {a.acao}
+              {a.hint && <small>{a.hint}</small>}
+            </dd>
+          </div>
+        ))}
+      </dl>
       <p className="ctl-foot">
-        <Key>H</Key> esconde os comandos da tela
+        <Key>H</Key> mostra ou esconde os comandos durante a partida
       </p>
     </div>
   );

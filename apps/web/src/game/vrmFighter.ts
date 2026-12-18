@@ -17,7 +17,9 @@ import {
 } from '@pixiv/three-vrm';
 import { AnimDriver } from './animDriver';
 import type { AnimPick, ClipInfo, Motion } from './fighterAnim';
-import { loadFighterModel } from './fighterModel';
+import { LOCO_STRIDE } from './fighterAnim';
+import { fighterSphere, loadFighterModel } from './fighterModel';
+import { outlineMaterial, smoothOutlineNormals, toonShader } from './toon';
 
 // Lutador anime (VRoid/VRM): o arquivo do artista em public/models/fighter.vrm. Sem ele o jogo usa o
 // boneco glTF (fighterModel). Os clipes são os do fighter.glb, redirecionados para o esqueleto VRM
@@ -45,6 +47,18 @@ const BONES: [string, VRMHumanBoneName][] = [
     ] as [string, VRMHumanBoneName][];
   }),
 ];
+/** Osso humanoide do VRM → osso do Mixamo (esqueleto do Tripo; o GLTFLoader tira os dois-pontos do nome). */
+const MIXAMO: Partial<Record<VRMHumanBoneName, string>> = {
+  hips: 'Hips', spine: 'Spine', chest: 'Spine1', upperChest: 'Spine2', neck: 'Neck', head: 'Head',
+  ...Object.fromEntries(
+    (['left', 'right'] as const).flatMap((s) => {
+      const S = s === 'left' ? 'Left' : 'Right';
+      return [['Shoulder', 'Shoulder'], ['UpperArm', 'Arm'], ['LowerArm', 'ForeArm'], ['Hand', 'Hand'], ['UpperLeg', 'UpLeg'], ['LowerLeg', 'Leg'], ['Foot', 'Foot'], ['Toes', 'ToeBase']].map(([v, m]) => [`${s}${v}`, `${S}${m}`]);
+    }),
+  ),
+};
+/** Torcedor do Tripo: o boneco do jogo. `?boneco=antigo` no endereço volta ao anterior, para comparar. */
+const TRIPO = new URLSearchParams(globalThis.location?.search ?? '').get('boneco') !== 'antigo';
 /** Próximo osso da cadeia (dá a direção do osso na pose de repouso). */
 const CHILD: Record<string, string> = {
   pelvis: 'spine_01', spine_01: 'spine_02', spine_02: 'spine_03', spine_03: 'neck_01', neck_01: 'Head',
@@ -65,6 +79,8 @@ interface VrmAsset {
   info: Map<string, ClipInfo>;
   /** Rotação local, no osso VRM, que reproduz os eixos do osso do mannequin (armas e enfeites montados). */
   frames: Map<string, { q: THREE.Quaternion; s: number }>;
+  /** Buraco do punho direito (só em modelo com dedos), no osso da mão. */
+  grip?: { pos: THREE.Vector3; quat: THREE.Quaternion };
   /** Malhas na ordem do traverse; os clones têm a mesma ordem. */
   expressions: Map<string, [mesh: number, index: number, weight: number][]>;
   springs: { bone: string; child: string | null; settings: VRMSpringBoneJointSettings; groups: number[] }[];
@@ -74,23 +90,40 @@ interface VrmAsset {
 }
 
 let asset: VrmAsset | null = null;
+/** Outros personagens do Tripo, no mesmo esqueleto do torcedor (que é o 'barbudo'). */
+const EXTRAS = ['gei', 'trancas'] as const;
+const extras = new Map<string, VrmAsset>();
 let loading: Promise<VrmAsset | null> | null = null;
 
+/** O boneco em uso é o torcedor do Tripo: roupa, barba e boné vêm numa malha só (ver VisualEditor). */
+export const torcedorAtivo = (): boolean => TRIPO && asset !== null;
+
 /** VRM pronto, ou null (sem arquivo, carregando ou falhou: o jogo usa o boneco glTF). */
-export const vrmAsset = (): VrmAsset | null => asset;
+export const vrmAsset = (personagem?: string): VrmAsset | null => extras.get(personagem ?? '') ?? asset;
 
 export function loadVrmModel(): Promise<VrmAsset | null> {
   loading ??= (async () => {
     try {
       const base = await loadFighterModel();
       if (!base) return null;
+      if (TRIPO) {
+        const loader = new GLTFLoader();
+        const [body, anims] = await Promise.all(['torcedor', 'torcedor-anims'].map((n) => loader.loadAsync(`${import.meta.env.BASE_URL}models/${n}.glb`)));
+        // Personagem que não carregar vira o barbudo.
+        // shortcut: baixa todos na entrada (~330 KB cada); com muitos personagens, baixar só os que estão na partida.
+        const corpos = await Promise.all(EXTRAS.map((n) => loader.loadAsync(`${import.meta.env.BASE_URL}models/${n}.glb`).catch(() => null)));
+        for (const [i, n] of EXTRAS.entries()) if (corpos[i]) extras.set(n, prepareTripo(corpos[i].scene, base.scene, base.clips, base.info, anims!));
+        asset = prepareTripo(body!.scene, base.scene, base.clips, base.info, anims!);
+        return asset;
+      }
       const loader = new GLTFLoader().register((p) => new VRMLoaderPlugin(p));
       const gltf = await loader.loadAsync(`${import.meta.env.BASE_URL}models/fighter.vrm`);
       const vrm = gltf.userData.vrm as VRM | undefined;
       if (!vrm) return null;
       asset = prepare(vrm, base.scene, base.clips, base.info);
       return asset;
-    } catch {
+    } catch (e) {
+      if (TRIPO) console.warn('[torcidas] torcedor.glb indisponível', e);
       return null; // sem fighter.vrm (o servidor devolve o index.html): fica o boneco glTF
     }
   })();
@@ -103,6 +136,164 @@ function worldQ(o: THREE.Object3D): THREE.Quaternion {
 function worldP(o: THREE.Object3D): THREE.Vector3 {
   return o.getWorldPosition(new THREE.Vector3());
 }
+
+/** Cores do visual que a textura do torcedor aceita trocar. */
+export interface TorcedorCores {
+  pele: THREE.Color;
+  calcao: THREE.Color;
+  tenis: THREE.Color;
+  /** Segunda cor da camisa, em listras (modelo de camisa lisa); sem ela, a camisa fica como está na textura. */
+  listra?: THREE.Color;
+}
+
+/**
+ * Roupa e pele do torcedor, pintadas por cima da textura com a sombra do desenho: o azul vira a cor da
+ * torcida, os tons quentes viram a pele escolhida e, pela altura no corpo, o escuro é calção e o claro é tênis.
+ */
+function shirtMaterial(map: THREE.Texture | null, team: THREE.Color, alto: number, cores: TorcedorCores): THREE.MeshToonMaterial {
+  const m = new THREE.MeshToonMaterial({ map });
+  m.onBeforeCompile = (s) => {
+    toonShader(s, m);
+    s.uniforms.uTeam = { value: team };
+    s.uniforms.uPele = { value: cores.pele };
+    s.uniforms.uCalcao = { value: cores.calcao };
+    s.uniforms.uTenis = { value: cores.tenis };
+    s.uniforms.uAlto = { value: alto };
+    s.uniforms.uListra = { value: cores.listra ?? team };
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform float uAlto;\nvarying float vAlto;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvAlto = position.y / uAlto;');
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 uTeam, uPele, uCalcao, uTenis, uListra;\nvarying float vAlto;\nfloat azulado(float a) { return smoothstep(0.015, 0.07, a); }')
+      .replace('#include <map_fragment>', `#include <map_fragment>
+{
+  vec3 tex = diffuseColor.rgb;
+  float claro = max(tex.r, max(tex.g, tex.b));
+  float azul = tex.b - max(tex.r, tex.g);
+  float pele = smoothstep(0.04, 0.12, tex.r - tex.b) * smoothstep(0.03, 0.06, vAlto);
+  diffuseColor.rgb = mix(diffuseColor.rgb, uPele * clamp(tex.r / 0.6, 0.0, 1.25), pele);
+  float calcao = (1.0 - smoothstep(0.05, 0.12, claro)) * smoothstep(0.2, 0.23, vAlto) * (1.0 - smoothstep(0.43, 0.45, vAlto));
+  diffuseColor.rgb = mix(diffuseColor.rgb, uCalcao * (0.75 + claro * 6.0), calcao * (1.0 - azulado(azul)));
+  float tenis = smoothstep(0.2, 0.45, min(tex.r, min(tex.g, tex.b))) * (1.0 - smoothstep(0.11, 0.13, vAlto));
+  diffuseColor.rgb = mix(diffuseColor.rgb, uTenis * claro, tenis);
+  // Listras deitadas, medidas na pose T: acompanham o corpo quando ele dobra.
+  float faixa = fract(vAlto * 17.0);
+  float borda = fwidth(vAlto * 17.0);
+  vec3 camisa = mix(uTeam, uListra, smoothstep(0.5 - borda, 0.5 + borda, faixa) - smoothstep(1.0 - borda, 1.0, faixa));
+  diffuseColor.rgb = mix(diffuseColor.rgb, camisa * clamp(diffuseColor.b / 0.25, 0.0, 1.2), azulado(azul));
+}`);
+  };
+  m.customProgramCacheKey = () => 'toon-torcedor';
+  return m;
+}
+
+/** Torcedor do Tripo: nomes do mannequin nos ossos e a casca do contorno como segunda malha. */
+function prepareTripo(scene: THREE.Object3D, srcScene: THREE.Object3D, srcClips: Map<string, THREE.AnimationClip>, info: Map<string, ClipInfo>, anims: { scene: THREE.Object3D; animations: THREE.AnimationClip[] }): VrmAsset {
+  for (const s of [scene, anims.scene])
+    for (const [ue, h] of BONES) {
+      const n = s.getObjectByName(`mixamorig${MIXAMO[h]}`);
+      if (n) n.name = ue;
+    }
+  // O Tripo exporta cada modelo virado para um lado: de frente para +Z, o braço esquerdo fica em +X.
+  scene.updateMatrixWorld(true);
+  const bracos = [scene.getObjectByName('upperarm_l'), scene.getObjectByName('upperarm_r')];
+  if (bracos[0] && bracos[1]) {
+    const d = worldP(bracos[0]).sub(worldP(bracos[1]));
+    scene.rotation.y += Math.atan2(d.z, d.x);
+  }
+  // Há modelo com o polegar para cima na pose T, e os clipes contam com a palma para baixo: gira metade no antebraço, metade na mão.
+  for (const side of ['Left', 'Right'] as const) {
+    const [i, p] = [scene.getObjectByName(`mixamorig${side}HandIndex1`), scene.getObjectByName(`mixamorig${side}HandPinky1`)];
+    if (!i || !p) continue;
+    scene.updateMatrixWorld(true);
+    const d = worldP(i).sub(worldP(p));
+    const giro = Math.atan2(d.y, d.z);
+    if (Math.abs(giro) < 0.3) continue;
+    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), giro / 2);
+    for (const n of ['lowerarm', 'hand']) {
+      const o = scene.getObjectByName(`${n}_${side === 'Left' ? 'l' : 'r'}`)!;
+      const parent = worldQ(o.parent!);
+      o.quaternion.premultiply(parent.clone().invert().multiply(q).multiply(parent));
+      o.updateMatrixWorld(true);
+    }
+  }
+  // Mãos fechadas: os clipes não mexem nos dedos, e a pose T do modelo tem a palma aberta para baixo.
+  scene.updateMatrixWorld(true);
+  const down = new THREE.Vector3(0, -1, 0);
+  for (const side of ['Left', 'Right'])
+    for (const finger of ['Index', 'Middle', 'Ring', 'Pinky']) {
+      const joints = [1, 2, 3].flatMap((i) => scene.getObjectByName(`mixamorig${side}Hand${finger}${i}`) ?? []);
+      if (joints.length < 3) continue;
+      const axis = worldP(joints[1]!).sub(worldP(joints[0]!)).normalize().cross(down).normalize();
+      for (const j of joints) {
+        const parent = worldQ(j.parent!);
+        j.quaternion.premultiply(parent.clone().invert().multiply(new THREE.Quaternion().setFromAxisAngle(axis, FIST)).multiply(parent));
+        j.updateMatrixWorld(true);
+      }
+    }
+  closeThumbs(scene);
+  const grip = fistGrip(scene);
+  const bodies: THREE.SkinnedMesh[] = [];
+  scene.traverse((o) => {
+    if (o instanceof THREE.SkinnedMesh) bodies.push(o);
+  });
+  for (const b of bodies) {
+    smoothOutlineNormals(b.geometry);
+    const shell = new THREE.SkinnedMesh(b.geometry, new THREE.MeshBasicMaterial({ name: CASCA }));
+    shell.bind(b.skeleton, b.bindMatrix);
+    b.parent!.add(shell);
+    (b.material as THREE.Material).name = TORCEDOR;
+  }
+  const out = retarget(scene, srcScene, srcClips, info);
+  // Clipes gerados para este corpo entram no lugar dos do mannequin; os que faltam continuam os de lá.
+  const ueName = new Map(BONES.map(([ue, h]) => [`mixamorig${MIXAMO[h]}`, ue]));
+  for (const c of anims.animations) for (const t of c.tracks) t.name = t.name.replace(/^[^.]+/, (n) => ueName.get(n) ?? n);
+  const own = retarget(scene, anims.scene, new Map(anims.animations.map((c) => [c.name, c])), info, out.scale);
+  out.info = new Map(info);
+  // Perna mais curta que a do mannequin: passo mais curto também, senão o pé patina.
+  for (const [n, m] of Object.entries(LOCO_STRIDE)) out.info.set(n, { ...(info.get(n) ?? { duration: 1, impact: 0.4 }), stride: m * out.legRatio });
+  for (const c of anims.animations) {
+    const x = c.userData as { impact?: number; travel?: number };
+    out.clips.set(c.name, own.clips.get(c.name)!);
+    out.info.set(c.name, { duration: c.duration, impact: x.impact ?? c.duration * 0.4, own: true, ...(x.travel ? { stride: x.travel * own.legRatio } : {}) });
+  }
+  return { ...out, grip, expressions: new Map(), springs: [], colliders: [], constraints: [] };
+}
+
+/** Polegar por cima dos dedos fechados (os clipes também não mexem nele): leva a ponta até o meio do indicador. */
+function closeThumbs(scene: THREE.Object3D): void {
+  for (const side of ['Left', 'Right']) {
+    const o = (n: string) => scene.getObjectByName(`mixamorig${side}Hand${n}`);
+    const thumb = [1, 2, 3].flatMap((i) => o(`Thumb${i}`) ?? []);
+    const [i1, i2, m2] = [o('Index1'), o('Index2'), o('Middle2')];
+    if (thumb.length < 3 || !i1 || !i2 || !m2) continue;
+    const fora = worldP(i2).sub(worldP(i1));
+    const goal = worldP(i2).lerp(worldP(m2), 0.5).addScaledVector(fora, 0.35);
+    for (let k = 0; k < 4; k++)
+      for (const j of [thumb[1]!, thumb[0]!]) {
+        const p = worldP(j);
+        const turn = new THREE.Quaternion().setFromUnitVectors(worldP(thumb[2]!).sub(p).normalize(), goal.clone().sub(p).normalize());
+        const parent = worldQ(j.parent!);
+        j.quaternion.premultiply(parent.clone().invert().multiply(turn).multiply(parent));
+        j.updateMatrixWorld(true);
+      }
+  }
+}
+
+/** Buraco do punho direito, no osso da mão: +Z do mindinho ao indicador, +Y para os nós dos dedos, −X a palma (os eixos de SKINNED_GRIP). */
+function fistGrip(scene: THREE.Object3D): VrmAsset['grip'] {
+  const hand = scene.getObjectByName('hand_r');
+  const o = (n: string) => scene.getObjectByName(`mixamorigRightHand${n}`);
+  const joints = ['Index', 'Middle', 'Ring', 'Pinky'].flatMap((f) => [1, 2, 3].flatMap((i) => o(f + i) ?? []));
+  if (!hand || joints.length < 12) return undefined;
+  const pos = joints.reduce((s, j) => s.add(worldP(j)), new THREE.Vector3()).divideScalar(joints.length);
+  const z = worldP(o('Index1')!).sub(worldP(o('Pinky1')!)).normalize();
+  const x = worldP(o('Middle1')!).sub(worldP(hand)).cross(z).normalize();
+  const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, z.clone().cross(x), z));
+  return { pos: hand.worldToLocal(pos), quat: worldQ(hand).invert().multiply(q) };
+}
+/** Quanto cada junta do dedo dobra na mão fechada (rad). */
+const FIST = 1.2;
+const CASCA = 'casca';
+const TORCEDOR = 'torcedor';
 
 function prepare(vrm: VRM, srcScene: THREE.Object3D, srcClips: Map<string, THREE.AnimationClip>, info: Map<string, ClipInfo>): VrmAsset {
   VRMUtils.rotateVRM0(vrm); // VRM 0.x olha para -Z
@@ -158,6 +349,11 @@ function prepare(vrm: VRM, srcScene: THREE.Object3D, srcClips: Map<string, THREE
     if (binds.length) expressions.set(name, binds);
   }
 
+  return { ...retarget(scene, srcScene, srcClips, info), expressions, springs, colliders, constraints };
+}
+
+/** Clipes do mannequin no esqueleto de `scene` (ossos já com os nomes do mannequin). */
+function retarget(scene: THREE.Object3D, srcScene: THREE.Object3D, srcClips: Map<string, THREE.AnimationClip>, info: Map<string, ClipInfo>, fixedScale?: number): Pick<VrmAsset, 'scene' | 'scale' | 'clips' | 'info' | 'frames'> & { legRatio: number } {
   // Redirecionamento: rotação de mundo do osso VRM = D·A·repouso, com D o quanto o osso do mannequin
   // girou desde o repouso dele e A alinhando a direção do osso VRM à do mannequin (pose T × pose A).
   const src = cloneSkinned(srcScene);
@@ -165,7 +361,7 @@ function prepare(vrm: VRM, srcScene: THREE.Object3D, srcClips: Map<string, THREE
   src.updateMatrixWorld(true);
   tgt.updateMatrixWorld(true);
   const headY = (o: THREE.Object3D) => (o.getObjectByName('Head') ? worldP(o.getObjectByName('Head')!).y : 1);
-  const scale = headY(src) / headY(tgt);
+  const scale = fixedScale ?? headY(src) / headY(tgt);
   tgt.scale.setScalar(scale);
   tgt.updateMatrixWorld(true);
   const pairs = BONES.flatMap(([ue]) => {
@@ -198,6 +394,12 @@ function prepare(vrm: VRM, srcScene: THREE.Object3D, srcClips: Map<string, THREE
   const hips = pairs.find((p) => p.ue === 'pelvis');
   const hipsSrcRest = hips ? worldP(hips.s) : new THREE.Vector3();
   const hipsTgtRest = hips ? worldP(hips.t) : new THREE.Vector3();
+  // Perna mais curta que a do mannequin: o quadril desce na mesma proporção, senão o pé afunda no chão.
+  const legOf = (o: THREE.Object3D) => {
+    const [a, b] = [o.getObjectByName('thigh_l'), o.getObjectByName('foot_l')];
+    return a && b ? worldP(a).y - worldP(b).y : 1;
+  };
+  const legRatio = legOf(tgt) / legOf(src);
   const tgtLocalRest = new Map(pairs.map((p) => [p.t, p.t.quaternion.clone()]));
   const tgtHipsPos = hips?.t.position.clone();
 
@@ -229,7 +431,7 @@ function prepare(vrm: VRM, srcScene: THREE.Object3D, srcClips: Map<string, THREE
         r.t.quaternion.toArray(out, i * 4);
       });
       if (hips) {
-        const p = worldP(hips.s).sub(hipsSrcRest).add(hipsTgtRest);
+        const p = worldP(hips.s).sub(hipsSrcRest).multiplyScalar(legRatio).add(hipsTgtRest);
         hips.t.parent!.worldToLocal(p).toArray(pos, i * 3);
       }
     }
@@ -241,7 +443,7 @@ function prepare(vrm: VRM, srcScene: THREE.Object3D, srcClips: Map<string, THREE
     for (const [b, lq] of tgtLocalRest) b.quaternion.copy(lq);
     if (hips && tgtHipsPos) hips.t.position.copy(tgtHipsPos);
   }
-  return { scene, scale, clips, info, frames, expressions, springs, colliders, constraints };
+  return { scene, scale, clips, info, frames, legRatio };
 }
 
 const _p = new THREE.Quaternion();
@@ -272,7 +474,7 @@ export class VrmFighter {
   /** Molas partem da pose T: no primeiro quadro animado elas recomeçam da pose do clipe. */
   private settled = false;
 
-  constructor(a: VrmAsset, team: THREE.Color) {
+  constructor(a: VrmAsset, team: THREE.Color, trim: THREE.Color, cores: TorcedorCores = { pele: new THREE.Color('#d9a066'), calcao: new THREE.Color('#111111'), tenis: new THREE.Color('#f2f2f2') }) {
     this.asset = a;
     this.model = cloneSkinned(a.scene);
     this.model.scale.setScalar(a.scale);
@@ -283,8 +485,28 @@ export class VrmFighter {
       if (!(o instanceof THREE.Mesh)) return;
       this.meshes.push(o);
       o.castShadow = true;
-      o.frustumCulled = false; // shortcut: sem esfera folgada como no glTF; trocar se muitos lutadores pesarem
       const tint = (m: THREE.Material): THREE.Material => {
+        if (m.name === CASCA) {
+          const c = outlineMaterial(0xffffff, true);
+          // Profundidade 8 cm para trás do corpo: sem isto a casca fura a barba e o tênis, que têm relevo fino.
+          const base = c.onBeforeCompile;
+          c.onBeforeCompile = (s, r) => {
+            base.call(c, s, r);
+            s.vertexShader = s.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\nvec4 atras = projectionMatrix * (mvPosition - vec4(0.0, 0.0, 0.08, 0.0));\ngl_Position.z = atras.z / atras.w * gl_Position.w;');
+          };
+          c.customProgramCacheKey = () => 'outline-casca';
+          o.castShadow = false;
+          this.mats.push(c);
+          this.outlines.push(Object.assign(c, { outlineColorFactor: c.color }));
+          return c;
+        }
+        if (m.name === TORCEDOR) {
+          // Cor da torcida quase preta sumiria nas listras pretas da camisa: usa a segunda.
+          o.geometry.computeBoundingBox();
+          const c = shirtMaterial((m as THREE.MeshStandardMaterial).map, !cores.listra && Math.max(team.r, team.g, team.b) < 0.05 ? trim : team, o.geometry.boundingBox!.max.y, cores);
+          this.mats.push(c);
+          return c;
+        }
         if (/outline/i.test(m.name) && 'outlineColorFactor' in m) {
           // Contorno do MToon é deste lutador: aliado/inimigo, armadura e contra-golpe (ver setOutline).
           const c = m.clone() as THREE.Material & { outlineColorFactor: THREE.Color };
@@ -342,10 +564,12 @@ export class VrmFighter {
       this.constraints.addConstraint(n);
     }
     this.object.updateMatrixWorld(true);
+    // Esfera folgada e fixa: quem está fora da tela não desenha (ver fighterSphere).
+    for (const m of this.meshes) if (m instanceof THREE.SkinnedMesh) m.boundingSphere = fighterSphere(this.object, m);
     this.constraints.setInitState();
     this.springs.setInitState();
     this.mixer = new THREE.AnimationMixer(this.model);
-    this.driver = new AnimDriver(this.mixer, a.clips, this.object, (n) => this.raw.get(n));
+    this.driver = new AnimDriver(this.mixer, a.clips, this.object, (n) => this.raw.get(n), (n) => a.info.get(n)?.stride);
     const tuck: [string, number][] = [['thigh_r', -1.5], ['calf_r', 1.7], ['thigh_l', -0.5], ['calf_l', 0.9], ['lowerarm_l', -0.7], ['lowerarm_r', -0.7]];
     this.tuckBones = tuck.flatMap(([n, ang]) => {
       const b = this.raw.get(n);
@@ -356,6 +580,17 @@ export class VrmFighter {
   /** Osso nos eixos do mannequin (montagens do jogo foram medidas neles). */
   bone(name: string): THREE.Object3D | undefined {
     return this.frames.get(name) ?? (ALIAS[name] ? this.frames.get(ALIAS[name]) : undefined);
+  }
+
+  /** Prende `o` no buraco do punho direito; falso = modelo sem dedos (usa o ponto medido do mannequin). */
+  mountFist(o: THREE.Object3D): boolean {
+    const g = this.asset.grip;
+    const hand = this.raw.get('hand_r');
+    if (!g || !hand) return false;
+    o.position.copy(g.pos);
+    o.quaternion.copy(g.quat);
+    hand.add(o);
+    return true;
   }
 
   mount(boneName: string, obj: THREE.Object3D, pos: THREE.Vector3, quat: THREE.Quaternion): void {
@@ -434,6 +669,34 @@ export class VrmFighter {
         if (inf && idx < inf.length) inf[idx] = Math.min(1, inf[idx]! + w * weight);
       }
     }
+  }
+
+  /** Põe o punho ou o tornozelo em `alvo` (mundo) dobrando o cotovelo ou joelho para o lado de `polo`. Vale até o próximo apply. */
+  reach(limb: 'arm_l' | 'arm_r' | 'leg_l' | 'leg_r', alvo: THREE.Vector3, polo: THREE.Vector3): void {
+    const s = limb.slice(-1);
+    const [a, b, c] = (limb.startsWith('arm') ? ['upperarm_', 'lowerarm_', 'hand_'] : ['thigh_', 'calf_', 'foot_']).map((n) => this.raw.get(n + s));
+    if (!a || !b || !c) return;
+    const p = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3());
+    const [A, B, C] = [p(a), p(b), p(c)];
+    const [l1, l2] = [A.distanceTo(B), B.distanceTo(C)];
+    const dir = alvo.clone().sub(A);
+    const d = Math.min(dir.length(), (l1 + l2) * 0.995);
+    dir.normalize();
+    const cos = Math.max(-1, Math.min(1, (l1 * l1 + d * d - l2 * l2) / (2 * l1 * d)));
+    const side = polo.clone().addScaledVector(dir, -polo.dot(dir)).normalize();
+    const joint = A.clone().addScaledVector(dir, l1 * cos).addScaledVector(side, l1 * Math.sqrt(1 - cos * cos));
+    this.rotateWorld(a, new THREE.Quaternion().setFromUnitVectors(B.sub(A).normalize(), joint.clone().sub(A).normalize()));
+    a.updateMatrixWorld(true);
+    this.rotateWorld(b, new THREE.Quaternion().setFromUnitVectors(p(c).sub(p(b)).normalize(), A.addScaledVector(dir, d).sub(joint).normalize()));
+    b.updateMatrixWorld(true);
+  }
+
+  /** Inclina o tronco para a frente (rad). */
+  lean(a: number): void {
+    const spine = this.raw.get('spine_01');
+    if (!spine) return;
+    this.rotateWorld(spine, new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0).applyQuaternion(this.object.getWorldQuaternion(new THREE.Quaternion())), a));
+    spine.updateMatrixWorld(true);
   }
 
   private rotateWorld(bone: THREE.Object3D, q: THREE.Quaternion): void {

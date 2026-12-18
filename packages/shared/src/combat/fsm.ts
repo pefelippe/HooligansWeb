@@ -7,11 +7,10 @@ import type { CombatConstants, MoveDef, TeamSide, Vec2, Vec3 } from './types';
 //                          ├─> block (os primeiros ticks são a janela de parry)
 //                          └─> dodge (i-frames)
 //                          ├─> shout (grito da torcida) / healing (curativo)
-//                          ├─> reviving (levantando aliado caído)
 //                          └─> traverse (pular grade, deslizar no capô, subir no carro)
 //   reações: hitstun, blockstun, staggered (levou parry), guardbreak,
 //            knockdown ─> getup (i-frames)
-//   fim:     [downed (caído, pode ser levantado)] ─> ko ─> dead ─> (respawn na sede) ─> idle
+//   fim:     ko ─> dead ─> (respawn na sede) ─> idle
 
 export type FighterStateName =
   | 'idle'
@@ -27,9 +26,8 @@ export type FighterStateName =
   | 'getup'
   | 'shout'
   | 'healing'
-  | 'reviving'
+  | 'reloading'
   | 'traverse'
-  | 'downed'
   | 'ko'
   | 'dead';
 
@@ -116,10 +114,6 @@ export interface Fighter {
   buffUntil: number;
   /** Último tick em que deu ou levou dano (fôlego fora de combate). */
   lastCombatTick: number;
-  /** Quem derrubou (caído). Recebe o KO se ele sangrar até o fim ou for finalizado. */
-  downedBy: string | null;
-  /** Aliado que está sendo levantado (estado reviving). */
-  reviveTarget: string | null;
   blockStartTick: number;
   lastBlockEndTick: number;
   /** Este bloqueio pode virar parry (falso se foi re-apertado durante o lockout). */
@@ -129,6 +123,8 @@ export interface Fighter {
   protectedUntil: number;
   weapon: string;
   durability: number | null;
+  /** Balas na mochila por arma de fogo (sem entrada: a reserva inicial dela). */
+  reserva: Record<string, number>;
   /** Armas guardadas (roda do mouse troca). Tem os punhos quando há arma na mão. */
   bag: { id: string; durability: number | null }[];
   bleeds: Bleed[];
@@ -182,11 +178,13 @@ export interface Fighter {
   water: 'raso' | 'fundo' | null;
   /** Ar para nadar no fundo (0..agua.ar). */
   ar: number;
+  /** Modo dev: voa, atravessa parede e fica fora da briga (só o servidor fora de produção liga). */
+  voo?: boolean;
 }
 
 /** Nadando: no fundo e de pé (caído na água boia, não nada). */
 export function isSwimming(f: Fighter): boolean {
-  return f.water === 'fundo' && isStanding(f);
+  return f.water === 'fundo' && isAlive(f);
 }
 
 export function moveTotalFrames(m: MoveDef): number {
@@ -201,14 +199,9 @@ export function attackPhase(m: MoveDef, frame: number): AttackPhase {
   return 'recovery';
 }
 
-/** Vivo = ainda na partida (inclui caído, que pode ser levantado ou finalizado). */
+/** Vivo = ainda na briga (não nocauteado nem esperando renascer). */
 export function isAlive(f: Fighter): boolean {
   return f.state !== 'ko' && f.state !== 'dead';
-}
-
-/** De pé e capaz de lutar (não caído). */
-export function isStanding(f: Fighter): boolean {
-  return isAlive(f) && f.state !== 'downed';
 }
 
 /** No ar (pulando ou caindo), relativo ao chão debaixo do pé. */
@@ -218,7 +211,8 @@ export function isAirborne(f: Fighter): boolean {
 
 /** Pode iniciar uma ação nova sem cancelar nada. */
 export function isActionable(f: Fighter): boolean {
-  return f.state === 'idle' || f.state === 'block';
+  // Recarregando, qualquer ação interrompe a recarga (o pente fica como estava).
+  return f.state === 'idle' || f.state === 'block' || f.state === 'reloading';
 }
 
 export function inCancelWindow(f: Fighter): boolean {
@@ -264,6 +258,7 @@ export function timedTransition(f: Fighter, c: CombatConstants): void {
       break;
     case 'shout':
     case 'healing':
+    case 'reloading':
       if (f.stateTick >= f.stateDuration) enterState(f, 'idle');
       break;
     case 'knockdown':

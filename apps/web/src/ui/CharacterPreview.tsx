@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { CharacterView } from '../game/character';
 import { fighterAsset } from '../game/fighterModel';
-import { loadVrmModel, vrmAsset } from '../game/vrmFighter';
+import { loadVrmModel, torcedorAtivo, vrmAsset } from '../game/vrmFighter';
 
 interface Props {
   team: TeamSide;
@@ -24,7 +24,8 @@ export type Framing = 'body' | 'head' | 'hat' | 'legs' | 'hands';
 /** Câmera de cada enquadramento; a altura da cabeça e das mãos acompanha a altura do visual (o modelo tem 1,75 m). */
 function framingShot(f: Framing, altura: number) {
   const k = altura / 175;
-  if (f === 'head') return shot(1.72 * k, 1.35, 1.68 * k);
+  // Cabeça do torcedor: maior e mais baixa que a do boneco antigo.
+  if (f === 'head') return torcedorAtivo() ? shot(1.6 * k, 1.9, 1.5 * k) : shot(1.72 * k, 1.35, 1.68 * k);
   if (f === 'hat') return shot(1.85 * k, 1.9, 1.78 * k); // cartola e sombrero cabem
   if (f === 'legs') return shot(0.75, 2.5, 0.62);
   if (f === 'hands') return shot(1.15 * k, 2.5, 1.05 * k);
@@ -66,12 +67,13 @@ export function CharacterPreview({ team, visual, facing, className, still, frami
     // Um boneco só: dá para renderizar a 2–3× e suavizar as bordas pintadas e do toon.
     renderer.setPixelRatio(Math.min(3, Math.max(2, window.devicePixelRatio * 1.5)));
     const scene = new THREE.Scene();
-    scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x2a2118, 1.6));
-    const key = new THREE.DirectionalLight(0xffffff, 2.2);
+    scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x2a2118, 1.3));
+    const key = new THREE.DirectionalLight(0xffffff, 1.8);
     key.position.set(2, 4, 3);
     scene.add(key);
-    const floor = new THREE.Mesh(new THREE.CircleGeometry(0.75, 40), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.08 }));
+    const floor = new THREE.Mesh(new THREE.CircleGeometry(0.52, 40), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35 }));
     floor.rotation.x = -Math.PI / 2;
+    floor.position.y = -0.03; // abaixo da sola: a sombra escura não pinta os pés
     scene.add(floor);
     const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 20);
     camera.position.copy(frame.current.pos);

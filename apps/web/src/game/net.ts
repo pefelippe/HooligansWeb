@@ -2,10 +2,13 @@ import {
   type MapSize,
   type ClientMessage,
   decodeSnapshot,
+  type DevCmd,
+  type VehicleKind,
   type Fighter,
   type FighterSnapshot,
   type GasCloud,
   type MatchEvent,
+  type MatchMode,
   type MatchResult,
   type MatchSnapshotInfo,
   type PlayerInput,
@@ -37,9 +40,13 @@ export interface Welcome {
   you: string;
   matchId: string;
   team: TeamSide;
+  tick: number;
   seed: number;
   /** Tamanho do mapa (pelo tamanho da sala): o cliente gera o mesmo mapa pela seed. */
   mapSize: MapSize;
+  mode?: MatchMode;
+  /** Torcidas do estacionamento (ausente = 0 e 1). */
+  teams?: [TeamSide, TeamSide];
 }
 
 export interface NetHandlers {
@@ -100,7 +107,7 @@ export class GameConnection {
     return this.seq;
   }
 
-  /** Sai da cidade sem fim (o servidor responde com o resultado da sessão). */
+  /** Sai de propósito: o servidor não guarda a vaga (na cidade sem fim, responde com o resultado da sessão). */
   leave(): void {
     this.send({ t: 'leave' });
   }
@@ -115,6 +122,10 @@ export class GameConnection {
 
   emote(emote: string): void {
     this.send({ t: 'emote', emote });
+  }
+
+  dev(cmd: DevCmd, kind?: VehicleKind): void {
+    this.send({ t: 'dev', cmd, ...(kind ? { kind } : {}) });
   }
 
   garage(kind: 'moto' | 'carro'): void {

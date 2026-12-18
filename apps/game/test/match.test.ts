@@ -44,6 +44,29 @@ describe('reconexão', () => {
   });
 });
 
+describe('sair de propósito', () => {
+  it('no morro a vaga vira bot na hora e a conexão fechando depois não reserva nada', () => {
+    const m = new GameMatch('m', 1, () => {}, { morro: [0, 1] });
+    const c = client('ana');
+    const bots = m.bots(0);
+    m.join(c);
+    m.quit('ana');
+    m.leave('ana', c);
+    expect(m.state.roster.ana).toBeUndefined();
+    expect(m.isAway('ana')).toBe(false);
+    expect(m.bots(0)).toBe(bots);
+  });
+
+  it('na sala a vaga continua reservada para voltar do lobby', () => {
+    const m = new GameMatch('m', 1, () => {}, { roomId: 's', autoBots: false, maxPerTeam: 5 });
+    const c = client('ana');
+    m.join(c);
+    m.quit('ana');
+    m.leave('ana', c);
+    expect(m.isAway('ana')).toBe(true);
+  });
+});
+
 describe('conexão nova antes de o servidor notar a queda', () => {
   it('o fechamento atrasado da conexão velha não derruba a nova', () => {
     const m = new GameMatch('m', 2, () => {});

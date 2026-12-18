@@ -1,9 +1,11 @@
-import { BANDAGEM, BOMBA, CHAT_MAX, cityPlace, COLETE, CURATIVO, DEFAULT_COMBAT_DATA, GAS, inDominacao, type MatchResult, type ShopCategory, shopItems, type TeamSide, torcidaOfTeam, TORCIDAS, type WeaponDef } from '@torcidas/shared';
+import { BANDAGEM, BOMBA, type FighterSnapshot, MUNICAO, CHAT_MAX, cityPlace, COLETE, CURATIVO, DEFAULT_COMBAT_DATA, EMOTE_NOMES, EMOTES, GAS, inDominacao, type MatchResult, MORRO, type ShopCategory, shopItems, type TeamSide, torcidaOfTeam, TORCIDAS, type WeaponDef } from '@torcidas/shared';
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react';
-import { type FeedEntry, GameEngine, type HudState } from '../game/engine';
-import { getVolume, playSound, setVolume, type VolumeKind } from '../game/sfx';
-import { reduceFlashes, setReduceFlashes } from '../game/feedback';
-import { CONTROLS, ControlsList } from './controls';
+import { type FeedEntry, GameEngine, type HudState, type WheelKind } from '../game/engine';
+import { playSound } from '../game/sfx';
+import { reduceFlashes } from '../game/feedback';
+import { CONTROLS } from './controls';
+import { ItemArt } from './itemArt';
+import { PauseMenu } from './PauseMenu';
 import { Badge, Crest, inkOn, ItemIcon, Key, Meter, teamGlow } from './kit';
 import './hud.css';
 import './markers.css';
@@ -12,17 +14,18 @@ import './screens.css';
 
 const C = DEFAULT_COMBAT_DATA.constants;
 const ITEMS = shopItems();
-const CATEGORIES: [ShopCategory, string][] = [
-  ['branca', 'Armas brancas'],
-  ['arremessavel', 'Arremessáveis'],
-  ['fogo', 'Armas de fogo'],
-  ['equipamento', 'Equipamento'],
+/** Abas da loja: categoria, nome e o desenho que a representa. */
+const CATEGORIES: [ShopCategory, string, string][] = [
+  ['branca', 'Brancas', 'taco'],
+  ['fogo', 'De fogo', 'pistola'],
+  ['arremessavel', 'Arremesso', 'bomba'],
+  ['equipamento', 'Equipamento', 'colete'],
 ];
 /** Roda de armas (Z): no mínimo 8 fatias, as que sobram ficam vazias. */
 const WHEEL_MIN = 8;
-/** Armas que você tem (na ordem da roda do mouse, como o wheelOf do servidor) e os arremessáveis com estoque. */
-function wheelItems(me: { weapon: string; bag: string[]; bombas: number; gases: number }): string[] {
-  return [...Object.keys(DEFAULT_COMBAT_DATA.weapons).filter((id) => id === me.weapon || me.bag.includes(id)), ...(me.bombas > 0 ? [BOMBA.id] : []), ...(me.gases > 0 ? [GAS.id] : [])];
+/** Todas as armas e os dois arremessáveis, tendo ou não: escolher o que falta pega na loja (equip compra). */
+function wheelItems(): string[] {
+  return [...Object.keys(DEFAULT_COMBAT_DATA.weapons), BOMBA.id, GAS.id];
 }
 /** Fatia da roda para onde o mouse aponta (0 = topo, sentido horário), ou -1 no centro. */
 function wheelSlice(v: { x: number; y: number }, n: number): number {
@@ -30,9 +33,9 @@ function wheelSlice(v: { x: number; y: number }, n: number): number {
   const a = (Math.atan2(v.x, -v.y) + 2 * Math.PI) % (2 * Math.PI);
   return Math.round(a / ((2 * Math.PI) / n)) % n;
 }
-/** Geometria da roda (px num quadrado de 640): fatias com vão de 6 px, anel de 128 a 290. */
-const RW = { c: 320, r: 128, R: 290 };
-function wheelPaths(n: number): { d: string; icon: { x: number; y: number }; arc: string }[] {
+/** Geometria da roda (px num quadrado de 640): fatias com vão de 6 px, anel de 132 a 300. */
+const RW = { c: 320, r: 132, R: 300 };
+function wheelPaths(n: number): { d: string; icon: { x: number; y: number }; out: string }[] {
   const step = (2 * Math.PI) / n;
   const pt = (rad: number, a: number) => `${(RW.c + rad * Math.sin(a)).toFixed(1)} ${(RW.c - rad * Math.cos(a)).toFixed(1)}`;
   return Array.from({ length: n }, (_, i) => {
@@ -44,10 +47,13 @@ function wheelPaths(n: number): { d: string; icon: { x: number; y: number }; arc
     return {
       d: `M${pt(RW.R, a0 + go)}A${RW.R} ${RW.R} 0 0 1 ${pt(RW.R, a1 - go)}L${pt(RW.r, a1 - gi)}A${RW.r} ${RW.r} 0 0 0 ${pt(RW.r, a0 + gi)}Z`,
       icon: { x: RW.c + mid * Math.sin(i * step), y: RW.c - mid * Math.cos(i * step) },
-      arc: `M${pt(RW.R + 12, a0 + 0.04)}A${RW.R + 12} ${RW.R + 12} 0 0 1 ${pt(RW.R + 12, a1 - 0.04)}`,
+      // A fatia mirada salta para fora.
+      out: `translate(${(10 * Math.sin(i * step)).toFixed(1)}px, ${(-10 * Math.cos(i * step)).toFixed(1)}px)`,
     };
   });
 }
+/** Folha de quadros da roda do T (public/emotes/<torcida>.webp, feita por `?shot=emotes-<torcida>`): duração de cada clipe, em s. */
+const EMOTE_SECS: Record<string, number> = { danca: 1, bracos: 2.5, nao: 2.5, sim: 2.5, papo: 2.93, coceira: 1.8 };
 const THROW_NAME: Record<string, string> = { bomba: 'Bomba', gas: 'Gás' };
 const itemName = (id: string) => THROW_NAME[id] ?? DEFAULT_COMBAT_DATA.weapons[id]?.nome ?? id;
 /** Uma linha sobre o item na roda (mesmos fatos da loja). */
@@ -56,7 +62,7 @@ function itemHint(id: string): string {
   if (id === GAS.id) return 'Clique arremessa: nuvem que deixa o rival lento.';
   const w = DEFAULT_COMBAT_DATA.weapons[id];
   if (!w) return '';
-  return w.municao ? `${w.municao} balas, sem recarga. Botão direito mira.` : w.durabilidade ? `Aguenta ${w.durabilidade} golpes.` : 'Não quebra.';
+  return w.municao ? `Pente de ${w.municao}. Botão direito mira, R recarrega.` : w.durabilidade ? `Aguenta ${w.durabilidade} ${w.durabilidade === 1 ? 'golpe' : 'golpes'}.` : 'Não quebra.';
 }
 
 /** Ícones de traço (24×24) do HUD: status, local, dinheiro, jogadores. */
@@ -87,7 +93,7 @@ const TOAST: Record<'ally' | 'enemy' | 'cash', { title: string; icon: string }> 
   enemy: { title: 'Sob ataque', icon: 'alerta' },
   cash: { title: 'Renda', icon: 'ok' },
 };
-const CHANNEL_LABEL: Record<string, string> = { healing: 'Aplicando curativo', reviving: 'Levantando aliado' };
+const CHANNEL_LABEL: Record<string, string> = { healing: 'Aplicando curativo', reloading: 'Recarregando' };
 
 const REASONS: Record<string, string> = {
   fora_da_sede: 'Só dá para comprar dentro da sua sede',
@@ -108,12 +114,41 @@ const VEHICLE_NAME: Record<string, string> = { moto: 'Moto', carro: 'Carro' };
 function weaponStats(w: WeaponDef) {
   const l = w.moves.light[0];
   const reach = l?.hitbox.shape === 'arc' ? l.hitbox.range : l?.hitbox.shape === 'capsule' ? l.hitbox.to : 1;
+  if (w.municao)
+    return [
+      ['Dano', (l?.damage ?? 0) / 100],
+      ['Alcance', reach / 70],
+      ['Cadência', Math.min(1, 16 / (w.cooldown ?? 16))],
+      ['Pente', w.municao / 20],
+    ] as const;
   return [
     ['Dano', Math.min(1, (l?.damage ?? 6) / 18)],
     ['Alcance', Math.min(1, reach / 2.3)],
     ['Velocidade', Math.min(1, 5 / (l?.startup ?? 5) / 1.25)],
     ['Defesa', Math.min(1, w.blockAbsorb)],
   ] as const;
+}
+
+/** Quanto você tem do item (null: arma, que é ter ou não ter). */
+function owned(id: string, me: FighterSnapshot): string | null {
+  if (id === CURATIVO.id) return `${me.curativos}/${CURATIVO.maxPorJogador}`;
+  if (id === BANDAGEM.id) return `${me.bandagens}/${BANDAGEM.max}`;
+  if (id === BOMBA.id) return `${me.bombas}/${BOMBA.max}`;
+  if (id === GAS.id) return `${me.gases}/${GAS.max}`;
+  if (id === COLETE.id) return `${Math.ceil(me.colete)}/${C.colete.hp}`;
+  return null;
+}
+/** O que o item faz, em uma ou duas frases. */
+function shopText(id: string): string {
+  const w = DEFAULT_COMBAT_DATA.weapons[id];
+  if (w?.municao) return `Pente de ${w.municao} e mais ${w.reserva} balas na mochila. R recarrega.`;
+  if (w) return w.durabilidade ? `Aguenta ${w.durabilidade} golpes.` : 'Não quebra.';
+  if (id === MUNICAO.id) return `+${MUNICAO.pentes} pentes na mochila para cada arma de fogo. Cabem até ${MUNICAO.max}.`;
+  if (id === COLETE.id) return `Segura ${C.colete.absorb * 100}% do dano até gastar ${C.colete.hp} pontos. Pegar de novo conserta.`;
+  if (id === BOMBA.id) return `Tecla 3 e clique: derruba todo rival a até ${C.throwables.bomba.radius} m. Não tira vida.`;
+  if (id === GAS.id) return `Tecla 4 e clique: nuvem de ${C.throwables.gas.ticks / 60} s que deixa o rival lento e tossindo.`;
+  if (id === BANDAGEM.id) return `Tecla 2: +${C.bandagem.amount} de vida na hora, sem parar de andar. Vêm ${BANDAGEM.pacote}.`;
+  return `Tecla 1: +${(C.curativo.ticks / C.curativo.interval) * C.curativo.amount} de vida em 2 s e estanca o sangramento.`;
 }
 
 const fmtClock = (secs: number) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
@@ -173,11 +208,14 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
   /** Flash verde da cura e faixa "FÚRIA PRONTA" (id troca = anima de novo). */
   const [healFlash, setHealFlash] = useState(0);
   const [furyBanner, setFuryBanner] = useState(0);
-  const [vols, setVols] = useState(() => ({ sfx: getVolume('sfx'), music: getVolume('music'), alert: getVolume('alert') }));
-  const [lessFlash, setLessFlash] = useState(reduceFlashes);
+  /** Letreiro grande do meio (DUPLO!, "<LOCAL> É NOSSA!"). */
+  const [banner, setBanner] = useState<{ id: number; text: string; kind: 'streak' | 'capture' } | null>(null);
+  const lessFlash = reduceFlashes();
   // Nas 3 primeiras partidas os comandos já começam abertos (H esconde).
   const [showControls, setShowControls] = useState(firstMatches);
   const [pick, setPick] = useState(ITEMS[0]?.id ?? '');
+  /** Última compra (n muda a cada uma): anima o desenho do item. */
+  const [bought, setBought] = useState({ id: '', n: 0 });
   const [cat, setCat] = useState<ShopCategory>('branca');
   const shopOpenRef = useRef(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -187,15 +225,15 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
   useEffect(() => {
     if (shopOpen || menuOpen) playSound('uiWhoosh', { volume: 0.8 });
   }, [shopOpen, menuOpen]);
-  const [menuKeys, setMenuKeys] = useState(false);
   const menuOpenRef = useRef(false);
   const menuAt = useRef(0);
   const resultRef = useRef(false);
-  const [sens, setSens] = useState(1);
   const [wheel, setWheel] = useState<{ x: number; y: number } | null>(null);
   const wheelRef = useRef<{ x: number; y: number } | null>(null);
   /** O que está na roda agora (o callback do engine é criado uma vez só). */
   const wheelItemsRef = useRef<string[]>([]);
+  /** Z = armas, T = provocações. */
+  const [wheelKind, setWheelKind] = useState<WheelKind>('arma');
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -221,6 +259,11 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
         setFuryBanner(id);
         setTimeout(() => setFuryBanner((b) => (b === id ? 0 : b)), 1500);
       },
+      onBanner: (text, kind) => {
+        const id = Date.now();
+        setBanner({ id, text, kind });
+        setTimeout(() => setBanner((b) => (b?.id === id ? null : b)), 1800);
+      },
       onNotice: (text, kind) => {
         const id = ++noticeId;
         setNotices((n) => [{ id, text, kind }, ...n].slice(0, 3));
@@ -245,6 +288,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
       },
       onBuyResult: (ok, item, reason) => {
         const nome = ITEMS.find((i) => i.id === item)?.nome ?? VEHICLE_NAME[item] ?? item;
+        if (ok) setBought((b) => ({ id: item, n: b.n + 1 }));
         setToast({ text: ok ? `Pegou: ${nome}` : (REASONS[reason ?? ''] ?? reason ?? 'Compra negada'), ok });
         setTimeout(() => setToast(null), 2200);
       },
@@ -271,13 +315,19 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
         hotbarTimer.current = setTimeout(() => setHotbar(false), 2500);
       },
       onMenu: () => openMenu(),
-      onWheel: (v, commit) => {
+      onWheel: (v, commit, kind) => {
         const last = wheelRef.current;
         wheelRef.current = v;
         setWheel(v);
+        setWheelKind(kind);
         const items = wheelItemsRef.current;
-        const id = last ? items[wheelSlice(last, Math.max(WHEEL_MIN, items.length))] : undefined;
-        if (commit && id) engine.equip(id);
+        const pickAt = (p: { x: number; y: number } | null) => (p ? items[wheelSlice(p, kind === 'emote' ? items.length : Math.max(WHEEL_MIN, items.length))] : undefined);
+        const id = pickAt(last);
+        const now = pickAt(v);
+        if (now && now !== id) playSound('uiMove');
+        // Provocação: soltar no centro (sem escolha) sorteia uma.
+        if (commit && kind === 'emote') engine.emote(id);
+        else if (commit && id) engine.equip(id);
       },
       onScoreboard: setBoard,
       onClose: (reason, code) => {
@@ -288,7 +338,6 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
     engine.setMinimapCanvas(minimapRef.current);
     engine.setMarkerLayer(markerRef.current);
     engineRef.current = engine;
-    setSens(engine.sensitivity);
     return () => engine.destroy();
   }, [serverUrl, ticket]);
 
@@ -315,7 +364,6 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
     if (menuOpenRef.current || shopOpenRef.current || garageRef.current || resultRef.current) return;
     menuOpenRef.current = true;
     menuAt.current = performance.now();
-    setMenuKeys(false);
     setMenuOpen(true);
     const engine = engineRef.current;
     if (engine) engine.inputEnabled = false;
@@ -393,28 +441,27 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
   // Sair da cidade sem fim: pede o resultado da sessão; se não chegar logo, sai assim mesmo.
   const exit = () => {
     const engine = engineRef.current;
-    if (!engine || result || hud?.match?.ticksLeft !== null) return onExit();
+    if (!engine || result) return onExit();
     engine.leave();
+    if (hud?.match?.ticksLeft !== null) return onExit();
     setTimeout(() => {
       if (!resultRef.current) onExit();
     }, 1500);
   };
   const nick = (id: string) => hud?.roster[id]?.nick ?? id;
-  const weapon = me ? DEFAULT_COMBAT_DATA.weapons[me.weapon] : undefined;
   const lowHp = !!me && !!hud?.danger && me.state !== 'ko' && me.state !== 'dead';
   // Perigo 0..1 (35% de vida → 5%) para a borda vermelha e a dessaturação.
   const perigo = lowHp && me ? Math.max(0.25, Math.min(1, (0.35 - me.hp / C.maxHp) / 0.3)) : 0;
   const furyReady = !!me && me.fury >= C.fury.max && !me.furyMode;
   const myTorcida = TORCIDAS[team];
   // Loja: estado de compra de cada item (mesmas regras do servidor, só para o botão).
-  // Loja em qualquer lugar; só caído no chão não compra.
-  const canShop = me?.state !== 'downed';
   const itemState = (id: string) => {
     const it = ITEMS.find((i) => i.id === id);
     if (!it || !me) return { owned: false, locked: false, disabled: true, label: 'Comprar' };
     const full: Record<string, boolean> = {
       [COLETE.id]: me.colete >= C.colete.hp,
       [BANDAGEM.id]: me.bandagens >= BANDAGEM.max,
+      [MUNICAO.id]: me.municaoCheia,
       [BOMBA.id]: me.bombas >= BOMBA.max,
       [GAS.id]: me.gases >= GAS.max,
       [CURATIVO.id]: me.curativos >= CURATIVO.maxPorJogador,
@@ -429,14 +476,12 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
         : 'Limite atingido'
       : locked
         ? `Libera no nível ${it.nivelMin}`
-        : !canShop
-          ? 'Caído não compra'
-          : me.money < it.preco
-            ? 'Saldo insuficiente'
-            : it.preco === 0
-              ? 'Pegar'
-              : `Comprar · $${it.preco}`;
-    return { owned, locked, disabled: owned || locked || !canShop || me.money < it.preco, label };
+        : me.money < it.preco
+          ? 'Saldo insuficiente'
+          : it.preco === 0
+            ? 'Pegar'
+            : `Comprar · $${it.preco}`;
+    return { owned, locked, disabled: owned || locked || me.money < it.preco, label };
   };
   const sel = ITEMS.find((i) => i.id === pick) ?? ITEMS[0];
   const selWeapon = sel ? DEFAULT_COMBAT_DATA.weapons[sel.id] : undefined;
@@ -444,9 +489,10 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
   const dominacoes = engineRef.current?.dominacoes ?? [];
   const teams: TeamSide[] = engineRef.current?.teams ?? [0, 1];
 
-  const items = me ? wheelItems(me) : [];
+  const emoteWheel = wheelKind === 'emote';
+  const items = !me ? [] : emoteWheel ? [...EMOTES] : wheelItems();
   wheelItemsRef.current = items;
-  const slices = Math.max(WHEEL_MIN, items.length);
+  const slices = emoteWheel ? items.length : Math.max(WHEEL_MIN, items.length);
   const paths = useMemo(() => wheelPaths(slices), [slices]);
   const wheelOpen = !!wheel && !!me;
   const hudHidden = shopOpen || menuOpen || !!result;
@@ -463,7 +509,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
     // Barra do rival esvaziando com o seu time no ponto: você está neutralizando, não ele dominando.
     const draining = p.capTeam !== null && p.capTeam !== team && capId === p.id;
     const enemy = p.contested || (p.capTeam !== null && p.capTeam !== team && !draining);
-    const label = p.contested ? 'em disputa' : mine ? 'do seu time' : p.capTeam === team ? `dominando · ${pct}%` : draining ? `neutralizando · ${100 - pct}%` : p.capTeam !== null ? `rival dominando · ${pct}%` : 'fique no ponto';
+    const label = p.contested ? 'em disputa' : mine ? 'do seu time' : p.capTeam === team ? `dominando · ${pct}%` : draining ? `${p.id.startsWith('sede-') ? 'tomando a sede' : 'neutralizando'} · ${100 - pct}%` : p.capTeam !== null ? `rival dominando · ${pct}%` : 'fique no ponto';
     const color = p.capTeam === null ? 'transparent' : p.capTeam === team ? 'var(--hud-acc)' : teamGlow(torcidaOfTeam(p.capTeam));
     return { def, p, pct, label, color, enemy };
   })();
@@ -482,6 +528,17 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
       {/* Fúria: tela inteira tingida de vermelho (o perigo fica só nas bordas). */}
       <div className={`fury-tint${me?.furyMode ? ' on' : ''}`} />
       {healFlash > 0 && <div key={healFlash} className="heal-flash" onAnimationEnd={() => setHealFlash(0)} />}
+      {banner && !hudHidden && (
+        <div key={banner.id} className={`hx-banner ${banner.kind}${lessFlash ? ' still' : ''}`}>
+          {banner.text}
+        </div>
+      )}
+      {/* Dinheiro ganho: "+$" sai do meio da tela e voa até o contador. */}
+      {gain && !hudHidden && !lessFlash && (
+        <em key={`fly${gain.id}`} className="h-gain-fly">
+          +${gain.v}
+        </em>
+      )}
       {furyBanner > 0 && !hudHidden && (
         <div className={`fury-banner${lessFlash ? ' still' : ''}`}>
           FÚRIA PRONTA · <Key>B</Key>
@@ -576,6 +633,17 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
                 {fmtClock(secs)}
               </span>
             )}
+            {hud?.match?.pointMovesIn != null && (
+              <span className={`hx-chip${hud.match.pointMovesIn <= 10 * 60 ? ' urgent' : ''}`} title="A dominação muda de lugar">
+                <HudIcon name="pin" />
+                muda em {fmtClock(Math.ceil(hud.match.pointMovesIn / 60))}
+              </span>
+            )}
+            {hud?.match?.conquistas && (
+              <span className="hx-chip" title={`Com ${MORRO.dominacoesParaInvadir} dominações, o portão da sede rival cai. Tomar a sede vence a partida`}>
+                sede rival {hud.match.conquistas[team]}/{MORRO.dominacoesParaInvadir}
+              </span>
+            )}
             <span className="hx-chip net">
               {hud ? `${Math.round(hud.rtt)} ms` : '—'}
               {hud?.perf && <span title={`${hud.perf.ms.toFixed(1)} ms · ${hud.perf.calls} draw calls · ${Math.round(hud.perf.tris / 1000)}k triângulos · qualidade ${hud.perf.quality}`}> · {hud.perf.fps} fps</span>}
@@ -610,7 +678,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
           </div>
           {(
             [
-              ['vida', 'Vida', me.state === 'downed' ? 0 : me.hp / C.maxHp, lowHp ? `low${lessFlash ? ' still' : ''}` : ''],
+              ['vida', 'Vida', me.hp / C.maxHp, lowHp ? `low${lessFlash ? ' still' : ''}` : ''],
               ['colete', 'Colete', me.colete / C.colete.hp, me.colete > 0 ? '' : 'off'],
               ['folego', 'Fôlego', me.stamina / C.maxStamina, ''],
               ['raca', `Raça · R combo${me.raca >= C.raca.shoutCost ? ' · G grito' : ''}`, me.raca / C.raca.max, me.raca >= C.raca.shoutCost ? 'full' : me.raca >= C.raca.specialCost ? 'ready' : ''],
@@ -756,9 +824,11 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
           </div>
           {/* Sempre à vista: dá para provocar o rival e falar no chat. */}
           <div className="hx-social">
-            <span>
-              <Key>T</Key> Provocar o rival
-            </span>
+            {!isDown(me.state) && (
+              <span>
+                <Key>T</Key> Provocar o rival
+              </span>
+            )}
             <span>
               <Key>Enter</Key> Chat
             </span>
@@ -774,21 +844,13 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
           <div className={`hx-weapon${me.inHand ? ' throw' : ''}`}>
             <div>
               <b>{itemName(held)}</b>
-              {municao && me.durability !== null ? <span>{me.durability} / {municao}</span> : n !== null ? <span>×{n}</span> : null}
+              {municao && me.durability !== null ? <span className={me.durability === 0 ? 'vazio' : ''}><strong>{me.durability}</strong> / {me.reserva}</span> : n !== null ? <span>×{n}</span> : null}
             </div>
             <ItemIcon id={held} size={40} />
           </div>
         );
       })()}
 
-      {/* Caído / nocauteado */}
-      {me?.state === 'downed' && !result && (
-        <div className="status-banner downed">
-          <h2>Caído</h2>
-          <p>Você não consegue se mexer. Um aliado te levanta segurando X.</p>
-          <Meter kind="bleedout" value={1 - me.channel} max={1} />
-        </div>
-      )}
       {hud?.respawnIn !== null && hud?.respawnIn !== undefined && !result && (
         <div className="ko-screen">
           {/* Faixa escura no meio da tela, letreiro gigante batendo; o jogo atrás fica em preto e branco. */}
@@ -802,65 +864,68 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
         </div>
       )}
 
-      {/* Roda de armas (Z segurado): fatias com o que você tem, a mirada em dourado; soltar equipa. */}
+      {/* Roda do Z (armas) e do T (provocações), enquanto a tecla está segurada: a fatia mirada salta em amarelo; soltar confirma. */}
       {wheelOpen && me && (() => {
         const sel = wheelSlice(wheel, slices);
         const id = items[sel];
         const held = me.inHand ?? me.weapon;
-        const w = id ? DEFAULT_COMBAT_DATA.weapons[id] : undefined;
-        const stats = w ? weaponStats(w) : null;
+        const w = id && !emoteWheel ? DEFAULT_COMBAT_DATA.weapons[id] : undefined;
+        const nameOf = (it: string) => (emoteWheel ? (EMOTE_NOMES[it] ?? it) : itemName(it));
         const count = (it: string) =>
-          it === BOMBA.id ? `×${me.bombas}` : it === GAS.id ? `×${me.gases}` : it === me.weapon && me.durability !== null && DEFAULT_COMBAT_DATA.weapons[it]?.municao ? `${me.durability} / ${DEFAULT_COMBAT_DATA.weapons[it]?.municao}` : null;
+          it === BOMBA.id ? `×${me.bombas}` : it === GAS.id ? `×${me.gases}` : it === me.weapon && me.durability !== null && DEFAULT_COMBAT_DATA.weapons[it]?.municao ? `${me.durability}/${me.reserva}` : null;
         return (
           <>
             <div className="rw-dim" />
-            {stats && (
-              <div className="rw-stats">
-                {[stats[0], stats[2], stats[1], stats[3]].map(([label, v]) => (
-                  <div key={label}>
-                    <span>{label}</span>
-                    <i>
-                      <i style={{ width: `${v * 100}%` }} />
-                    </i>
-                  </div>
-                ))}
-              </div>
-            )}
-            <div className="rw">
+            <div className={`rw${emoteWheel ? ' rw-emote' : ''}${id ? ' picking' : ''}`}>
               <svg width="640" height="640" viewBox="0 0 640 640" aria-hidden="true">
                 {paths.map((p, i) => (
-                  <path key={i} d={p.d} className={i === sel && items[i] ? 'on' : items[i] ? '' : 'empty'} />
+                  <path key={i} d={p.d} className={!items[i] ? 'empty' : i === sel ? 'on' : ''} style={{ transform: i === sel && id ? p.out : undefined }} />
                 ))}
-                {sel >= 0 && items[sel] && <path d={paths[sel]?.arc} className="arc" />}
+                {id && <path className="rw-arrow" d="M320 200l13 18h-26z" style={{ transform: `rotate(${Math.atan2(wheel.x, -wheel.y)}rad)` }} />}
               </svg>
               {items.map((it, i) => {
-                const pos = paths[i]?.icon;
-                if (!pos) return null;
-                const n = count(it);
+                const p = paths[i];
+                if (!p) return null;
+                const n = emoteWheel ? null : count(it);
                 return (
-                  <div key={it} className={`rw-slot${i === sel ? ' on' : ''}${it === held ? ' held' : ''}`} style={{ left: pos.x, top: pos.y }}>
-                    <ItemIcon id={it} size={40} />
-                    {n && <small>{n}</small>}
+                  <div key={it} className={`rw-slot${i === sel ? ' on' : ''}`} style={{ left: p.icon.x, top: p.icon.y, transform: `translate(-50%, -50%)${i === sel ? ` ${p.out}` : ''}` }}>
+                    {emoteWheel ? (
+                      <span className="rw-boneco" style={{ backgroundImage: `url(/emotes/${myTorcida.id}.webp)`, backgroundPositionY: `${(i / (items.length - 1)) * 100}%`, animationDuration: `${EMOTE_SECS[it] ?? 2}s` }} />
+                    ) : (
+                      <ItemArt id={it} size={items.length > 10 ? 62 : 72} />
+                    )}
+                    <small>{nameOf(it)}</small>
+                    {n && <i>{n}</i>}
+                    {!emoteWheel && it === held && <i className="held">na mão</i>}
                   </div>
                 );
               })}
-              <div className="rw-center">
-                {id ? (
-                  <>
-                    <b>{itemName(id)}</b>
-                    <span>{itemHint(id)}</span>
-                    <em>
-                      {id === held ? (
-                        'já está na mão'
-                      ) : (
-                        <>
-                          solte <Key>Z</Key> para equipar
-                        </>
-                      )}
-                    </em>
-                  </>
-                ) : (
-                  <span>Mire com o mouse</span>
+              <div className="rw-center" key={id ?? 'centro'}>
+                <b>{id ? nameOf(id) : emoteWheel ? 'Provocação' : 'Armas'}</b>
+                {w && (
+                  <dl>
+                    {weaponStats(w).map(([label, v]) => (
+                      <div key={label}>
+                        <dt>{label}</dt>
+                        <dd>
+                          <i style={{ width: `${v * 100}%` }} />
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
+                {id && !emoteWheel && <span>{itemHint(id)}</span>}
+                {!id && <span>{emoteWheel ? 'Mova o mouse para escolher. Soltar no meio sorteia uma.' : 'Mova o mouse para escolher'}</span>}
+                {id && (
+                  <em>
+                    {!emoteWheel && id === held ? (
+                      'já está na mão'
+                    ) : (
+                      <>
+                        solte <Key>{emoteWheel ? 'T' : 'Z'}</Key> {emoteWheel ? 'para provocar' : 'para pegar'}
+                      </>
+                    )}
+                  </em>
                 )}
               </div>
             </div>
@@ -911,226 +976,94 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
         </div>
       )}
 
-      {/* Menu do Esc: som, música, sensibilidade, atalhos e sair. A partida continua rolando. */}
-      {menuOpen && !result && (
-        <div className="overlay h-pause">
-          <div className={`h-menu${menuKeys ? ' wide' : ''}`} role="dialog" aria-labelledby="h-menu-title">
-            <header>
-              <h2 id="h-menu-title">{menuKeys ? 'Controles' : 'Pausa'}</h2>
-              <small>o jogo segue rolando</small>
-            </header>
-            {menuKeys ? (
-              <>
-                <ControlsList />
-                <button className="h-menu-btn" onClick={() => setMenuKeys(false)}>
-                  Voltar
-                </button>
-              </>
-            ) : (
-              <>
-                <button className="h-menu-back" onClick={closeMenu}>
-                  Voltar ao jogo <Key>Esc</Key>
-                </button>
-                <div className="h-menu-box">
-                  <div className="h-menu-row">
-                    <span>
-                      Efeitos
-                    </span>
-                    <button className={`h-switch${hud?.muted ? '' : ' on'}`} aria-pressed={!hud?.muted} aria-label="Efeitos sonoros" onClick={() => engineRef.current?.toggleMute()}>
-                      <i />
-                    </button>
-                  </div>
-                  <div className="h-menu-row">
-                    <span>
-                      Música <Key>N</Key>
-                    </span>
-                    <button className={`h-switch${hud?.musicOn ? ' on' : ''}`} aria-pressed={!!hud?.musicOn} aria-label="Música (N)" onClick={() => engineRef.current?.switchMusic()}>
-                      <i />
-                    </button>
-                  </div>
-                  <label className="h-menu-row col">
-                    <span>
-                      Mouse <b>{sens.toFixed(1)}×</b>
-                    </span>
-                    <input
-                      type="range"
-                      min={0.3}
-                      max={2.5}
-                      step={0.1}
-                      value={sens}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        setSens(v);
-                        if (engineRef.current) engineRef.current.sensitivity = v;
-                      }}
-                    />
-                  </label>
-                  {(
-                    [
-                      ['sfx', 'Volume dos efeitos'],
-                      ['music', 'Volume da música'],
-                      ['alert', 'Alertas (vida baixa, fúria)'],
-                    ] as const satisfies readonly (readonly [VolumeKind, string])[]
-                  ).map(([k, label]) => (
-                    <label key={k} className="h-menu-row col">
-                      <span>
-                        {label} <b>{Math.round(vols[k] * 100)}%</b>
-                      </span>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        value={vols[k]}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          setVolume(k, v);
-                          setVols((o) => ({ ...o, [k]: v }));
-                        }}
-                      />
-                    </label>
-                  ))}
-                  <div className="h-menu-row">
-                    <span>Reduzir flashes</span>
-                    <button
-                      className={`h-switch${lessFlash ? ' on' : ''}`}
-                      aria-pressed={lessFlash}
-                      aria-label="Reduzir flashes"
-                      onClick={() => {
-                        setReduceFlashes(!lessFlash);
-                        setLessFlash(!lessFlash);
-                      }}
-                    >
-                      <i />
-                    </button>
-                  </div>
-                </div>
-                <div className="h-menu-actions">
-                  <button className="h-menu-btn" onClick={() => setMenuKeys(true)}>
-                    Controles
-                  </button>
-                  <button className="h-menu-btn exit" onClick={exit}>
-                    Sair da partida
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      )}
+      {/* Menu do Esc. A partida continua rolando. */}
+      {menuOpen && !result && <PauseMenu engine={engineRef.current} muted={!!hud?.muted} musicOn={!!hud?.musicOn} onClose={closeMenu} onExit={exit} />}
 
-      {/* Loja: lista de itens, detalhe e inventário */}
-      {shopOpen && me && (
-        <div className="overlay">
-          <div className="h-shop" role="dialog" aria-labelledby="h-shop-title">
-            <header className="h-shop-head">
-              <div>
-                <small>{myTorcida.sede}</small>
-                <h2 id="h-shop-title">Loja</h2>
-              </div>
-              <dl className="h-inv">
-                <div>
-                  <dt>Arma</dt>
-                  <dd>{weapon?.nome ?? me.weapon}</dd>
-                </div>
-                <div>
-                  <dt>Curativos</dt>
-                  <dd>
-                    {me.curativos}/{CURATIVO.maxPorJogador}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Bandagens</dt>
-                  <dd>
-                    {me.bandagens}/{BANDAGEM.max}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Bomba · Gás</dt>
-                  <dd>
-                    {me.bombas} · {me.gases}
-                  </dd>
-                </div>
-              </dl>
-              <button className="h-close" onClick={closeShop}>
+      {/* Loja: categorias, cartões e o item escolhido em destaque */}
+      {shopOpen && me && sel && (
+        <div className="overlay sh-dim">
+          <div className="sh" role="dialog" aria-labelledby="sh-title">
+            <header>
+              <h2 id="sh-title">Loja</h2>
+              <nav role="tablist">
+                {CATEGORIES.map(([id, nome, art]) => (
+                  <button
+                    key={id}
+                    role="tab"
+                    aria-selected={cat === id}
+                    onClick={() => {
+                      setCat(id);
+                      setPick(ITEMS.find((i) => i.categoria === id)?.id ?? '');
+                    }}
+                  >
+                    <ItemArt id={art} size={30} />
+                    {nome}
+                  </button>
+                ))}
+              </nav>
+              <button className="sh-x" onClick={closeShop}>
                 Fechar <Key>J</Key>
               </button>
             </header>
-            {!canShop && <p className="banner danger">Caído não compra: espere ser levantado ou renascer.</p>}
-            <div className="h-shop-body">
-              <ul className="h-list">
-                <li className="h-tabs" role="tablist">
-                  {CATEGORIES.map(([id, nome]) => (
-                    <button key={id} role="tab" aria-selected={cat === id} className={cat === id ? 'on' : ''} onClick={() => setCat(id)}>
-                      {nome}
+            {/* key: trocar de aba refaz a entrada dos cartões em cascata. */}
+            <ul className="sh-grid" key={cat}>
+              {ITEMS.filter((it) => it.categoria === cat).map((it, i) => {
+                const st = itemState(it.id);
+                const tag = owned(it.id, me) ?? (it.tipo === 'arma' && st.owned ? (me.weapon === it.id ? 'Na mão' : 'Na mochila') : null);
+                return (
+                  <li key={it.id} style={{ animationDelay: `${i * 35}ms` }}>
+                    <button className={`sh-card${sel.id === it.id ? ' on' : ''}${st.owned ? ' tem' : ''}`} aria-pressed={sel.id === it.id} onClick={() => setPick(it.id)} onDoubleClick={() => !st.disabled && engineRef.current?.buy(it.id)}>
+                      <ItemArt id={it.id} size={76} />
+                      <b>{it.nome}</b>
+                      {tag && <small>{tag}</small>}
+                      {it.preco > 0 && <em>${it.preco}</em>}
                     </button>
-                  ))}
-                </li>
-                {ITEMS.filter((it) => it.categoria === cat).map((it) => {
-                  const st = itemState(it.id);
-                  return (
-                    <li key={it.id}>
-                      <button className={`h-row ${sel?.id === it.id ? 'on' : ''}`} onClick={() => setPick(it.id)} aria-pressed={sel?.id === it.id}>
-                        <span className="h-ico">
-                          <ItemIcon id={it.id} size={26} />
-                        </span>
-                        <b>{it.nome}</b>
-                        <small>{st.owned ? (it.tipo === 'arma' ? (me.weapon === it.id ? 'Equipada' : 'Na mochila') : 'No limite') : it.tipo === 'arma' ? DEFAULT_COMBAT_DATA.weapons[it.id]?.tipo : it.id === BANDAGEM.id ? 'Cura rápida' : it.id === BOMBA.id || it.id === GAS.id ? 'Arremesso' : it.id === COLETE.id ? 'Proteção' : 'Consumível'}</small>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-              {sel && (
-                <section className="h-detail">
-                  <div className="h-detail-head">
-                    <span className="h-ico big">
-                      <ItemIcon id={sel.id} size={44} />
-                    </span>
-                    <div>
-                      <small className="h-kicker">{selWeapon ? selWeapon.tipo : 'Consumível'}</small>
-                      <h3>{sel.nome}</h3>
+                  </li>
+                );
+              })}
+            </ul>
+            <section className="sh-hero" key={sel.id}>
+              {/* key: cada compra refaz o pulo do desenho. */}
+              <div className={`sh-stage${bought.id === sel.id ? ' pegou' : ''}`} key={bought.id === sel.id ? bought.n : 0}>
+                <ItemArt id={sel.id} size={190} />
+              </div>
+              <h3>{sel.nome}</h3>
+              <p>{shopText(sel.id)}</p>
+              {selWeapon && (
+                <div className="sh-stats">
+                  {weaponStats(selWeapon).map(([label, v]) => (
+                    <div key={label}>
+                      <span>{label}</span>
+                      <i>
+                        <b style={{ width: `${v * 100}%` }} />
+                      </i>
                     </div>
-                  </div>
-                  {selWeapon ? (
-                    <>
-                      {weaponStats(selWeapon).map(([label, v]) => (
-                        <div key={label} className="h-stat">
-                          <span>{label}</span>
-                          <Meter kind="stat" value={v} max={1} />
-                        </div>
-                      ))}
-                      <p className="muted">
-                        {selWeapon.municao ? `${selWeapon.municao} balas, sem recarga: acabou, sai da mão. Parede e carro seguram o tiro.` : selWeapon.durabilidade ? `Aguenta ${selWeapon.durabilidade} golpes.` : 'Não quebra.'} Fica com você mesmo se for nocauteado.
-                      </p>
-                    </>
-                  ) : sel.id === COLETE.id ? (
-                    <p className="muted">
-                      Segura {C.colete.absorb * 100}% do dano de cada golpe até gastar {C.colete.hp} pontos. Comprar de novo conserta. O seu está em {me.colete}/{C.colete.hp}.
-                    </p>
-                  ) : sel.id === BOMBA.id ? (
-                    <p className="muted">
-                      Tecla 3 (ou a roda do mouse) põe na mão; clique joga {C.throwables.range} m à frente e explode na queda. Derruba e empurra todo rival num raio de {C.throwables.bomba.radius} m. Não tira vida. Esquiva na hora certa escapa. Você tem {me.bombas}/{BOMBA.max}.
-                    </p>
-                  ) : sel.id === GAS.id ? (
-                    <p className="muted">
-                      Tecla 4 (ou a roda do mouse) põe na mão; clique solta uma nuvem de {C.throwables.gas.ticks / 60} s onde cai. Rival dentro fica lento, sem correr, perde fôlego e para tossindo. Não tira vida. Você tem {me.gases}/{GAS.max}.
-                    </p>
-                  ) : sel.id === BANDAGEM.id ? (
-                    <p className="muted">
-                      {BANDAGEM.pacote} bandagens. Cada uma cura +{C.bandagem.amount} na hora, sem parar de andar; dá para apertar seguido (tecla 2). Não estanca sangramento. Você tem {me.bandagens}/{BANDAGEM.max}.
-                    </p>
-                  ) : (
-                    <p className="muted">
-                      +{(C.curativo.ticks / C.curativo.interval) * C.curativo.amount} de vida em 2 s e estanca o sangramento. Use com a tecla 1. Você tem {me.curativos}.
-                    </p>
-                  )}
-                  <button className="h-buy" disabled={selState.disabled} onClick={() => engineRef.current?.buy(sel.id)}>
-                    {selState.label}
-                  </button>
-                </section>
+                  ))}
+                </div>
               )}
-            </div>
+              {sel.categoria === 'fogo' && (
+                <dl className="sh-ammo">
+                  {ITEMS.filter((i) => DEFAULT_COMBAT_DATA.weapons[i.id]?.municao && me.weapon === i.id).map((i) => (
+                    <div key={i.id}>
+                      <dt>{i.nome} na mão</dt>
+                      <dd>
+                        {me.durability} <small>+ {me.reserva} na mochila</small>
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+              {/* Arma que já é sua: o botão põe na mão. */}
+              {selState.owned && sel.tipo === 'arma' && me.weapon !== sel.id ? (
+                <button className="sh-buy" onClick={() => engineRef.current?.equip(sel.id)}>
+                  Equipar
+                </button>
+              ) : (
+                <button className="sh-buy" disabled={selState.disabled} onClick={() => engineRef.current?.buy(sel.id)}>
+                  {selState.label}
+                </button>
+              )}
+            </section>
           </div>
         </div>
       )}
@@ -1257,12 +1190,12 @@ interface Row {
   weapon?: string;
 }
 
-/** No chão (caído, nocauteado ou esperando renascer). */
+/** No chão (nocauteado ou esperando renascer). */
 function isDown(state: string): boolean {
-  return state === 'downed' || state === 'ko' || state === 'dead';
+  return state === 'ko' || state === 'dead';
 }
 
-const STATE_LABEL: Record<string, string> = { downed: 'Caído', ko: 'Nocauteado', dead: 'Renascendo' };
+const STATE_LABEL: Record<string, string> = { ko: 'Se fudeu', dead: 'Renascendo' };
 
 function Scoreboard({ teams, rows, score, you }: { teams: TeamSide[]; rows: Row[][]; score: readonly number[]; you: string | null }) {
   return (

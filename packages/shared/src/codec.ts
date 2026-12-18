@@ -34,6 +34,8 @@ const FIGHTER_FIELDS: readonly (readonly [keyof FighterSnapshot, FieldType])[] =
   ['weapon', 'str'],
   ['level', 'i32'],
   ['durability', 'i16?'],
+  ['reserva', 'i32'],
+  ['municaoCheia', 'bool'],
   ['bag', 'strs'],
   ['invulnerable', 'bool'],
   ['parryLive', 'bool'],

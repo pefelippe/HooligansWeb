@@ -1,15 +1,23 @@
 import { type Fighter, type FighterStateName, hasArmor, isAirborne, isInvulnerable, type TraverseKind } from './combat/fsm';
-import type { GasCloud, SimState, Throwable } from './combat/sim';
+import { type GasCloud, reserveOf, type SimState, type Throwable, weaponOf } from './combat/sim';
+import { ammoFull } from './combat/shop';
 import { DEFAULT_COMBAT_DATA } from './combat/weapons';
 import type { PlayerInput } from './combat/input';
 import type { VehicleKind } from './cars';
 import type { PerTeam, TeamSide, Vec2 } from './combat/types';
-import type { ControlPointState, MatchEvent, MatchResult, MatchState, RosterEntry } from './match';
+import type { ControlPointState, DevCmd, MatchEvent, MatchMode, MatchResult, MatchState, RosterEntry } from './match';
 import type { MapSize, MatchSize } from './map';
 import type { CharacterVisual } from './visual';
 
 // Protocolo cliente <-> game server (JSON por enquanto; binário depois do marco de netcode).
-export const PROTOCOL_VERSION = 25;
+export const PROTOCOL_VERSION = 31;
+
+/** Partida rápida: a cidade sem fim ou o morro (mapa compacto, uma dominação que muda de lugar). */
+export const QUEUE_MODES = ['cidade', 'morro'] as const;
+export type QueueMode = (typeof QUEUE_MODES)[number];
+export function isQueueMode(v: unknown): v is QueueMode {
+  return QUEUE_MODES.includes(v as QueueMode);
+}
 
 /** Claims do ticket JWT emitido pela API ao entrar na fila. */
 export interface MatchTicketClaims {
@@ -95,6 +103,8 @@ export type ClientMessage =
   /** Garagem da sede: tira uma moto ou um carro (resposta em `buyResult` com item = kind). */
   | { t: 'garage'; kind: 'moto' | 'carro' }
   | { t: 'emote'; emote: string }
+  /** Modo dev: o servidor ignora em produção. */
+  | { t: 'dev'; cmd: DevCmd; kind?: VehicleKind }
   /** Chat da partida: `toTeam` só a sua torcida vê. */
   | { t: 'chat'; text: string; toTeam: boolean }
   /** Roda de itens: equipa (ou pega na loja e equipa). */
@@ -121,6 +131,9 @@ export interface FighterSnapshot {
   /** Nível da conta (a loja trava itens por nível). */
   level: number;
   durability: number | null;
+  /** Balas na mochila para a arma da mão, e se a mochila está cheia (loja). */
+  reserva: number;
+  municaoCheia: boolean;
   /** Ids das armas na mochila, na ordem da roda. */
   bag: string[];
   /** Proteção de spawn ativa ou i-frames. */
@@ -179,14 +192,18 @@ export interface MatchSnapshotInfo {
   phase: MatchState['phase'];
   /** Respawn atual (ticks): cresce ao longo da partida. */
   respawnTicks: number;
-  /** Dominações (nome e forma vêm do mapa). */
+  /** Morro: ticks até o ponto ativo mudar de lugar. */
+  pointMovesIn?: number;
+  /** Morro: dominações de cada time rumo à sede rival. */
+  conquistas?: PerTeam;
+  /** Dominações (nome e forma vêm do mapa). No morro, só a ativa. */
   points: Pick<ControlPointState, 'id' | 'owner' | 'capTeam' | 'progress' | 'contested'>[];
   /** Parte do placar que veio dos pontos. */
   pointScore: PerTeam;
   /** O local que cada time está dominando agora (um por vez). */
   capturing: MatchState['capturing'];
   /** Carros dirigíveis (cidade); destruídos vêm com `dead`. */
-  cars?: { id: string; /** Ausente = carro. */ kind?: VehicleKind; x: number; z: number; /** Helicóptero: altura (m). */ y?: number; yaw: number; /** Tanque: yaw da torre. */ turret?: number; speed: number; hp: number; color: string; seats: (string | null)[]; dead: boolean; wreck?: true; /** Torcida dona (fixo da sede ou tirado na garagem): faixa e escudo. */ team?: number }[];
+  cars?: { id: string; /** Ausente = carro. */ kind?: VehicleKind; x: number; z: number; /** Helicóptero: altura (m). */ y?: number; yaw: number; /** Tanque: yaw da torre. */ turret?: number; speed: number; /** Helicóptero: deslize lateral (m/s), subida (m/s) e giro (rad/s). */ side?: number; vy?: number; spin?: number; hp: number; color: string; seats: (string | null)[]; dead: boolean; wreck?: true; /** Torcida dona (fixo da sede ou tirado na garagem): faixa e escudo. */ team?: number }[];
 }
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
@@ -198,10 +215,12 @@ export function toMatchInfo(m: MatchState, ticksLeft: number | null): MatchSnaps
     ...(m.scoreToWin !== null ? { scoreToWin: m.scoreToWin } : {}),
     phase: m.phase,
     respawnTicks: m.sim.respawnTicks,
-    points: m.points.map((p) => ({ id: p.id, owner: p.owner, capTeam: p.capTeam, progress: Math.round(p.progress * 1000) / 1000, contested: p.contested })),
+    // Morro: só o ponto ativo (o cliente esconde os outros) e quanto falta para ele mudar de lugar.
+    ...(m.morro ? { pointMovesIn: Math.max(0, m.morro.movesAt - m.sim.tick), conquistas: m.morro.conquistas } : {}),
+    points: m.points.filter((_, i) => !m.morro || i === m.morro.active).map((p) => ({ id: p.id, owner: p.owner, capTeam: p.capTeam, progress: Math.round(p.progress * 1000) / 1000, contested: p.contested })),
     pointScore: m.pointScore,
     capturing: m.capturing,
-    ...(m.cars.length ? { cars: m.cars.map((c) => ({ id: c.id, ...(c.kind !== 'carro' ? { kind: c.kind } : {}), x: r2(c.pos.x), z: r2(c.pos.z), ...(c.y ? { y: r2(c.y) } : {}), yaw: r2(c.yaw), ...(c.turret !== undefined ? { turret: r2(c.turret) } : {}), speed: r2(c.speed), hp: Math.max(0, Math.round(c.hp)), color: c.color, seats: c.seats, dead: c.deadUntil > 0, ...(c.wreck ? { wreck: true as const } : {}), ...(c.team !== undefined ? { team: c.team } : {}) })) } : {}),
+    ...(m.cars.length ? { cars: m.cars.map((c) => ({ id: c.id, ...(c.kind !== 'carro' ? { kind: c.kind } : {}), x: r2(c.pos.x), z: r2(c.pos.z), ...(c.y ? { y: r2(c.y) } : {}), yaw: r2(c.yaw), ...(c.turret !== undefined ? { turret: r2(c.turret) } : {}), speed: r2(c.speed), ...(c.side ? { side: r2(c.side) } : {}), ...(c.vy ? { vy: r2(c.vy) } : {}), ...(c.spin ? { spin: Math.round(c.spin * 1000) / 1000 } : {}), hp: Math.max(0, Math.round(c.hp)), color: c.color, seats: c.seats, dead: c.deadUntil > 0, ...(c.wreck ? { wreck: true as const } : {}), ...(c.team !== undefined ? { team: c.team } : {}) })) } : {}),
   };
 }
 
@@ -216,7 +235,8 @@ export function cleanChat(text: string): string {
 
 export type ServerMessage =
   | { t: 'chat'; from: string; nick: string; team: TeamSide; text: string; toTeam: boolean }
-  | { t: 'welcome'; you: string; matchId: string; team: TeamSide; tick: number; seed: number; mapSize: MapSize }
+  /** `teams`: as duas torcidas do estacionamento (ausente = 0 e 1). */
+  | { t: 'welcome'; you: string; matchId: string; team: TeamSide; tick: number; seed: number; mapSize: MapSize; mode?: MatchMode; teams?: [TeamSide, TeamSide] }
   | { t: 'roster'; players: RosterEntry[] }
   /** `self`: estado completo do seu lutador, para a predição reconciliar. */
   | { t: 'snapshot'; tick: number; ackSeq: number; match: MatchSnapshotInfo; fighters: FighterSnapshot[]; self?: Fighter; throws?: Throwable[]; clouds?: GasCloud[] }
@@ -245,6 +265,8 @@ export function toSnapshot(s: SimState, f: Fighter, data = DEFAULT_COMBAT_DATA):
     weapon: f.weapon,
     level: f.level,
     durability: f.durability,
+    reserva: reserveOf(f, weaponOf(f, data)),
+    municaoCheia: ammoFull(f, data),
     bag: f.bag.map((w) => w.id),
     invulnerable: f.state !== 'ko' && f.state !== 'dead' && isInvulnerable(f, s.tick, c),
     parryLive: f.state === 'block' && f.parryEligible && s.tick - f.blockStartTick <= c.parryWindow,
@@ -275,7 +297,7 @@ export function toSnapshot(s: SimState, f: Fighter, data = DEFAULT_COMBAT_DATA):
     airborne: isAirborne(f),
     traverse: f.traverse?.kind ?? null,
     channel:
-      f.state === 'healing' || f.state === 'reviving' || f.state === 'downed'
+      f.state === 'healing' || f.state === 'reloading'
         ? round(Math.min(1, f.stateTick / Math.max(1, f.stateDuration)))
         : 0,
     water: f.water,

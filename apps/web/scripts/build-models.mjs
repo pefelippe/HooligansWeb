@@ -1,3 +1,4 @@
+/* global console */
 // Monta public/models/fighter.glb a partir dos pacotes CC0 do Quaternius em assets-src/quaternius
 // (gitignored; baixe Universal Base Characters, Universal Animation Library 1 e 2, versões Standard).
 //

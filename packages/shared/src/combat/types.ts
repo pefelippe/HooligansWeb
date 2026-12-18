@@ -15,8 +15,8 @@ export interface Vec3 {
 }
 
 /**
- * Índice da facção: as 4 torcidas (cada uma com a sede num canto da cidade). Uma partida usa só
- * algumas (`MatchState.teams`): sala = 2, fila na cidade = 4. Placar e afins têm uma casa para cada.
+ * Índice da facção. Uma partida usa só algumas (`MatchState.teams`): hoje sempre 2 (as outras estão
+ * aposentadas em torcidas.ts). Placar e afins têm uma casa para cada.
  */
 export type TeamSide = 0 | 1 | 2 | 3;
 export type PerTeam<T = number> = [T, T, T, T];
@@ -69,6 +69,8 @@ export interface MoveDef {
   /** Multiplicador do dreno de estamina quando bloqueado. */
   guardDamage?: number;
   bleed?: boolean;
+  /** Pega até `targets` pessoas por golpe; da segunda em diante o dano é × `scale`. Sem isto: uma só, a mais perto. */
+  cleave?: { targets: number; scale: number };
   /** Multiplicador de dano quando acerta pelas costas. */
   backstabMultiplier?: number;
   /** Ticks máximos de carga (golpe pesado). 0 = sem carga. */
@@ -120,8 +122,11 @@ export interface WeaponDef {
   blockStability: number;
   /** Ticks mínimos entre um golpe leve e o próximo (armas de fogo). */
   cooldown?: number;
-  /** Arma de fogo: balas no pente. Acabou, a arma sai da mão (não tem recarga). */
+  /** Arma de fogo: balas no pente. */
   municao?: number;
+  /** Balas na mochila com que ela começa, e quanto demora para trocar o pente (ticks). */
+  reserva?: number;
+  recarga?: number;
   /** Nível mínimo da conta para comprar (progressão). */
   nivelMin?: number;
   moves: {
@@ -237,7 +242,6 @@ export interface CombatConstants {
     parry: number;
     perfectDodge: number;
     block: number;
-    revive: number;
     specialCost: number;
     shoutCost: number;
     /** Fração mantida ao ser nocauteado. */
@@ -276,20 +280,6 @@ export interface CombatConstants {
     drownEvery: number;
     drownDamage: number;
   };
-  /** Caído: `hp` é a vida de caído (golpes inimigos tiram dela até o KO). */
-  downed: {
-    ticks: number;
-    hp: number;
-    reviveTicks: number;
-    reviveRange: number;
-    reviveHp: number;
-    reviveProtection: number;
-    reviveMoney: number;
-    /** Sem levantar aliado até este tanto de ticks depois de dar/levar dano. */
-    combatLockTicks: number;
-    /** Inimigo vivo a esta distância (do reviver ou do caído) impede levantar. */
-    enemyBlockRange: number;
-  };
   knockdownTicks: number;
   getUpTicks: number;
   /** Dano recebido durante hyper-armor é multiplicado por isto (armadura parcial). */
@@ -304,6 +294,8 @@ export interface CombatConstants {
   };
   /** Golpe recebido: fica lento e sem correr por um tempo. */
   hitSlow: { ticks: number; speedMultiplier: number };
+  /** Escapar: apanhando, do golpe `afterHits` em diante a esquiva sai como rolamento, com este custo (e a recarga dele). */
+  escape: { afterHits: number; staminaCost: number };
   /** Quebra-trava: depois de `hits` golpes seguidos (cada um até `window` ticks do anterior), fica intocável até sair do atordoamento + `protectTicks`. */
   stunBreak: { hits: number; window: number; protectTicks: number };
   /**

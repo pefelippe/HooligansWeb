@@ -1,5 +1,6 @@
 import type { ControlPointDef, GameMap, MatchSnapshotInfo, TeamSide } from '@torcidas/shared';
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // Dominações no mundo. Por lugar: um chão em shader (contorno nítido da união dos retângulos, faixa
 // listrada correndo na borda, grade de pontos por dentro e a cor de quem está tomando se espalhando a
@@ -21,7 +22,7 @@ const FLAG_H = 1.6;
 /** Altura do feixe: passa dos prédios do centro (até ~20 m) com folga. */
 const BEAM_H = 70;
 
-// O renderer usa profundidade logarítmica: todo shader próprio precisa dos trechos logdepthbuf.
+// Trechos logdepthbuf: sem efeito com a profundidade normal; ficam para o shader seguir o renderer se ela voltar.
 const FLOOR_VERT = /* glsl */ `
   #include <common>
   #include <logdepthbuf_pars_vertex>
@@ -67,7 +68,7 @@ const FLOOR_FRAG = /* glsl */ `
     }
     if (d < 0.0) discard;
     float aa = fwidth(d) * 1.5;
-    float line = 1.0 - smoothstep(0.22 - aa, 0.22 + aa, d);
+    float line = 1.0 - smoothstep(0.35 - aa, 0.35 + aa, d);
     float band = 1.0 - smoothstep(0.4, 2.4, d);
     float stripe = step(0.5, fract((vW.x + vW.y) * 0.28 - uTime * 0.35));
     float stripes = stripe * band * smoothstep(0.35, 0.6, d);
@@ -79,10 +80,11 @@ const FLOOR_FRAG = /* glsl */ `
     float cap = uProgress > 0.0 ? 1.0 - smoothstep(front - 0.6, front, r) : 0.0;
     float edge = uProgress > 0.0 && uProgress < 1.0 ? (1.0 - smoothstep(0.0, 0.8, abs(r - front))) : 0.0;
     vec3 col = mix(uColor, uCapColor, cap);
-    float a = 0.07 + dots * 0.1 + band * 0.12 + stripes * 0.28 + cap * 0.16 + line * 0.85;
+    float a = 0.16 + dots * 0.2 + band * 0.22 + stripes * 0.4 + cap * 0.22 + line;
     col = mix(col, vec3(1.0), edge * 0.6);
     a = max(a, edge * 0.55) * uPulse;
     gl_FragColor = vec4(col, a);
+    #include <colorspace_fragment>
   }
 `;
 
@@ -142,6 +144,32 @@ const FLAG_FRAG = /* glsl */ `
   }
 `;
 
+/** Raio (m) do anel de luz no chão. */
+const GLOW_R = 7;
+const smokingPulse = (p: PointInfo) => p.contested || (p.capTeam !== null && p.progress > 0 && p.progress < 1);
+
+let glowTex: THREE.CanvasTexture | null = null;
+/** Anel macio: forte na borda, vazio no meio (o chão em shader continua legível por dentro). */
+function glowRingTexture(): THREE.CanvasTexture {
+  if (glowTex) return glowTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  if (g) {
+    const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    grad.addColorStop(0, 'rgba(255,255,255,0)');
+    grad.addColorStop(0.55, 'rgba(255,255,255,0.05)');
+    grad.addColorStop(0.8, 'rgba(255,255,255,0.9)');
+    grad.addColorStop(0.88, 'rgba(255,255,255,0.5)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 128, 128);
+  }
+  glowTex = new THREE.CanvasTexture(c);
+  glowTex.colorSpace = THREE.SRGBColorSpace;
+  return glowTex;
+}
+
 let beamTex: THREE.CanvasTexture | null = null;
 /** Gradiente vertical: forte no chão, some no alto. */
 function beamTexture(): THREE.CanvasTexture {
@@ -159,6 +187,7 @@ function beamTexture(): THREE.CanvasTexture {
     g.fillRect(0, 0, 4, 128);
   }
   beamTex = new THREE.CanvasTexture(c);
+  beamTex.colorSpace = THREE.SRGBColorSpace;
   return beamTex;
 }
 
@@ -220,7 +249,13 @@ interface PointView {
   beam: THREE.Mesh;
   beamMat: THREE.MeshBasicMaterial;
   flagY: number;
+  glowMat: THREE.MeshBasicMaterial;
+  /** Enfeites que somem de longe. */
+  details: THREE.Object3D[];
 }
+
+/** Distância (m) a partir da qual só ficam chão, anel de luz, mastro com bandeira e placa. */
+const DETAIL_FAR = 70;
 
 // Peças iguais em todas as dominações.
 const poleGeo = new THREE.CylinderGeometry(0.07, 0.09, POLE_H, 8);
@@ -252,6 +287,7 @@ function smokeTexture(): THREE.CanvasTexture {
     g.fillRect(0, 0, 64, 64);
   }
   smokeTex = new THREE.CanvasTexture(c);
+  smokeTex.colorSpace = THREE.SRGBColorSpace;
   return smokeTex;
 }
 
@@ -334,7 +370,7 @@ export class ControlPoints {
     });
     const plane = new THREE.Mesh(new THREE.PlaneGeometry(maxX - minX, maxZ - minZ), floor);
     plane.rotation.x = -Math.PI / 2;
-    plane.position.set((minX + maxX) / 2, 0.02, (minZ + maxZ) / 2);
+    plane.position.set((minX + maxX) / 2, 0.1, (minZ + maxZ) / 2);
     plane.renderOrder = 1;
     group.add(plane);
 
@@ -344,6 +380,8 @@ export class ControlPoints {
     const pennant = new THREE.MeshStandardMaterial({ color: POINT_COLORS.neutral, side: THREE.DoubleSide, roughness: 0.8 });
     const inner = (px: number, pz: number, self: (typeof rects)[number]) => rects.some((o) => o !== self && Math.abs(px - o.x) < o.hw - 0.4 && Math.abs(pz - o.z) < o.hd - 0.4);
     const rope: number[] = [];
+    /** Postes e bolinhas fundidos numa malha só por lugar (eram ~30 draw calls cada). */
+    const postGeos: THREE.BufferGeometry[] = [];
     const flags: { x: number; y: number; z: number; yaw: number; white: boolean }[] = [];
     for (const r of rects) {
       const corners: [number, number][] = [[r.x - r.hw, r.z - r.hd], [r.x + r.hw, r.z - r.hd], [r.x + r.hw, r.z + r.hd], [r.x - r.hw, r.z + r.hd]];
@@ -373,12 +411,7 @@ export class ControlPoints {
             const k = k0 + ((k1 - k0) * j) / n;
             const px = ax + (bx - ax) * k;
             const pz = az + (bz - az) * k;
-            const post = new THREE.Mesh(postGeo, posts);
-            post.position.set(px, POST_H / 2, pz);
-            post.castShadow = true;
-            const cap = new THREE.Mesh(capGeo, posts);
-            cap.position.set(px, POST_H + 0.08, pz);
-            group.add(post, cap);
+            postGeos.push(postGeo.clone().translate(px, POST_H / 2, pz), capGeo.clone().translate(px, POST_H + 0.08, pz));
             if (j === n) continue;
             // Corda com barriga entre dois postes e as bandeirinhas penduradas nela.
             const seg = span / n;
@@ -398,6 +431,12 @@ export class ControlPoints {
           }
         }
       }
+    }
+    if (postGeos.length) {
+      const fence = new THREE.Mesh(mergeGeometries(postGeos), posts);
+      fence.castShadow = true;
+      group.add(fence);
+      for (const g of postGeos) g.dispose();
     }
     if (rope.length) {
       const g = new THREE.BufferGeometry();
@@ -425,7 +464,7 @@ export class ControlPoints {
     paint.rotation.x = -Math.PI / 2;
     const home = rects.find((r) => Math.abs(d.label.x - r.x) <= r.hw && Math.abs(d.label.z - r.z) <= r.hd) ?? rects[0]!;
     const below = d.label.z - home.z > -home.hd + 6;
-    paint.position.set(d.label.x, 0.025, d.label.z + (below ? -4.2 : 4.2));
+    paint.position.set(d.label.x, 0.11, d.label.z + (below ? -4.2 : 4.2));
     paint.renderOrder = 2;
     group.add(paint);
 
@@ -441,12 +480,17 @@ export class ControlPoints {
     const { x, z } = d.label;
     const base = new THREE.Mesh(baseGeo, concrete);
     base.position.set(x, 0.15, z);
-    const pole = new THREE.Mesh(poleGeo, metal);
-    pole.position.set(x, POLE_H / 2, z);
+    const pole = new THREE.Mesh(mergeGeometries([poleGeo.clone().translate(0, POLE_H / 2, 0), tipGeo.clone().translate(0, POLE_H + 0.1, 0)]), metal);
+    pole.position.set(x, 0, z);
     pole.castShadow = true;
-    const tip = new THREE.Mesh(tipGeo, metal);
-    tip.position.set(x, POLE_H + 0.1, z);
-    group.add(base, pole, tip);
+    group.add(base, pole);
+    // Anel de luz no chão (soma luz, sem pós): acha a dominação de longe, na cor do dono.
+    const glowMat = new THREE.MeshBasicMaterial({ map: glowRingTexture(), color: POINT_COLORS.neutral, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, toneMapped: false });
+    const glow = new THREE.Mesh(new THREE.PlaneGeometry(GLOW_R * 2, GLOW_R * 2), glowMat);
+    glow.rotation.x = -Math.PI / 2;
+    glow.position.set(x, 0.14, z);
+    glow.renderOrder = 2;
+    group.add(glow);
     const flagMat = new THREE.ShaderMaterial({
       vertexShader: FLAG_VERT,
       fragmentShader: FLAG_FRAG,
@@ -470,14 +514,14 @@ export class ControlPoints {
     });
     const ringMesh = new THREE.Mesh(new THREE.PlaneGeometry(5, 5), ring);
     ringMesh.rotation.x = -Math.PI / 2;
-    ringMesh.position.set(x, 0.03, z);
+    ringMesh.position.set(x, 0.12, z);
     ringMesh.renderOrder = 2;
     group.add(ringMesh);
 
     const plateCanvas = document.createElement('canvas');
     const tex = new THREE.CanvasTexture(plateCanvas);
     tex.colorSpace = THREE.SRGBColorSpace;
-    const plate = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, fog: false }));
+    const plate = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, fog: false, toneMapped: false }));
     plate.position.set(x, POLE_H + 1.6, z);
     group.add(plate);
 
@@ -488,18 +532,24 @@ export class ControlPoints {
     beam.renderOrder = 3;
     group.add(beam);
     this.scene.add(group);
-    return { def: d, group, floor, ring, flag, flagMat, posts, pennant, stencil, smoke, plate, plateCanvas, status: null, beam, beamMat, flagY: 1 };
+    const details = group.children.filter((o) => o !== plane && o !== glow && o !== flag && o !== plate && o !== beam && o !== pole && o !== ringMesh && !(o instanceof THREE.Sprite));
+    return { def: d, group, floor, ring, flag, flagMat, posts, pennant, stencil, smoke, plate, plateCanvas, status: null, beam, beamMat, flagY: 1, glowMat, details };
   }
 
   colorOf(team: TeamSide | null): string {
     return team === null ? POINT_COLORS.neutral : team === this.myTeam ? POINT_COLORS.ally : POINT_COLORS.enemy;
   }
 
-  update(points: readonly PointInfo[], now: number): void {
+  /** `eye`: posição da câmera; longe, os enfeites do lugar (postes, corda, bandeirinhas, estêncil) somem. */
+  update(points: readonly PointInfo[], now: number, eye?: THREE.Vector3): void {
     const t = now / 1000;
+    // Morro: o servidor só manda o ponto ativo; os outros lugares somem.
+    for (const [id, v] of this.views) v.group.visible = points.some((p) => p.id === id);
     for (const p of points) {
       const v = this.views.get(p.id);
       if (!v) continue;
+      const far = !!eye && Math.hypot(eye.x - v.def.label.x, eye.z - v.def.label.z) > DETAIL_FAR;
+      for (const o of v.details) o.visible = !far;
       const owner = this.colorOf(p.owner);
       // Enchendo ou esvaziando: a barra é de quem está tomando (capTeam).
       const showing = p.capTeam !== null && p.progress > 0 && !(p.owner === p.capTeam && p.progress >= 1);
@@ -514,7 +564,9 @@ export class ControlPoints {
       v.posts.emissive.set(owner);
       v.pennant.color.set(owner);
       v.stencil.color.set(owner);
-      v.stencil.opacity = p.owner === null ? 0.35 : 0.6;
+      v.glowMat.color.set(p.contested ? CONTEST_COLOR : cap);
+      v.glowMat.opacity = 0.55 + 0.3 * (0.5 + 0.5 * Math.sin(now / (smokingPulse(p) ? 160 : 700)));
+      v.stencil.opacity = p.owner === null ? 0.7 : 0.85;
       // Fumaça: sobe, abre e some em ciclo; cada bolota num tempo diferente.
       const smoking = showing || p.contested;
       v.smoke.forEach((sp, i) => {
@@ -550,10 +602,11 @@ export class ControlPoints {
       v.plate.position.y = POLE_H + 1.6 + Math.sin(now / 600) * 0.1;
 
       // Feixe: onde está rolando dominação (enchendo, esvaziando ou em disputa), visível de longe.
-      v.beam.visible = showing || p.contested;
+      // Com um ponto só (morro), fica aceso sempre: é para lá que todo mundo corre.
+      v.beam.visible = showing || p.contested || points.length === 1;
       if (v.beam.visible) {
         v.beamMat.color.set(p.contested ? CONTEST_COLOR : cap);
-        v.beamMat.opacity = 0.45 + 0.25 * (0.5 + 0.5 * Math.sin(now / (p.contested ? 110 : 260)));
+        v.beamMat.opacity = !showing && !p.contested ? 0.1 : 0.45 + 0.25 * (0.5 + 0.5 * Math.sin(now / (p.contested ? 110 : 260)));
         v.beam.rotation.y = now / 1500;
       }
     }

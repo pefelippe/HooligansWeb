@@ -9,7 +9,10 @@
     "lint": "eslint src",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json",
-    "models": "node scripts/build-models.mjs"
+    "models": "node scripts/build-models.mjs",
+    "models:tripo": "node scripts/build-tripo.mjs",
+    "models:veiculos": "node scripts/build-veiculos.mjs",
+    "models:tripo-anims": "node scripts/build-tripo-anims.mjs"
   },
   "dependencies": {
     "@pixiv/three-vrm": "^3.6.1",
@@ -27,7 +30,9 @@
     "@types/react-dom": "19.3.0",
     "@types/three": "0.186.0",
     "@vitejs/plugin-react": "6.1.2",
+    "lil-gui": "0.21.0",
     "meshoptimizer": "0.25.0",
+    "sharp": "^0.35.6",
     "typescript": "5.9.3",
     "vite": "8.3.4",
     "vitest": "5.0.5"

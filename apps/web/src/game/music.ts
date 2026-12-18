@@ -1,30 +1,33 @@
 import { audioOut } from './sfx';
 
-/** Volume do batuque (era 0,32; abaixado a pedido). */
-const MUSIC_VOL = 0.2;
+/** Volume na partida (era 0,32; abaixado a pedido) e, mais baixo, no menu. */
+const MUSIC_VOL = 0.14;
+const MENU_VOL = 0.05;
 
-// Música: bateria de torcida (batucada) sintetizada, em loop, com agendamento à frente
-// (lookahead) no relógio do WebAudio. A intensidade (0..1) acrescenta camadas quando a
-// briga esquenta ou no último minuto.
+// Música: funk carioca com batucada de torcida, sintetizado, em loop de 8 compassos, com agendamento
+// à frente (lookahead) no relógio do WebAudio. A intensidade (0..1) acrescenta camadas quando a
+// briga esquenta ou no último minuto; o menu toca só a base.
 
-const BPM = 104;
+const BPM = 130;
 const STEP = 60 / BPM / 4; // semicolcheia
-/** Menu: mais lento e baixinho, um violão de acordes com percussão leve por cima. */
-const MENU_VOL = 0.13;
-const MENU_STEP = 60 / 84 / 4;
 const LOOKAHEAD = 0.12;
+const STEPS = 128;
 
-// Padrões de 16 passos (1 compasso 2/4 em semicolcheias = 8; usamos 2 compassos).
-const SURDO_1 = 'x...............x...............'; // marcação
-const SURDO_2 = '........x...............x.......'; // resposta
-const SURDO_3 = '..x...x.....x.x...x...x.....x...'; // cortador (intensidade)
-const CAIXA = 'x.xxx.xxx.xxx.xxx.xxx.xxx.xxx.xx';
-const CAIXA_ACC = 'x...x...x...x...x...x...x...x...';
+// Padrões de 16 passos (1 compasso 4/4) ou 32 (2 compassos).
+const BUMBO = 'x.......x.x.....'; // "tum, tchá tchá, tum tum, tchá"
+const PALMA = '...x..x.....x...';
+const SURDO = '....x.......x.x.'; // resposta da torcida
+const CAIXA = 'x.xxx.xxx.xxx.xx';
+const CAIXA_ACC = 'x..x..x...x..x..';
 const TAMBORIM = 'x.x.xx.x.x.x.xx.x.x.xx.x.x.x.xx.';
 const AGOGO = 'x.x..x.x..x.x.x.x.x..x.x..x.x.x.';
 const AGOGO_HI = 'x....x....x.....x....x....x.....';
-const CHOCALHO = 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx';
 const REPIQUE = '..............xx..............x.';
+/** Último compasso: o bumbo sai e o repique chama a volta. */
+const VIRADA = 'x..x..x.x.x.xxxx';
+// Lá menor, um baixo por compasso; o gancho (passo de 32 → Hz) entra nos 4 compassos finais ou na briga.
+const BAIXO = [110, 110, 87.31, 98, 110, 110, 87.31, 82.41];
+const GANCHO: Record<number, number> = { 0: 440, 3: 440, 6: 523.25, 10: 493.88, 12: 440, 16: 440, 19: 440, 22: 392, 26: 415.3, 28: 440 };
 
 let timer: ReturnType<typeof setInterval> | null = null;
 let gain: GainNode | null = null;
@@ -100,29 +103,27 @@ function bell(ctx: AudioContext, out: AudioNode, t: number, freq: number, vol: n
 
 function schedule(ctx: AudioContext, out: AudioNode, t: number, i: number): void {
   const at = (p: string) => p[i % p.length] === 'x';
-  const swing = i % 2 === 1 ? STEP * 0.12 : 0; // balanço do samba
-  const tt = t + swing;
+  const tt = t + (i % 2 === 1 ? STEP * 0.1 : 0); // balanço da batucada
   const hot = intensity;
-  if (at(SURDO_1)) drum(ctx, out, t, 95, 42, 0.45, 0.9);
-  if (at(SURDO_2)) drum(ctx, out, t, 120, 55, 0.35, 0.7);
-  if (hot > 0.3 && at(SURDO_3)) drum(ctx, out, t, 150, 70, 0.18, 0.35);
-  if (at(CAIXA)) hiss(ctx, out, tt, 'highpass', 2500, 0.05, at(CAIXA_ACC) ? 0.18 : 0.07);
-  if (at(CHOCALHO)) hiss(ctx, out, tt, 'highpass', 7000, 0.03, 0.025 + hot * 0.02);
-  if (at(TAMBORIM)) drum(ctx, out, tt, 900, 700, 0.04, 0.12 + hot * 0.08);
+  const bar = Math.floor(i / 16);
+  const virada = bar === 7;
+  // Funk: bumbo com grave, palma e baixo.
+  if (at(BUMBO) && (!virada || i % 16 === 0)) {
+    drum(ctx, out, t, 150, 45, 0.28, 0.9);
+    pluck(ctx, out, t, BAIXO[bar]!, 0.4, 0.3);
+  }
+  if (at(PALMA)) {
+    hiss(ctx, out, t, 'bandpass', 1500, 0.12, 0.5);
+    drum(ctx, out, t, 330, 180, 0.09, 0.3);
+  }
+  if ((bar >= 4 || hot > 0.5) && GANCHO[i % 32]) pluck(ctx, out, t, GANCHO[i % 32]!, 0.12, 0.2);
+  // Batucada por cima.
+  if (at(SURDO)) drum(ctx, out, t, 110, 60, 0.25, 0.4);
+  if (at(CAIXA)) hiss(ctx, out, tt, 'highpass', 2500, 0.05, (at(CAIXA_ACC) ? 0.14 : 0.05) * (1 + hot));
+  if (at(TAMBORIM)) drum(ctx, out, tt, 900, 700, 0.04, 0.1 + hot * 0.1);
   if (hot > 0.15 && at(AGOGO)) bell(ctx, out, tt, at(AGOGO_HI) ? 1180 : 880, 0.05);
-  if (hot > 0.5 && at(REPIQUE)) drum(ctx, out, tt, 420, 300, 0.07, 0.3);
+  if (virada ? at(VIRADA) : hot > 0.5 && at(REPIQUE)) drum(ctx, out, tt, 420, 300, 0.07, 0.3);
 }
-
-// Menu: Am7 – D9 – Fmaj7 – E7, um compasso cada (16 semicolcheias), em 64 passos.
-const MENU_CHORDS = [
-  [220, 261.63, 329.63, 392],
-  [146.83, 220, 293.66, 329.63],
-  [174.61, 220, 261.63, 329.63],
-  [164.81, 207.65, 293.66, 329.63],
-];
-// Batida de bossa no violão (acentos do acorde dentro do compasso) e uma melodia rala por cima.
-const MENU_STRUM = 'x..x..x...x..x..';
-const MENU_MELODY: Record<number, number> = { 6: 659.25, 14: 587.33, 22: 523.25, 30: 493.88, 38: 523.25, 46: 440, 54: 493.88, 62: 415.3 };
 
 function pluck(ctx: AudioContext, out: AudioNode, t: number, freq: number, vol: number, dur: number): void {
   const o = ctx.createOscillator();
@@ -140,19 +141,6 @@ function pluck(ctx: AudioContext, out: AudioNode, t: number, freq: number, vol: 
   o.stop(t + dur + 0.02);
 }
 
-function scheduleMenu(ctx: AudioContext, out: AudioNode, t: number, i: number): void {
-  const chord = MENU_CHORDS[Math.floor(i / 16) % MENU_CHORDS.length]!;
-  const s = i % 16;
-  const swing = i % 2 === 1 ? MENU_STEP * 0.1 : 0;
-  if (s === 0) pluck(ctx, out, t, chord[0]! / 2, 0.22, 1.4); // baixo
-  if (s === 8) pluck(ctx, out, t, chord[2]! / 2, 0.16, 1.0);
-  if (MENU_STRUM[s] === 'x') chord.slice(1).forEach((f, k) => pluck(ctx, out, t + swing + k * 0.012, f, 0.05, 0.6));
-  const mel = MENU_MELODY[i];
-  if (mel) pluck(ctx, out, t + swing, mel, 0.07, 0.9);
-  if (s % 4 === 0) drum(ctx, out, t, 80, 45, 0.3, s === 0 ? 0.25 : 0.12); // surdo bem baixo
-  if (i % 2 === 0) hiss(ctx, out, t + swing, 'highpass', 8000, 0.03, 0.012); // ganzá
-}
-
 /** Liga a trilha do modo pedido (troca na hora se outra estiver tocando). */
 export function startMusic(m: 'jogo' | 'menu' = 'jogo'): void {
   if (timer && mode === m) return;
@@ -162,8 +150,6 @@ export function startMusic(m: 'jogo' | 'menu' = 'jogo'): void {
   mode = m;
   const { ctx, out } = a;
   const vol = m === 'menu' ? MENU_VOL : MUSIC_VOL;
-  const step = m === 'menu' ? MENU_STEP : STEP;
-  const steps = m === 'menu' ? 64 : 32;
   const g = ctx.createGain();
   gain = g;
   // Entra em fade (1,5 s) para não assustar.
@@ -172,12 +158,13 @@ export function startMusic(m: 'jogo' | 'menu' = 'jogo'): void {
   g.connect(out);
   nextTime = ctx.currentTime + 0.1;
   stepIdx = 0;
+  intensity = 0;
   timer = setInterval(() => {
     if (gain !== g) return;
     while (nextTime < ctx.currentTime + LOOKAHEAD) {
-      (m === 'menu' ? scheduleMenu : schedule)(ctx, g, nextTime, stepIdx);
-      nextTime += step;
-      stepIdx = (stepIdx + 1) % steps;
+      schedule(ctx, g, nextTime, stepIdx);
+      nextTime += STEP;
+      stepIdx = (stepIdx + 1) % STEPS;
     }
   }, 25);
 }

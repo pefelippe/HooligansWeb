@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   addPlayer,
-  Buttons,
   botInput,
   type Box,
   type Car,
@@ -67,6 +66,8 @@ describe('sede duplex', () => {
         resolveCircleCollision(p, 0.35, solids);
         expect(p).toEqual(pt);
       }
+      // Busto da Cearalove: cabe em todo lote (o que bate em outra peça fica de fora).
+      expect(solids.boxes.filter((b) => b.movel === 'pedestal')).toHaveLength(1);
       for (const b of solids.boxes) expect(Math.abs(b.x - lot.x) - b.hw).toBeLessThanOrEqual(lot.hw + 1e-9);
       // Linha do meio livre: do nascimento ao portão de membros (é por ela que os bots saem).
       expect(navClear({ ...solids, water: undefined }, sede.spawn, sede.doors[0]!.inside)).toBe(true);
@@ -110,6 +111,21 @@ describe('sede duplex', () => {
     expect(Math.hypot(f.pos.x - goal.x, f.pos.z - goal.z)).toBeLessThan(1);
   });
 
+  it('do 2º andar sobe ao 3º por qualquer escada, e do campinho ao mirante', () => {
+    for (const st of L.stairs2) {
+      const dm = (st.d0 + st.d1) / 2;
+      const dir = st.foot === st.e0 ? 1 : -1;
+      const { s, f } = solo(P(dm, st.foot - dir * 0.5), F);
+      const goal = P(dm, st.foot + dir * (st.e1 - st.e0 + 1));
+      run(s, DEFAULT_COMBAT_DATA, 60 * 6, () => ({ a: walk(f.pos, goal) }));
+      expect(f.y).toBeCloseTo(DUPLEX.top);
+    }
+    const mi = L.mirante;
+    const { s, f } = solo(P(mi.d0 + 2.2, mi.e0 - 5), DUPLEX.top);
+    run(s, DEFAULT_COMBAT_DATA, 60 * 5, () => ({ a: walk(f.pos, P(mi.d0 + 2.2, mi.e0 + 2)) }));
+    expect(f.y).toBeCloseTo(DUPLEX.top + DUPLEX.mirante);
+  });
+
   it('andando para fora da laje (beira da escada), cai pela gravidade', () => {
     const st = L.stairs[0]!;
     const e = (st.e0 + st.e1) / 2;
@@ -123,15 +139,6 @@ describe('sede duplex', () => {
     expect(fell).toBe(true);
     expect(f.y).toBeLessThan(F - 1);
     expect(f.y).toBe(f.ground); // no degrau, parado
-  });
-
-  it('da sacada, pula o guarda-corpo e desce no pátio', () => {
-    const e = L.ec + 10;
-    const { s, f } = solo(P(L.sacada.d0 + 1, e), F);
-    const out = P(L.sacada.d0 - 5, e);
-    run(s, DEFAULT_COMBAT_DATA, 120, (t) => ({ a: walk(f.pos, out, t % 10 === 1 ? Buttons.JUMP : 0) }));
-    expect(f.y).toBe(0);
-    expect(f.pos.x).toBeGreaterThan(P(L.sacada.d0, e).x); // lado do pátio (portão a leste)
   });
 
   it('portão de membros: a torcida da sede passa a pé, a rival fica de fora', () => {

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { createFighter, DEFAULT_CONSTANTS, enterState, type SimEvent, type SimState, yawTo } from '../src';
+import { createFighter, DEFAULT_CONSTANTS, enterState } from '../src';
 import { Buttons, duel, FACE_MINUS_Z, FACE_PLUS_Z, fighter, inp, ofType, run, tap } from './helpers';
 
-const { LIGHT, BLOCK, DODGE, SHOVE, KICK, RUN, JUMP, SPECIAL, SHOUT, USE, HEAL } = Buttons;
+const { LIGHT, BLOCK, DODGE, SHOVE, KICK, RUN, JUMP, SPECIAL, SHOUT, HEAL } = Buttons;
 const C = DEFAULT_CONSTANTS;
 const FAR = { pos: { x: 30, z: 30 } };
 
@@ -301,94 +301,12 @@ describe('cura', () => {
   });
 });
 
-describe('caído e levantar companheiro', () => {
-  function downedDuel(): { s: SimState; data: ReturnType<typeof duel>['data'] } {
-    const r = duel({ rules: { downed: true } });
-    r.s.fighters.push(createFighter({ id: 'c', team: 1, pos: { x: 0.9, z: 1.9 } }));
-    fighter(r.s, 'b').hp = 5;
-    return r;
-  }
-
-  /** Derruba o b e tira o atacante de perto (fora de combate dá para levantar). */
-  function knockDownAndLeave(s: SimState, data: ReturnType<typeof duel>['data']): SimEvent[] {
-    const ev = run(s, data, 20, (t) => ({ a: inp(tap(LIGHT, 1, t), FACE_PLUS_Z) }));
-    fighter(s, 'a').pos = { x: 30, z: 30 };
-    return ev;
-  }
-
-  it('HP 0 deixa caído (sem KO); um aliado levanta segurando X', () => {
-    const { s, data } = downedDuel();
-    const ev = [...knockDownAndLeave(s, data), ...run(s, data, 220, () => ({ c: inp(USE, FACE_MINUS_Z) }))];
-    expect(ofType(ev, 'downed')).toHaveLength(1);
-    expect(ofType(ev, 'ko')).toHaveLength(0);
-    expect(ofType(ev, 'revive')[0]).toMatchObject({ target: 'b', by: 'c' });
-    const b = fighter(s, 'b');
-    expect(b.hp).toBe(C.downed.reviveHp);
-    expect(['getup', 'idle']).toContain(b.state);
-  });
-
-  it('soltar o X interrompe o levantamento', () => {
-    const { s, data } = downedDuel();
-    knockDownAndLeave(s, data);
-    const ev = run(s, data, 220, (t) => ({ c: inp(t < 80 ? USE : 0, FACE_MINUS_Z) }));
-    expect(ofType(ev, 'revive')).toHaveLength(0);
-    expect(fighter(s, 'b').state).toBe('downed');
-  });
-
-  it('com inimigo perto não dá para levantar', () => {
-    const { s, data } = downedDuel();
-    // O atacante fica do lado do caído.
-    const ev = run(s, data, 240, (t) => ({ a: inp(tap(LIGHT, 1, t), FACE_PLUS_Z), c: inp(t >= 20 ? USE : 0, FACE_MINUS_Z) }));
-    expect(ofType(ev, 'revive')).toHaveLength(0);
-    expect(fighter(s, 'c').state).not.toBe('reviving');
-  });
-
-  it('logo depois de brigar não dá para levantar; 5 s depois, dá', () => {
-    const { s, data } = downedDuel();
-    knockDownAndLeave(s, data);
-    const c = fighter(s, 'c');
-    c.lastCombatTick = s.tick; // acabou de levar/dar um golpe
-    let ev = run(s, data, 30, () => ({ c: inp(USE, FACE_MINUS_Z) }));
-    expect(c.state).not.toBe('reviving');
-    run(s, data, C.downed.combatLockTicks, () => ({ c: inp(0, FACE_MINUS_Z) }));
-    ev = run(s, data, C.downed.reviveTicks + 10, () => ({ c: inp(USE, FACE_MINUS_Z) }));
-    expect(ofType(ev, 'revive')[0]).toMatchObject({ target: 'b', by: 'c' });
-  });
-
-  it('inimigo chegando perto interrompe o levantamento', () => {
-    const { s, data } = downedDuel();
-    knockDownAndLeave(s, data);
-    run(s, data, 30, () => ({ c: inp(USE, FACE_MINUS_Z) }));
-    expect(fighter(s, 'c').state).toBe('reviving');
-    fighter(s, 'a').pos = { x: 2, z: 4 };
-    const ev = run(s, data, 5, () => ({ c: inp(USE, FACE_MINUS_Z) }));
-    expect(fighter(s, 'c').state).not.toBe('reviving');
-    expect(ofType(ev, 'revive')).toHaveLength(0);
-  });
-
-  it('finalizar quem está caído leva alguns golpes (vida de caído) e o KO é de quem derrubou', () => {
-    const { s, data } = downedDuel();
-    const a = fighter(s, 'a');
-    const b = fighter(s, 'b');
-    const ev = run(s, data, 400, (t) => ({ a: inp(t % 24 === 1 ? LIGHT : 0, yawTo(a.pos, b.pos)) }));
-    const finishing = ofType(ev, 'hit').filter((h) => h.target === 'b');
-    expect(finishing.length).toBeGreaterThan(2);
-    expect(ofType(ev, 'ko')[0]).toMatchObject({ target: 'b', killer: 'a' });
-  });
-
-  it('caído por 10 s sangra até o KO', () => {
-    const { s, data } = downedDuel();
-    const ev = run(s, data, C.downed.ticks + 20, (t) => ({ a: inp(tap(LIGHT, 1, t), FACE_PLUS_Z) }));
-    expect(ofType(ev, 'ko')[0]).toMatchObject({ target: 'b', killer: 'a' });
-  });
-
-  it('sem a regra (lab/testes antigos), HP 0 é KO direto', () => {
-    const { s, data } = duel();
-    fighter(s, 'b').hp = 5;
-    const ev = run(s, data, 10, (t) => ({ a: inp(tap(LIGHT, 1, t), FACE_PLUS_Z) }));
-    expect(ofType(ev, 'downed')).toHaveLength(0);
-    expect(ofType(ev, 'ko')).toHaveLength(1);
-  });
+it('vida zerada é nocaute na hora, com o crédito de quem bateu', () => {
+  const { s, data } = duel();
+  fighter(s, 'b').hp = 5;
+  const ev = run(s, data, 10, (t) => ({ a: inp(tap(LIGHT, 1, t), FACE_PLUS_Z) }));
+  expect(ofType(ev, 'ko')).toMatchObject([{ target: 'b', killer: 'a' }]);
+  expect(fighter(s, 'b').state).toBe('ko');
 });
 
 describe('bater correndo', () => {

@@ -47,6 +47,7 @@ export class AnimDriver {
     private readonly clips: Map<string, THREE.AnimationClip>,
     private readonly object: THREE.Object3D,
     private readonly bone: (name: string) => THREE.Object3D | undefined,
+    private readonly stride?: (clip: string) => number | undefined,
   ) {
     let cache = shared.get(clips);
     if (!cache) {
@@ -105,7 +106,7 @@ export class AnimDriver {
     this.overridden.length = 0;
     for (const s of this.slots.values()) s.target = 0;
 
-    const loco = pick.loco ? locoMix(pick.loco.speed, pick.loco.running) : null;
+    const loco = pick.loco ? locoMix(pick.loco.speed, pick.loco.running, this.stride) : null;
     if (loco) this.phase = (((this.phase + loco.rate * dt * (motion?.reverse ? -1 : 1)) % 1) + 1) % 1;
     const fade = pick.time === undefined ? 0.18 : 0.07;
 
@@ -188,7 +189,7 @@ export class AnimDriver {
 
   /** Ajustes por cima do clipe: pernas para o lado do passo, inclinação, cabeça e tranco do golpe. */
   private procedural(m: Motion): void {
-    if (Math.abs(m.legYaw ?? 0) <= EPS && Math.abs(m.lean ?? 0) <= EPS && Math.abs(m.pitch ?? 0) <= EPS && Math.abs(m.look ?? 0) <= EPS && !m.flinch) return;
+    if (Math.abs(m.legYaw ?? 0) <= EPS && Math.abs(m.lean ?? 0) <= EPS && Math.abs(m.pitch ?? 0) <= EPS && Math.abs(m.look ?? 0) <= EPS && Math.abs(m.aim ?? 0) <= EPS && !m.flinch) return;
     const pelvis = this.bone('pelvis');
     const spine = this.bone('spine_01');
     this.object.updateMatrixWorld(true);
@@ -208,6 +209,12 @@ export class AnimDriver {
         this.rotateWorld(spine, _q.setFromAxisAngle(_a.set(0, 0, 1).applyQuaternion(_r), -m.flinch.x));
       }
     }
+    // Os dois ombros giram em volta da mesma linha: as mãos continuam juntas na arma.
+    if (Math.abs(m.aim ?? 0) > EPS)
+      for (const n of ['upperarm_l', 'upperarm_r']) {
+        const arm = this.bone(n);
+        if (arm) this.rotateWorld(arm, _q.setFromAxisAngle(_a.set(1, 0, 0).applyQuaternion(_r), m.aim!));
+      }
     if (Math.abs(m.look ?? 0) > EPS) {
       const look = m.look!;
       const neck = this.bone('neck_01');

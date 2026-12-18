@@ -1,4 +1,4 @@
-import { TORCIDAS } from '@torcidas/shared';
+import { TORCIDAS_ATIVAS } from '@torcidas/shared';
 import { Fragment, useEffect, useState } from 'react';
 import { authClient } from '../api';
 import { Badge, GoogleButton } from './kit';
@@ -68,7 +68,7 @@ export function Login({ initialError }: { initialError: string | null }) {
       </section>
       <section className="ln-art" aria-hidden="true">
         <div className="ln-cards">
-          {TORCIDAS.map((t, i) => (
+          {TORCIDAS_ATIVAS.map((t, i) => (
             <Fragment key={t.id}>
               {i > 0 && <i>×</i>}
               <figure className="ln-crest">

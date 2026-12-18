@@ -4,6 +4,9 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Face } from './character';
 import type { SkinnedFighter } from './fighterModel';
 
+/** O que as peças precisam do boneco: serve ao glTF e ao torcedor. */
+export type Mountable = Pick<SkinnedFighter, 'restPos' | 'mount'>;
+
 // Guarda-roupa em malha: chapéus, óculos, coisas no pescoço, nas mãos e nas costas/cintura.
 // Cada peça vira UMA malha com cor por vértice (uma draw call, um material), para 40 lutadores aguentarem.
 
@@ -317,7 +320,7 @@ export function buildGlasses(v: CharacterVisual, f: Face, ctx: WardrobeCtx): THR
 }
 
 /** Monta as malhas do kit num grupo preso ao osso (o mount sobrescreve a escala do objeto). */
-function mountKit(sk: SkinnedFighter, bone: string, kit: Kit, at: THREE.Vector3): void {
+function mountKit(sk: Mountable, bone: string, kit: Kit, at: THREE.Vector3): void {
   const meshes = kit.build();
   if (!meshes.length) return;
   const g = new THREE.Group();
@@ -326,7 +329,7 @@ function mountKit(sk: SkinnedFighter, bone: string, kit: Kit, at: THREE.Vector3)
 }
 
 /** Pescoço: corrente, cordão de ouro, colar havaiano, gravata, apito. */
-export function buildNeck(v: CharacterVisual, sk: SkinnedFighter, ctx: WardrobeCtx, fit: BodyFit): void {
+export function buildNeck(v: CharacterVisual, sk: Mountable, ctx: WardrobeCtx, fit: BodyFit): void {
   if (v.pescoco === 'nenhum') return;
   const neck = sk.restPos('neck_01');
   const neckR = 0.09 * (1 + 0.55 * fit.fat);
@@ -396,7 +399,7 @@ export function buildNeck(v: CharacterVisual, sk: SkinnedFighter, ctx: WardrobeC
 }
 
 /** Mãos: bandagem, luva sem dedo, luva, luva de boxe. O osso da mão corre em ±X na pose T. */
-export function buildHands(v: CharacterVisual, sk: SkinnedFighter, ctx: WardrobeCtx): void {
+export function buildHands(v: CharacterVisual, sk: Mountable, ctx: WardrobeCtx): void {
   if (v.mao === 'nenhum') return;
   const m = paletteColor('corMao', v.corMao) ?? '#f2f2f2';
   for (const side of [1, -1] as const) {
@@ -427,7 +430,7 @@ export function buildHands(v: CharacterVisual, sk: SkinnedFighter, ctx: Wardrobe
 }
 
 /** Costas e cintura: mochila, pochete, boia de patinho, asas (cachecol, munhequeira e bandeira ficam no character). */
-export function buildBack(v: CharacterVisual, sk: SkinnedFighter, ctx: WardrobeCtx, fit: BodyFit): void {
+export function buildBack(v: CharacterVisual, sk: Mountable, ctx: WardrobeCtx, fit: BodyFit): void {
   const kit = new Kit(ctx.material);
   const spine = sk.restPos('spine_03');
   const pelvis = sk.restPos('pelvis');

@@ -12,7 +12,7 @@ const LIGHT_BASE: Omit<MoveDef, 'id'> = {
   damage: 6,
   staminaCost: 8,
   hitbox: { shape: 'arc', range: 1.1, halfAngleDeg: 50 },
-  hitstun: 16,
+  hitstun: 10, // o 2º golpe chega uns 8 ticks depois: emenda; quem para no 1º perde a vez
   blockstun: 10,
   knockback: 1.5,
   hitstop: 3,
@@ -51,13 +51,16 @@ const light = (o: MoveOverrides): MoveDef => {
 const moveTotal = (m: MoveDef) => m.startup + m.active + m.recovery;
 const heavy = (o: MoveOverrides) => move(HEAVY_BASE, o);
 
-/** Combo leve de 3 golpes: cada um encadeia no próximo dentro da janela de cancel. */
+/**
+ * Combo leve de 3 golpes: cada um encadeia no próximo dentro da janela de cancel. O 2º solta o alvo antes de o
+ * 3º chegar (dá para bloquear ou sair); o 3º joga longe e deixa quem bateu exposto.
+ */
 function chain3(prefix: string, moves: [Partial<MoveDef>, Partial<MoveDef>, Partial<MoveDef>]): MoveDef[] {
   const ids = [`${prefix}.l1`, `${prefix}.l2`, `${prefix}.l3`] as const;
   return [
     light({ ...moves[0], id: ids[0], canChainInto: [ids[1]] }),
-    light({ ...moves[1], id: ids[1], canChainInto: [ids[2]] }),
-    light({ cancelWindow: null, ...moves[2], id: ids[2], canChainInto: [] }),
+    light({ hitstun: 7, ...moves[1], id: ids[1], canChainInto: [ids[2]] }),
+    light({ cancelWindow: null, hitstun: 22, knockback: 9, recovery: 22, ...moves[2], id: ids[2], canChainInto: [] }),
   ];
 }
 
@@ -77,7 +80,7 @@ const BASE_WEAPONS: BaseWeapon[] = [
       light: chain3('punhos', [
         {},
         { damage: 7, recovery: 11 },
-        { startup: 7, active: 4, recovery: 16, damage: 10, knockback: 3, hitstop: 5, hitstun: 22 },
+        { startup: 7, active: 4, damage: 10, hitstop: 5 },
       ]),
       heavy: heavy({ id: 'punhos.h' }),
     },
@@ -96,7 +99,7 @@ const BASE_WEAPONS: BaseWeapon[] = [
       light: chain3('soqueira', [
         { damage: 9 },
         { damage: 10, recovery: 11 },
-        { startup: 7, active: 4, recovery: 16, damage: 16, knockback: 3, hitstop: 5, hitstun: 22 },
+        { startup: 7, active: 4, damage: 16, hitstop: 5 },
       ]),
       heavy: heavy({ id: 'soqueira.h', damage: 26 }),
     },
@@ -147,7 +150,7 @@ const BASE_WEAPONS: BaseWeapon[] = [
       light: chain3('faca', [
         { startup: 4, damage: 6, bleed: true, recovery: 9 },
         { startup: 4, damage: 6, bleed: true, recovery: 9 },
-        { startup: 6, active: 3, damage: 9, bleed: true, recovery: 14, hitstun: 20 },
+        { startup: 6, active: 3, damage: 9, bleed: true },
       ]),
       heavy: heavy({ id: 'faca.h', startup: 12, damage: 18, bleed: true, hitbox: { shape: 'capsule', from: 0.2, to: 1.3, radius: 0.2 } }),
     },
@@ -165,7 +168,7 @@ const BASE_WEAPONS: BaseWeapon[] = [
       light: chain3('punhal', [
         { startup: 6, damage: 8, backstabMultiplier: 2.5, hitbox: { shape: 'capsule', from: 0.2, to: 1.2, radius: 0.18 } },
         { startup: 6, damage: 8, backstabMultiplier: 2.5, hitbox: { shape: 'capsule', from: 0.2, to: 1.2, radius: 0.18 } },
-        { startup: 8, damage: 12, backstabMultiplier: 2.5, recovery: 18, hitbox: { shape: 'capsule', from: 0.2, to: 1.3, radius: 0.18 } },
+        { startup: 8, damage: 12, backstabMultiplier: 2.5, hitbox: { shape: 'capsule', from: 0.2, to: 1.3, radius: 0.18 } },
       ]),
       heavy: heavy({ id: 'punhal.h', damage: 24, backstabMultiplier: 3, hitbox: { shape: 'capsule', from: 0.2, to: 1.4, radius: 0.2 } }),
     },
@@ -183,7 +186,7 @@ const BASE_WEAPONS: BaseWeapon[] = [
       light: chain3('cassetete', [
         { startup: 6, damage: 9, hitbox: { shape: 'arc', range: 1.5, halfAngleDeg: 55 } },
         { startup: 6, damage: 9, hitbox: { shape: 'arc', range: 1.5, halfAngleDeg: 55 } },
-        { startup: 8, active: 4, recovery: 18, damage: 13, knockback: 3, hitstop: 5, hitbox: { shape: 'arc', range: 1.6, halfAngleDeg: 50 } },
+        { startup: 8, active: 4, damage: 13, hitstop: 5, hitbox: { shape: 'arc', range: 1.6, halfAngleDeg: 50 } },
       ]),
       heavy: heavy({ id: 'cassetete.h', damage: 22, hitbox: { shape: 'arc', range: 1.6, halfAngleDeg: 45 } }),
     },
@@ -199,7 +202,7 @@ const BASE_WEAPONS: BaseWeapon[] = [
     blockStability: 1.3,
     moves: {
       light: [
-        light({ id: 'taco.l1', startup: 11, active: 4, recovery: 18, damage: 14, staminaCost: 14, hitstun: 22, knockback: 3, hitstop: 5, cancelWindow: [16, 26], canChainInto: ['taco.l2'], lunge: 0.3, hitbox: { shape: 'arc', range: 1.85, halfAngleDeg: 55 } }),
+        light({ id: 'taco.l1', startup: 11, active: 4, recovery: 18, damage: 14, staminaCost: 14, hitstun: 12, knockback: 3, hitstop: 5, cancelWindow: [16, 26], canChainInto: ['taco.l2'], lunge: 0.3, hitbox: { shape: 'arc', range: 1.85, halfAngleDeg: 55 } }),
         light({ id: 'taco.l2', startup: 11, active: 4, recovery: 22, damage: 16, staminaCost: 14, hitstun: 24, knockback: 4, hitstop: 6, cancelWindow: null, lunge: 0.3, hitbox: { shape: 'arc', range: 1.85, halfAngleDeg: 55 } }),
       ],
       heavy: heavy({ id: 'taco.h', startup: 20, active: 5, recovery: 28, damage: 30, staminaCost: 30, knockback: 6, knockdown: true, armorTicks: 16, hitbox: { shape: 'arc', range: 2.0, halfAngleDeg: 50 } }),
@@ -216,46 +219,51 @@ const BASE_WEAPONS: BaseWeapon[] = [
     blockStability: 1.4,
     moves: {
       light: [
-        light({ id: 'barra.l1', startup: 13, active: 4, recovery: 20, damage: 16, staminaCost: 16, hitstun: 24, knockback: 3.5, hitstop: 6, guardDamage: 1.8, cancelWindow: [18, 30], canChainInto: ['barra.l2'], lunge: 0.3, hitbox: { shape: 'arc', range: 1.7, halfAngleDeg: 50 } }),
+        light({ id: 'barra.l1', startup: 13, active: 4, recovery: 20, damage: 16, staminaCost: 16, hitstun: 14, knockback: 3.5, hitstop: 6, guardDamage: 1.8, cancelWindow: [18, 30], canChainInto: ['barra.l2'], lunge: 0.3, hitbox: { shape: 'arc', range: 1.7, halfAngleDeg: 50 } }),
         light({ id: 'barra.l2', startup: 13, active: 4, recovery: 24, damage: 18, staminaCost: 16, hitstun: 26, knockback: 4, hitstop: 6, guardDamage: 1.8, cancelWindow: null, lunge: 0.3, hitbox: { shape: 'arc', range: 1.7, halfAngleDeg: 50 } }),
       ],
       heavy: heavy({ id: 'barra.h', startup: 22, active: 5, recovery: 30, damage: 32, staminaCost: 32, knockback: 5, guardDamage: 3, armorTicks: 18, hitbox: { shape: 'arc', range: 1.8, halfAngleDeg: 45 } }),
     },
   },
   {
-    // Tiro em linha reta (clique), com 1 s entre um tiro e outro. Pesado e especial são coronhadas.
-    // Rara e cara: poucas balas e sem recarga; acabou, volta para a mochila de mãos vazias.
+    // Tiro em linha reta (clique), uns 4 por segundo, dano baixo. O hitstun é menor que o intervalo: não prende ninguém.
+    // Pesado e especial são coronhadas.
+    // Pente vazio: recarrega da mochila. Mochila vazia: só coronhada, até comprar munição.
     id: 'pistola',
     nome: 'Pistola',
     tipo: 'perfurante',
     material: 'metal',
     preco: 1500,
     durabilidade: null,
-    municao: 30,
+    municao: 20,
+    reserva: 40,
+    recarga: 75,
     nivelMin: 3,
     blockAbsorb: 0.4,
     blockStability: 0.9,
-    cooldown: 60,
+    cooldown: 16,
     moves: {
-      light: [light({ id: 'pistola.l1', startup: 6, active: 2, recovery: 12, damage: 30, staminaCost: 4, hitstun: 22, blockstun: 12, knockback: 2.5, hitstop: 4, cancelWindow: null, lunge: 0, shot: { fullRange: 8, minScale: 0.5 }, hitbox: { shape: 'capsule', from: 0.4, to: 20, radius: 0.5 } })],
+      light: [light({ id: 'pistola.l1', startup: 4, active: 2, recovery: 8, damage: 12, staminaCost: 2, hitstun: 8, blockstun: 6, knockback: 0.8, hitstop: 2, cancelWindow: null, lunge: 0, shot: { fullRange: 15, minScale: 0.4 }, hitbox: { shape: 'capsule', from: 0.4, to: 50, radius: 0.5 } })],
       heavy: heavy({ id: 'pistola.h', damage: 14, hitbox: { shape: 'arc', range: 1.2, halfAngleDeg: 45 } }),
     },
   },
   {
-    // Mais lento e mais forte que a pistola, 6 balas.
+    // Quase mata num tiro, mas são só 8 balas e 1,8 s entre um tiro e outro.
     id: 'revolver',
     nome: 'Revólver',
     tipo: 'perfurante',
     material: 'metal',
     preco: 2200,
     durabilidade: null,
-    municao: 30,
+    municao: 8,
+    reserva: 16,
+    recarga: 135,
     nivelMin: 6,
     blockAbsorb: 0.4,
     blockStability: 0.9,
-    cooldown: 80,
+    cooldown: 110,
     moves: {
-      light: [light({ id: 'revolver.l1', startup: 8, active: 2, recovery: 16, damage: 45, staminaCost: 4, hitstun: 28, blockstun: 16, knockback: 3.5, hitstop: 5, cancelWindow: null, lunge: 0, shot: { fullRange: 10, minScale: 0.5 }, hitbox: { shape: 'capsule', from: 0.4, to: 22, radius: 0.45 } })],
+      light: [light({ id: 'revolver.l1', startup: 8, active: 2, recovery: 16, damage: 90, staminaCost: 4, hitstun: 32, blockstun: 20, knockback: 5, hitstop: 6, cancelWindow: null, lunge: 0, shot: { fullRange: 22, minScale: 0.6 }, hitbox: { shape: 'capsule', from: 0.4, to: 70, radius: 0.45 } })],
       heavy: heavy({ id: 'revolver.h', damage: 14, hitbox: { shape: 'arc', range: 1.2, halfAngleDeg: 45 } }),
     },
   },
@@ -408,6 +416,7 @@ const PISAO: MoveDef = {
   canChainInto: [],
   armorTicks: 0,
   lunge: 0,
+  cleave: { targets: Infinity, scale: 1 },
   knockdown: true,
   guardDamage: 2.5,
   plunge: true,
@@ -438,13 +447,13 @@ const CARRINHO: MoveDef = {
   lowProfile: [4, 20],
 };
 
-/** Armas longas alcançam quem está em cima do carro. */
+/** Armas longas alcançam quem está em cima do carro e pegam até 3 de uma vez (o primeiro leva o dano cheio). */
 const LONG_REACH = new Set(['taco', 'barra', 'cassetete']);
 
 const WEAPON_LIST: WeaponDef[] = BASE_WEAPONS.map((w) => {
   const sp = SPECIALS[w.id];
   if (!sp) throw new Error(`arma ${w.id} sem especial`);
-  const reach = (m: MoveDef): MoveDef => (LONG_REACH.has(w.id) ? { ...m, vReach: 1.6 } : m);
+  const reach = (m: MoveDef): MoveDef => (LONG_REACH.has(w.id) ? { ...m, vReach: 1.6, cleave: { targets: 3, scale: 0.6 } } : m);
   return { ...w, moves: { light: w.moves.light.map(reach), heavy: reach(w.moves.heavy), special: reach(sp) } };
 });
 
@@ -487,7 +496,7 @@ export const DEFAULT_CONSTANTS: CombatConstants = {
   fall: { minHeight: 1.2, damage: 5 },
   vReachUp: 0.9,
   vReachDown: 1.0,
-  magnet: { range: 2.6, coneDeg: 35, maxExtraLunge: 0.8 },
+  magnet: { range: 2.2, coneDeg: 35, maxExtraLunge: 0.4 },
   splat: { minSpeed: 2.5, damage: 6, stunTicks: 35 },
   plunge: { minHeight: 1.0, bonusPerMeter: 0.25 },
   kickMaxTargetHeight: 0.35,
@@ -516,7 +525,7 @@ export const DEFAULT_CONSTANTS: CombatConstants = {
   counter: { window: 40, damageMultiplier: 1.6, minHitstun: 30 },
   blockCounterCost: 12,
   bareHandCutChipMultiplier: 1.5,
-  raca: { max: 100, perDamageDealt: 0.3, perDamageTaken: 0.2, parry: 15, perfectDodge: 10, block: 2, revive: 10, specialCost: 70, shoutCost: 100, keepOnKo: 0.5 },
+  raca: { max: 100, perDamageDealt: 0.3, perDamageTaken: 0.2, parry: 15, perfectDodge: 10, block: 2, specialCost: 70, shoutCost: 100, keepOnKo: 0.5 },
   shout: { duration: 40, radius: 8, buffTicks: 480, damageBonus: 0.2, staminaRegenMultiplier: 2 },
   headbuttRange: 1.2,
   curativo: { ticks: 120, interval: 30, amount: 15, walkSpeed: 1.2 },
@@ -532,7 +541,7 @@ export const DEFAULT_CONSTANTS: CombatConstants = {
   breath: { delay: 360, perTick: 0.15, cap: 90 },
   // Ar: 18 s nadando (9 s de braçada forte), volta cheio em ~3 s fora do fundo; sem ar, 10 de vida a cada meio segundo.
   agua: { rasoSpeedMultiplier: 0.6, swimSpeed: 2.2, strokeSpeed: 3.4, ar: 100, arPerTick: 100 / (18 * 60), strokeArMultiplier: 2, arRefillPerTick: 100 / (3 * 60), drownEvery: 30, drownDamage: 10 },
-  downed: { ticks: 900, hp: 45, reviveTicks: 150, reviveRange: 1.6, reviveHp: 50, reviveProtection: 90, reviveMoney: 75, combatLockTicks: 300, enemyBlockRange: 6 },
+
   knockdownTicks: 45,
   getUpTicks: 20,
   armorDamageMultiplier: 0.75,
@@ -540,8 +549,9 @@ export const DEFAULT_CONSTANTS: CombatConstants = {
   bleed: { duration: 180, interval: 30, damagePerInterval: 1, maxStacks: 5 },
   gankWindow: 90,
   gankMultipliers: [1, 0.7, 0.5, 0.35, 0.3],
-  hitSlow: { ticks: 90, speedMultiplier: 0.55 },
-  stunBreak: { hits: 4, window: 45, protectTicks: 30 },
+  hitSlow: { ticks: 24, speedMultiplier: 0.55 },
+  escape: { afterHits: 2, staminaCost: 60 },
+  stunBreak: { hits: 3, window: 45, protectTicks: 30 },
   fury: { max: 100, perDamage: 1.5, perDamageSolo: 0.6, perDamageDealt: 0.3, radius: 3.2, knockback: 9, ticks: 360, damageBonus: 0.15, hitstopBonus: 3, comboWindow: 72, decayDelay: 240, decayPerTick: 0.15 },
   assistWindow: 600,
   koFallTicks: 60,

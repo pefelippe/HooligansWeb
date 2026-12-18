@@ -1,43 +1,49 @@
-import { type Box, CITY_SEDES, type Decor, DUPLEX, duplexLayout, duplexPoint, GALPAO, type GameMap, type GroundKind, nextRandom, type SedeDef, type TeamSide, TORCIDAS } from '@torcidas/shared';
+import { barracaPecas, type Box, type Circle, BUSTO, DRAGAO, GRAMADO, TUNEL, PILAR_SHOPPING_Z, PILARES_SHOPPING, type Decor, DUPLEX, duplexLayout, duplexPoint, GALPAO, type GameMap, type GroundKind, nextRandom, type SedeDef, type TeamSide, TORCIDAS } from '@torcidas/shared';
 import * as THREE from 'three';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { initialsOf, inkOn } from '../ui/kit';
+import { buildSky, type SkyRig } from './sky';
+import { casaKit, predioKit } from './facades';
+import { muralSede, muroSede, telaMural } from './sedeMural';
+import { barracaComida, bilheteria, canteiro, container, foodtruck, paredao } from './ruaPecas';
+import { leafMaterial } from './vegetation';
+import { addEstacionados } from './veiculosTripo';
 import { toonifyScene } from './toon';
+import { lagoaMaterial, seaMaterial } from './water';
 
-const LAMP_MAT = new THREE.MeshBasicMaterial({ color: 0xffe9b0 });
+export const LAMP_MAT = new THREE.MeshBasicMaterial({ color: 0xffe9b0 });
 
 // Monta o entorno do Castelão a partir do mesmo GameMap (seed) que o servidor usa para colisão.
 
 /** `myTeam`: quem olha (o portão de membros da própria sede aparece aberto; o das rivais, fechado). */
-export function buildScene(map: GameMap, myTeam?: number): { scene: THREE.Scene; sun: THREE.DirectionalLight } {
+export function buildScene(map: GameMap, myTeam?: number): { scene: THREE.Scene; sun: THREE.DirectionalLight; rig: SkyRig } {
   const STADIUM = map.stadium;
+  groundTop = 3 * LAYER;
   const scene = new THREE.Scene();
-  // Noite de jogo: céu escuro com o brilho do estádio no horizonte.
-  scene.background = skyTexture();
-  // Névoa longe: o Castelão é a referência no horizonte.
-  scene.fog = new THREE.Fog(0x161d2c, 60, 230);
+  // Céu, sol, luz ambiente e névoa: a hora entra em `aplicarHora` (sky.ts).
+  const rig = buildSky(scene);
   // Tudo o que é parado vai para `world` e é fundido por material no fim (poucas draw calls).
   const world = new THREE.Group();
 
-  scene.add(new THREE.HemisphereLight(0x8fa6d6, 0x2a241c, 0.8));
-  // Luz principal fria (refletores do estádio), forte o bastante para a briga continuar legível.
-  const sun = new THREE.DirectionalLight(0xe4ebff, 1.45);
-  sun.position.set(-25, 40, -20);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
-  const sc = sun.shadow.camera;
-  sc.left = -50;
-  sc.right = 50;
-  sc.top = 35;
-  sc.bottom = -35;
-  sc.far = 120;
-  scene.add(sun);
-
   const m4 = new THREE.Matrix4();
-  if (map.ground) {
+  // O morro tem asfalto por baixo de tudo e os pisos de cada lugar (`ground`) por cima.
+  if (map.size === 'cidade') {
     cityGround(world, map);
     world.add(borderWalls(map));
   } else {
+    if (map.size === 'morro') {
+      world.add(borderWalls(map));
+      poleWires(world, map.circles.filter((c) => c.kind === 'poste'));
+      const pisos = map.ground!.filter((r) => r.kind !== 'asfalto');
+      const niveis = groundLevels(pisos);
+      pisos.forEach((r, i) => floorPlane(world)(r.x, r.z, r.hw, r.hd, (niveis[i]! + 1) * LAYER, floorMat(r.kind)));
+    }
+    /** Comprimento da avenida: de um portão de sede ao outro. */
+    const avenida = map.size === 'morro' ? (map.halfW - 1 - DUPLEX.minLen) * 2 : map.halfW * 2 - 56;
+    /** Trechos da avenida em x: no morro ela para na calçada da praça. */
+    const trechos: [number, number][] = map.size === 'morro' ? [[-avenida / 2, -15.5], [15.5, avenida / 2]] : [[-avenida / 2, avenida / 2]];
     // Asfalto.
     const asphalt = new THREE.Mesh(
       // Vai até o Castelão, que fica atrás da grade norte.
@@ -55,39 +61,47 @@ export function buildScene(map: GameMap, myTeam?: number): { scene: THREE.Scene;
     const rot = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
     let n = 0;
     for (const s of map.spots) {
-      m4.compose(new THREE.Vector3(s.x - 1.35, 0.011, s.z), rot, new THREE.Vector3(1, 1, 1));
+      m4.compose(new THREE.Vector3(s.x - 1.35, 2 * LAYER, s.z), rot, new THREE.Vector3(1, 1, 1));
       lines.setMatrixAt(n++, m4);
     }
     lines.count = n;
     world.add(lines);
-    const lane = new THREE.Mesh(new THREE.PlaneGeometry(map.halfW * 2 - 56, 0.15), new THREE.MeshBasicMaterial({ color: 0xe0b23a }));
-    lane.rotation.x = -Math.PI / 2;
-    lane.position.y = 0.012;
-    for (const z of [-3.5, 3.5]) {
-      const l = lane.clone();
-      l.position.z = z;
-      world.add(l);
-    }
+    const laneMat = new THREE.MeshBasicMaterial({ color: 0xe0b23a });
+    for (const [a, b] of trechos)
+      for (const z of [-3.5, 3.5]) {
+        const l = new THREE.Mesh(new THREE.PlaneGeometry(b - a, 0.15), laneMat);
+        l.rotation.x = -Math.PI / 2;
+        l.position.set((a + b) / 2, 2 * LAYER, z);
+        world.add(l);
+      }
 
     // Esplanada do Castelão (concreto mais claro) e canteiros de grama da avenida.
     const espW = 30;
     const esplanada = new THREE.Mesh(new THREE.PlaneGeometry(espW, STADIUM.z - 8.5), std(0x55585e, 0.95, 0));
     esplanada.rotation.x = -Math.PI / 2;
-    esplanada.position.set(STADIUM.x, 0.006, (STADIUM.z + 8.5) / 2);
+    esplanada.position.set(STADIUM.x, LAYER, (STADIUM.z + 8.5) / 2);
     esplanada.receiveShadow = true;
-    world.add(esplanada);
-    for (const z of [-5, 5]) {
-      const grass = new THREE.Mesh(new THREE.PlaneGeometry(map.halfW * 2 - 56, 1.8), std(0x2d4a2b, 1, 0));
+    if (map.size !== 'morro') world.add(esplanada);
+    for (const [a, b] of trechos) for (const z of [-5, 5]) {
+      const meio = (a + b) / 2;
+      const grass = new THREE.Mesh(new THREE.PlaneGeometry(b - a, 1.8), std(0x4c8a38, 1, 0));
       grass.rotation.x = -Math.PI / 2;
-      grass.position.set(0, 0.008, z);
+      grass.position.set(meio, 2 * LAYER, z);
       grass.receiveShadow = true;
       world.add(grass);
+      for (const s of [-0.95, 0.95]) {
+        const guia = new THREE.Mesh(new THREE.BoxGeometry(b - a, 0.14, 0.16), std(0xd9d2c4, 0.9, 0));
+        guia.position.set(meio, 0.07, z + s);
+        guia.receiveShadow = true;
+        world.add(guia);
+      }
     }
   }
-  world.add(castelao(STADIUM));
+  world.add(castelao(STADIUM, [map.sedes[0]!.team, map.sedes[1]!.team], map.size === 'cidade'));
 
   // Sedes: piso do galpão tingido com as cores da torcida e faixa na borda.
-  map.sedes.forEach((sd, team) => {
+  map.sedes.forEach((sd) => {
+    const team = sd.team; // o índice não é o time no morro (2×3)
     const t = TORCIDAS[team];
     if (!t) return;
     if (sd.duplex) {
@@ -100,14 +114,14 @@ export function buildScene(map: GameMap, myTeam?: number): { scene: THREE.Scene;
       new THREE.MeshBasicMaterial({ color: t.cores[0], transparent: true, opacity: 0.22 }),
     );
     fill.rotation.x = -Math.PI / 2;
-    fill.position.set(a.x, 0.015, a.z);
+    fill.position.set(a.x, 3 * LAYER, a.z);
     world.add(fill);
     const border = new THREE.LineSegments(
       new THREE.EdgesGeometry(new THREE.PlaneGeometry(a.hw * 2 - 0.4, a.hd * 2 - 0.4)),
       new THREE.LineBasicMaterial({ color: t.cores[1], transparent: true, opacity: 0.85 }),
     );
     border.rotation.x = -Math.PI / 2;
-    border.position.set(a.x, 0.02, a.z);
+    border.position.set(a.x, 4 * LAYER, a.z);
     world.add(border);
     const light = new THREE.PointLight(new THREE.Color(t.cores[1]), 18, 18);
     light.position.set(a.x, 4.5, a.z);
@@ -120,6 +134,11 @@ export function buildScene(map: GameMap, myTeam?: number): { scene: THREE.Scene;
   for (const box of map.boxes) {
     // Portão de membros: desenhado com a sede (aberto ou fechado para quem olha).
     if (box.hidden || box.kind === 'portao') continue;
+    // Morro: o muro da borda (borderWalls) já cobre estes limites; desenhar os dois no mesmo plano pisca.
+    if (map.size === 'morro' && (Math.abs(box.x) > map.halfW || box.z < -map.halfD)) continue;
+    // Pedalinho e cruz da lagoa: modelos do Tripo (addLagoa). A jangada da praia continua em caixa.
+    if (naLagoa(map, box)) continue;
+    if (box.modelo && box.kind === 'carro') continue; // carro estacionado da cidade: modelo do Tripo (addEstacionados)
     const g = new THREE.Group();
     // Peça do andar de cima (laje, parede, guarda-corpo): sobe para a base e desenha só a altura dela.
     const y0 = box.y0 ?? 0;
@@ -129,18 +148,39 @@ export function buildScene(map: GameMap, myTeam?: number): { scene: THREE.Scene;
       case 'carro':
         g.add(car(b.hw, b.hd, b.color, nextRandom(rng) < 0.5, Math.floor(nextRandom(rng) * CAR_TYPES.length)));
         break;
+      case 'marco':
+        g.add(b.marco === 'shopping' ? shopping(b) : b.marco === 'coluna' ? colunaDaHora(b) : b.marco === 'cinema' ? cinema(b) : b.marco === 'fonte' ? fonte(b) : b.marco === 'igreja' ? igreja(b) : b.marco === 'toboagua' ? toboagua(b) : marco(b));
+        break;
+      case 'banco':
+        g.add(b.hw < 1.5 ? bancoPraca(b) : marco(b));
+        break;
       case 'onibus':
         g.add(bus(b.hw, b.hd, b.h, b.color));
         break;
       case 'quiosque':
-        g.add(quiosque(b));
+        g.add(barracaComida(b));
         break;
       case 'barreira':
         g.add(barreira(b));
         break;
       case 'barraca':
         // Balcão da loja (sede) ou barraca de churrasquinho na rua.
-        g.add(b.team === undefined ? quiosque(b) : shopCounter(b));
+        g.add(b.team === undefined ? barracaComida(b) : shopCounter(b));
+        break;
+      case 'foodtruck':
+        g.add(foodtruck(b));
+        break;
+      case 'container':
+        g.add(container(b));
+        break;
+      case 'canteiro':
+        g.add(canteiro(b));
+        break;
+      case 'bilheteria':
+        g.add(bilheteria(b));
+        break;
+      case 'som':
+        g.add(paredao(b));
         break;
       case 'movel':
         g.add(movel(b));
@@ -149,16 +189,28 @@ export function buildScene(map: GameMap, myTeam?: number): { scene: THREE.Scene;
         g.add(galpaoWall(b));
         break;
       case 'predio':
-        g.add(predio(b, () => nextRandom(rng)));
+        g.add(b.modelo ? torre(b, b.modelo, () => nextRandom(rng)) : predio(b, () => nextRandom(rng)));
         break;
       case 'casa':
         g.add(casa(b, () => nextRandom(rng)));
         break;
       default: {
+        // Muro comprido: reboco, rodapé e pingadeira. Pilar e mureta fina continuam lisos.
+        const muro = b.kind === 'muro' && Math.max(b.hw, b.hd) > 1.5;
         const wall = new THREE.Mesh(
-          new THREE.BoxGeometry(b.hw * 2, b.h, b.hd * 2),
-          b.kind === 'grade' ? fence(b.color) : std(b.color, 0.9, 0),
+          muro ? wallBox(b.hw * 2, b.h, b.hd * 2, 4) : new THREE.BoxGeometry(b.hw * 2, b.h, b.hd * 2),
+          b.kind === 'grade' ? fence(b.color) : muro ? rebocoMat(b.color) : std(b.color, 0.9, 0),
         );
+        if (muro) {
+          const faixa = (extra: number, h: number, y: number, color: THREE.ColorRepresentation) => {
+            const m = new THREE.Mesh(new THREE.BoxGeometry(b.hw * 2 + extra, h, b.hd * 2 + extra), std(color, 0.9, 0));
+            m.position.y = y;
+            m.castShadow = m.receiveShadow = true;
+            g.add(m);
+          };
+          faixa(0.16, 0.12, b.h - 0.02, 0xd9d2c4);
+          faixa(0.05, 0.3, 0.15, new THREE.Color(b.color).multiplyScalar(0.45).getHex());
+        }
         wall.position.y = b.h / 2;
         wall.castShadow = true;
         wall.receiveShadow = true;
@@ -172,6 +224,7 @@ export function buildScene(map: GameMap, myTeam?: number): { scene: THREE.Scene;
     // Poucas luzes pontuais (custo por pixel): só os postes do miolo da avenida acendem de verdade.
     if (c.kind === 'poste') world.add(lightPole(c.x, c.z, c.z === 0 && Math.abs(c.x) <= 40));
     else if (c.kind === 'coqueiro') world.add(coqueiro(c.x, c.z, nextRandom(rng)));
+    else if (c.kind === 'semaforo') world.add(semaforo(c));
     else {
       const bin = new THREE.Mesh(new THREE.CylinderGeometry(c.r, c.r * 0.9, 1, 12), std(0x2f6b3b, 0.8, 0));
       bin.position.set(c.x, 0.5, c.z);
@@ -198,29 +251,52 @@ export function buildScene(map: GameMap, myTeam?: number): { scene: THREE.Scene;
   const flat = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
   const one = new THREE.Vector3(1, 1, 1);
   poles.forEach((p, i) => {
-    pool.setMatrixAt(i, m4.compose(new THREE.Vector3(p.x, 0.025, p.z), flat, one));
+    pool.setMatrixAt(i, m4.compose(new THREE.Vector3(p.x, groundTop + LAYER, p.z), flat, one));
     beam.setMatrixAt(i, m4.compose(new THREE.Vector3(p.x, 0, p.z), new THREE.Quaternion(), one));
   });
   pool.renderOrder = beam.renderOrder = 1;
+  // Luz falsa dos postes e brilho dos refletores: só à noite (aplicarHora).
   scene.add(pool, beam);
+  rig.brilhos.push({ obj: pool, mat: pool.material, max: 1 }, { obj: beam, mat: beam.material, max: 0.06 });
 
   // Brilho dos refletores do estádio (cabeças desenhadas em `stadium`).
   const flareMat = new THREE.SpriteMaterial({ map: radialTexture('rgba(255,248,224,0.9)'), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
   for (let i = 0; i < 4; i++) {
     const a = Math.PI * (0.25 + i * 0.5);
     const flare = new THREE.Sprite(flareMat);
-    flare.position.set(STADIUM.x + Math.cos(a) * STADIUM.rx * 0.8, STADIUM.h + 9, STADIUM.z + Math.sin(a) * STADIUM.rz * 0.8);
+    flare.position.set(STADIUM.x + Math.cos(a) * STADIUM.rx * 0.62, STADIUM.h + 5, STADIUM.z + Math.sin(a) * STADIUM.rz * 0.62);
     flare.scale.set(30, 30, 1);
     scene.add(flare);
+    rig.brilhos.push({ obj: flare, mat: flareMat, max: 1 });
   }
 
+  // Os portões do morro caem na invasão (dropGates): ficam fora da fusão.
+  const portoes = map.size === 'morro' ? world.getObjectsByProperty('name', 'portao-sede') : [];
+  for (const p of portoes) scene.attach(p);
   mergeStatic(world, scene);
+  addBusto(scene, map);
+  addMoveisTripo(scene, map);
+  addLagoa(scene, map);
+  const dragao = map.boxes.find((b) => b.marco === 'dragao');
+  if (dragao) addModelo(scene, 'dragao', [{ x: dragao.x - DRAGAO.x, y: groundTop, z: dragao.z - DRAGAO.z, rot: Math.PI / 2 }], (size) => DRAGAO.lado / size.x);
+  addEstacionados(scene, map.boxes);
+  // Espigões: modelo do Tripo esticado até o decor.
+  addModelo(scene, 'espigao', espigoes(map).map((d) => ({ x: d.x, y: -0.9, z: d.z, rot: Math.PI / 2, tam: new THREE.Vector3(d.d, d.h + 0.9, d.w) })) /* o modelo é comprido em x */, () => 1, 2.2);
+  luzesSemaforo(scene, map.circles);
+  addArvores(scene, map);
   toonifyScene(scene);
-  return { scene, sun };
+  // O que muda com a hora: janelas, letreiros e a luz dos postes.
+  scene.traverse((o) => {
+    const m = (o as THREE.Mesh).material;
+    if (m instanceof THREE.MeshToonMaterial && m.emissiveMap && !rig.janelas.includes(m)) rig.janelas.push(m);
+    if (o instanceof THREE.PointLight && o.userData.poste) rig.postes.push({ luz: o, max: o.intensity });
+  });
+  return { scene, sun: rig.sun, rig };
 }
 
 const GROUND_COLORS: Record<GroundKind, number> = {
   asfalto: 0xffffff,
+  patio: 0xffffff,
   calcada: 0x8a8580,
   areia: 0xcdb27c,
   grama: 0x3d6b35,
@@ -231,50 +307,91 @@ const GROUND_COLORS: Record<GroundKind, number> = {
 };
 let asphaltMat: THREE.MeshStandardMaterial | null = null;
 
-/** Chão da cidade: pisos em retângulos (UV em metros, então todos dividem a mesma textura) e o mar ao norte. */
-function cityGround(world: THREE.Group, map: GameMap): void {
+/** Coloca pisos em `world`, com UV em metros (todos dividem a mesma textura). */
+const floorPlane = (world: THREE.Group) => (x: number, z: number, hw: number, hd: number, y: number, mat: THREE.Material) => {
+  const geo = new THREE.PlaneGeometry(hw * 2, hd * 2);
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position!;
+  const uv = geo.attributes.uv!;
+  for (let i = 0; i < pos.count; i++) uv.setXY(i, (pos.getX(i) + x) / 8, (pos.getZ(i) + z) / 8);
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, z);
+  m.receiveShadow = true;
+  world.add(m);
+};
+/** Material de cada tipo de piso. */
+function floorMat(k: GroundKind): THREE.Material {
   asphaltMat ??= new THREE.MeshStandardMaterial({ color: 0xffffff, map: asphaltTexture(8, 8), roughness: 0.95 });
-  const plane = (x: number, z: number, hw: number, hd: number, y: number, mat: THREE.Material) => {
-    const geo = new THREE.PlaneGeometry(hw * 2, hd * 2);
-    geo.rotateX(-Math.PI / 2);
-    const pos = geo.attributes.position!;
-    const uv = geo.attributes.uv!;
-    for (let i = 0; i < pos.count; i++) uv.setXY(i, (pos.getX(i) + x) / 8, (pos.getZ(i) + z) / 8);
-    const m = new THREE.Mesh(geo, mat);
-    m.position.set(x, y, z);
-    m.receiveShadow = true;
-    world.add(m);
-  };
-  // Mar e areia por baixo de tudo (até o horizonte).
-  plane(0, map.halfD + 150, map.halfW + 200, 150, -0.02, std(0x0b2236, 0.25, 0.3));
-  plane(0, -map.halfD - 60, map.halfW + 200, 60, -0.01, std(0x3a3d42, 0.95, 0));
   calcadaMat ??= new THREE.MeshStandardMaterial({ color: 0xffffff, map: pavingTexture(), roughness: 0.95 });
   concretoMat ??= new THREE.MeshStandardMaterial({ color: 0xffffff, map: slabTexture(), roughness: 0.95 });
-  const matFor = (k: GroundKind) => (k === 'asfalto' ? asphaltMat! : k === 'calcada' ? calcadaMat! : k === 'concreto' ? concretoMat! : std(GROUND_COLORS[k], k === 'agua' ? 0.2 : 0.95, k === 'agua' ? 0.3 : 0));
-  // Cada piso um pouco acima do anterior: a ordem da lista resolve a sobreposição.
-  map.ground!.forEach((r, i) => plane(r.x, r.z, r.hw, r.hd, 0.002 + i * 0.0004, matFor(r.kind)));
+  pracaMat ??= new THREE.MeshStandardMaterial({ color: 0xf0dcbc, map: calcadaMat.map, roughness: 0.95 });
+  return k === 'praca' ? pracaMat! : k === 'asfalto' || k === 'patio' ? asphaltMat! : k === 'calcada' ? calcadaMat! : k === 'concreto' ? concretoMat! : std(GROUND_COLORS[k], k === 'agua' ? 0.2 : 0.95, k === 'agua' ? 0.3 : 0);
+}
+
+/** Chão da cidade: pisos em retângulos (UV em metros, então todos dividem a mesma textura) e o mar ao norte. */
+function cityGround(world: THREE.Group, map: GameMap): void {
+  const plane = floorPlane(world);
+  const matFor = floorMat;
+  // Mar e areia por baixo de tudo (até o horizonte).
+  // O mar (shader com onda e espuma) vai até o horizonte; a beira é a do mar do mapa.
+  const mar = map.water?.find((w) => w.z - w.hd >= map.halfD - 0.1);
+  const seaMat = seaMaterial(mar ? mar.z - mar.hd : map.halfD, mar?.raso ?? 6, espigoes(map).map((d) => ({ x: d.x, z: d.z, hw: d.w / 2 - 0.6, hd: d.d / 2 - 0.6 })));
+  plane(0, map.halfD + 150, map.halfW + 200, 150, -0.02, seaMat);
+  plane(0, -map.halfD - 60, map.halfW + 200, 60, -0.02, std(0x3a3d42, 0.95, 0));
+  // Piso por cima de outro sobe um nível (LAYER): a ordem da lista resolve a sobreposição sem piscar de longe.
+  const levels = groundLevels(map.ground!);
+  // A água tem malha própria, com margem redonda: o piso dela não é desenhado.
+  map.ground!.forEach((r, i) => r.kind !== 'agua' && plane(r.x, r.z, r.hw, r.hd, levels[i]! * LAYER, matFor(r.kind)));
   // Água por cima dos pisos: beira rasa mais clara, fundo escuro e a linha de espuma da margem.
-  const top = 0.002 + map.ground!.length * 0.0004;
-  const rasoMat = std(0x3f8cc4, 0.2, 0.3);
-  const foamMat = std(0xeaf6ff, 0.6, 0);
+  const top = (Math.max(0, ...levels) + 1) * LAYER;
+  groundTop = top + 3 * LAYER;
+  if (mar) plane(mar.x, mar.z, mar.hw, mar.hd, top, seaMat);
+  // Lagoas: os retângulos que se cruzam viram uma água só, com uma margem em volta de todos.
+  const lagoas: NonNullable<GameMap['water']>[] = [];
   for (const w of map.water ?? []) {
-    const sea = w.z - w.hd >= map.halfD - 0.1;
-    plane(w.x, w.z, w.hw, w.hd, top + 0.001, rasoMat);
-    plane(w.x, w.z, w.hw - w.raso, w.hd - w.raso, top + 0.002, sea ? std(0x0b2236, 0.25, 0.3) : matFor('agua'));
-    const f = 0.35;
-    plane(w.x, w.z - w.hd + f, w.hw, f, top + 0.003, foamMat);
-    if (!sea) {
-      plane(w.x, w.z + w.hd - f, w.hw, f, top + 0.003, foamMat);
-      for (const sx of [-1, 1]) plane(w.x + sx * (w.hw - f), w.z, f, w.hd, top + 0.003, foamMat);
-    }
+    if (w === mar) continue;
+    const g = lagoas.find((l) => l.some((o) => Math.abs(w.x - o.x) < w.hw + o.hw && Math.abs(w.z - o.z) < w.hd + o.hd));
+    if (g) g.push(w);
+    else lagoas.push([w]);
+  }
+  for (const l of lagoas) {
+    const x0 = Math.min(...l.map((w) => w.x - w.hw));
+    const x1 = Math.max(...l.map((w) => w.x + w.hw));
+    const z0 = Math.min(...l.map((w) => w.z - w.hd));
+    const z1 = Math.max(...l.map((w) => w.z + w.hd));
+    plane((x0 + x1) / 2, (z0 + z1) / 2, (x1 - x0) / 2, (z1 - z0) / 2, top, lagoaMaterial(l, l[0]!.raso));
   }
   const roads = map.ground!.filter((r) => r.kind === 'asfalto');
   curbs(world, roads);
   roadMarkings(world, roads);
   drains(world, roads);
+  // Vagas pintadas dos estacionamentos: uma linha de cada lado de cada vaga.
+  const lados = new Map(map.spots.flatMap((s) => [-1.6, 1.6].map((dx): [string, [number, number, number, number]] => [`${(s.x + dx).toFixed(1)}|${s.z}`, [s.x + dx, s.z, 0.12, 6]])));
+  flatInstances(world, [...lados.values()], std(0xe4e2da, 0.8, 0), groundTop);
   poleWires(world, map.circles.filter((c) => c.kind === 'poste'));
 }
 let calcadaMat: THREE.MeshStandardMaterial | null = null;
+/** Praça: a mesma pedra da calçada, em tom de areia. */
+let pracaMat: THREE.MeshStandardMaterial | null = null;
+
+/** Folga entre camadas do chão (m): com o near em 0,2 m, não pisca nem do helicóptero (~100 m). */
+export const LAYER = 0.02;
+/** Altura das pinturas no chão (faixas, bueiros, escudos): acima de todo piso e da água. */
+let groundTop = 3 * LAYER;
+
+/** Nível de cada piso: 0 sem nada embaixo; senão 1 + o maior nível dos anteriores que ele cobre. */
+export function groundLevels(rects: readonly { x: number; z: number; hw: number; hd: number }[]): number[] {
+  const out: number[] = [];
+  rects.forEach((r, i) => {
+    let lv = 0;
+    for (let j = 0; j < i; j++) {
+      const o = rects[j]!;
+      if (Math.abs(r.x - o.x) < r.hw + o.hw - 1e-3 && Math.abs(r.z - o.z) < r.hd + o.hd - 1e-3) lv = Math.max(lv, out[j]! + 1);
+    }
+    out.push(lv);
+  });
+  return out;
+}
 let concretoMat: THREE.MeshStandardMaterial | null = null;
 
 type Road = { x: number; z: number; hw: number; hd: number };
@@ -304,8 +421,7 @@ function flatInstances(world: THREE.Group, rects: [number, number, number, numbe
 }
 
 /**
- * Pintura das vias: avenida com faixa dupla amarela no meio e faixas brancas tracejadas entre as pistas;
- * rua com tracejado amarelo no meio e linha de parada antes de cada esquina.
+ * Pintura das vias: tracejado amarelo no meio e linha de parada antes da faixa de pedestre de cada esquina.
  */
 function roadMarkings(world: THREE.Group, roads: Road[]): void {
   const white: [number, number, number, number][] = [];
@@ -314,25 +430,19 @@ function roadMarkings(world: THREE.Group, roads: Road[]): void {
     for (let s = a + 1; s + on <= b - 1; s += on + off) put(s + on / 2, on);
   };
   for (const r of roads) {
-    if (alongX(r)) {
-      for (const [a, b] of roadSpans(r, roads, 0.5)) {
-        const c = (a + b) / 2;
-        const len = b - a;
-        if (len < 2) continue;
-        for (const dz of [-0.16, 0.16]) yellow.push([c, r.z + dz, len, 0.12]);
-        for (const dz of [-r.hd / 2, r.hd / 2]) dashes(a, b, 3, 4, (x, l) => white.push([x, r.z + dz, l, 0.12]));
-      }
-    } else {
-      for (const [a, b] of roadSpans(r, roads, 3.5)) {
-        if (b - a < 4) continue;
-        dashes(a, b, 2.5, 3.5, (z, l) => yellow.push([r.x, z, 0.12, l]));
-        // Linha de parada de cada mão, na pista da direita de quem chega na esquina.
-        white.push([r.x + r.hw / 2, b - 0.3, r.hw - 0.4, 0.4], [r.x - r.hw / 2, a + 0.3, r.hw - 0.4, 0.4]);
-      }
+    const x = alongX(r);
+    for (const [a, b] of roadSpans(r, roads, 3.9)) {
+      if (b - a < 4) continue;
+      dashes(a, b, 2.5, 3.5, (c, l) => yellow.push(x ? [c, r.z, l, 0.14] : [r.x, c, 0.14, l]));
+      // Linha de parada de cada mão, na pista da direita de quem chega na esquina (olhando para +z, a direita é -x).
+      const meia = (x ? r.hd : r.hw) / 2;
+      const l = meia * 2 - 0.4;
+      if (x) white.push([b - 0.3, r.z + meia, 0.4, l], [a + 0.3, r.z - meia, 0.4, l]);
+      else white.push([r.x - meia, b - 0.3, l, 0.4], [r.x + meia, a + 0.3, l, 0.4]);
     }
   }
-  flatInstances(world, white, std(0xe4e2da, 0.8, 0), 0.03);
-  flatInstances(world, yellow, std(0xe8b923, 0.8, 0), 0.03);
+  flatInstances(world, white, std(0xe4e2da, 0.8, 0), groundTop);
+  flatInstances(world, yellow, std(0xe8b923, 0.8, 0), groundTop);
 }
 
 /** Bocas de lobo junto do meio-fio e tampas de esgoto no meio da pista. */
@@ -354,8 +464,8 @@ function drains(world: THREE.Group, roads: Road[]): void {
     }
   const grateMat = new THREE.MeshStandardMaterial({ map: grateTexture(), roughness: 0.6, metalness: 0.4 });
   const holeMat = new THREE.MeshStandardMaterial({ map: manholeTexture(), transparent: true, roughness: 0.6, metalness: 0.4 });
-  flatInstances(world, grate, grateMat, 0.025);
-  flatInstances(world, hole, holeMat, 0.026);
+  flatInstances(world, grate, grateMat, groundTop);
+  flatInstances(world, hole, holeMat, groundTop + LAYER);
 }
 
 /** Fios de poste a poste (três, com barriga), nos postes da mesma calçada. */
@@ -389,14 +499,15 @@ function poleWires(world: THREE.Group, poles: { x: number; z: number }[]): void 
 function pavingTexture(): THREE.CanvasTexture {
   const rng = { seed: 0x51de };
   const r = () => nextRandom(rng);
-  const tex = canvasTexture(256, 256, (g) => {
-    g.fillStyle = '#6f6b66';
+  const tex = canvasTexture(1024, 1024, (g) => {
+    g.scale(4, 4);
+    g.fillStyle = '#7d7871';
     g.fillRect(0, 0, 256, 256);
     for (let y = 0; y < 16; y++)
       for (let x = 0; x < 16; x++) {
-        const v = 128 + Math.floor(r() * 22) - (r() < 0.06 ? 30 : 0);
+        const v = 158 + Math.floor(r() * 30) - (r() < 0.07 ? 34 : 0);
         g.fillStyle = `rgb(${v},${v - 4},${v - 10})`;
-        g.fillRect(x * 16 + 1, y * 16 + 1, 14, 14);
+        g.fillRect(x * 16 + 0.4, y * 16 + 0.4, 15.2, 15.2);
         if (r() < 0.08) {
           g.strokeStyle = 'rgba(40,38,36,0.6)';
           g.lineWidth = 1;
@@ -430,12 +541,13 @@ function pavingTexture(): THREE.CanvasTexture {
 function slabTexture(): THREE.CanvasTexture {
   const rng = { seed: 0xc0c0 };
   const r = () => nextRandom(rng);
-  const tex = canvasTexture(256, 256, (g) => {
+  const tex = canvasTexture(1024, 1024, (g) => {
+    g.scale(4, 4);
     g.fillStyle = '#5b5e63';
     g.fillRect(0, 0, 256, 256);
     for (let y = 0; y < 4; y++)
       for (let x = 0; x < 4; x++) {
-        const v = 88 + Math.floor(r() * 14);
+        const v = 108 + Math.floor(r() * 18);
         g.fillStyle = `rgb(${v},${v + 2},${v + 6})`;
         g.fillRect(x * 64 + 1, y * 64 + 1, 62, 62);
       }
@@ -506,7 +618,13 @@ function curbs(world: THREE.Group, roads: { x: number; z: number; hw: number; hd
   const CW = 0.3;
   const CH = 0.14;
   const mat = std(0xdcd8cf, 0.9, 0);
-  const put = (x: number, z: number, w: number, d: number) => {
+  // Sarjeta: faixa escura no asfalto, colada no meio-fio.
+  const sarjeta = std(0x3f4147, 0.95, 0);
+  const put = (x: number, z: number, w: number, d: number, inX: number, inZ: number) => {
+    const s = new THREE.Mesh(new THREE.PlaneGeometry(w > d ? w : 0.35, w > d ? 0.35 : d).rotateX(-Math.PI / 2), sarjeta);
+    s.position.set(x + inX * (CW / 2 + 0.17), groundTop - LAYER / 2, z + inZ * (CW / 2 + 0.17));
+    s.receiveShadow = true;
+    world.add(s);
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, CH, d), mat);
     m.position.set(x, CH / 2, z);
     m.receiveShadow = true;
@@ -516,10 +634,10 @@ function curbs(world: THREE.Group, roads: { x: number; z: number; hw: number; hd
     for (const s of [-1, 1]) {
       const z = r.z + s * (r.hd + CW / 2);
       const cutX = roads.filter((o) => o !== r && Math.abs(z - o.z) <= o.hd).map((o): [number, number] => [o.x - o.hw, o.x + o.hw]);
-      for (const [a, b] of subtractSpans(r.x - r.hw - CW, r.x + r.hw + CW, cutX)) put((a + b) / 2, z, b - a, CW);
+      for (const [a, b] of subtractSpans(r.x - r.hw - CW, r.x + r.hw + CW, cutX)) put((a + b) / 2, z, b - a, CW, 0, -s);
       const x = r.x + s * (r.hw + CW / 2);
       const cutZ = roads.filter((o) => o !== r && Math.abs(x - o.x) <= o.hw + CW).map((o): [number, number] => [o.z - o.hd - CW, o.z + o.hd + CW]);
-      for (const [a, b] of subtractSpans(r.z - r.hd, r.z + r.hd, cutZ)) put(x, (a + b) / 2, CW, b - a);
+      for (const [a, b] of subtractSpans(r.z - r.hd, r.z + r.hd, cutZ)) put(x, (a + b) / 2, CW, b - a, -s, 0);
     }
 }
 
@@ -539,27 +657,70 @@ function decorPiece(d: Decor): THREE.Group {
   };
   switch (d.kind) {
     case 'arvore':
-      // Canteiro de terra em volta do tronco, com a borda de concreto.
+      // Canteiro de terra em volta do tronco, com a borda de concreto; a árvore entra depois (addArvores).
       add(new THREE.BoxGeometry(1.3, 0.12, 1.3), std(0xa8a49c, 0.9, 0), 0.06, false);
       add(new THREE.PlaneGeometry(1.05, 1.05).rotateX(-Math.PI / 2), std(0x4a3a28, 1, 0), 0.125, false);
-      add(new THREE.CylinderGeometry(0.18, 0.25, d.h * 0.45, 8), std(TRUNK, 0.9, 0), d.h * 0.225);
-      add(mergeVertices(new THREE.IcosahedronGeometry(d.w * 0.55, 1)), std(0x2e5a2c, 0.9, 0), d.h * 0.65);
       break;
     case 'cobertura':
     case 'toldo':
       add(new THREE.BoxGeometry(d.w, 0.35, d.d), std(d.color ?? '#aaaaaa', 0.6, 0.2), d.h);
       break;
+    case 'campinho': {
+      // Grama em faixas, linhas brancas e a bola no meio; as traves são caixas do mapa.
+      const flat = (w: number, dd: number, mat: THREE.Material, x: number, y: number, z = 0) => {
+        const m = add(new THREE.PlaneGeometry(w, dd).rotateX(-Math.PI / 2), mat, y, false);
+        m.position.x = x;
+        m.position.z = z;
+      };
+      const y = d.h ? d.h + LAYER : groundTop;
+      const n = Math.round(d.w / 3);
+      for (let i = 0; i < n; i++) flat(d.w / n, d.d, std(i % 2 ? 0x4f9a3f : 0x468c38, 1, 0), -d.w / 2 + ((i + 0.5) * d.w) / n, y);
+      const cal = std(0xf4f4ee, 1, 0);
+      const [w, dd, ly] = [d.w - 1, d.d - 1, y + LAYER];
+      for (const sz of [-1, 1]) flat(w, 0.1, cal, 0, ly, (sz * dd) / 2);
+      for (const x of [-w / 2, 0, w / 2]) flat(0.1, dd, cal, x, ly);
+      for (const sx of [-1, 1]) {
+        flat(0.1, 7, cal, sx * (w / 2 - 3), ly);
+        for (const sz of [-3.5, 3.5]) flat(3, 0.1, cal, sx * (w / 2 - 1.5), ly, sz);
+      }
+      add(new THREE.RingGeometry(1.9, 2, 32).rotateX(-Math.PI / 2), cal, ly, false);
+      add(new THREE.IcosahedronGeometry(0.16, 2), std(0xffffff, 0.6, 0), y + 0.16);
+      break;
+    }
+    case 'espigao':
+      break; // modelo do Tripo (addModelo)
+    case 'barraca-praia':
+      g.add(barracaPraia(d));
+      break;
     case 'guarda-sol':
       add(new THREE.CylinderGeometry(0.04, 0.04, d.h, 6), std(0xdddddd, 0.6, 0.2), d.h / 2, false);
       add(new THREE.ConeGeometry(d.w / 2, 0.6, 10, 1, true), std(d.color ?? '#e94f37', 0.8, 0), d.h);
+      // Na areia (os da barraca não têm giro): duas cadeiras de praia e uma canga.
+      if (d.rot !== undefined) {
+        const lona = std(d.color ?? '#e94f37', 0.9, 0);
+        for (const s of [-1, 1]) {
+          add(new THREE.BoxGeometry(0.55, 0.05, 0.7), lona, 0.28, false).position.set(s * 0.45, 0.28, 0.35);
+          const costas = add(new THREE.BoxGeometry(0.55, 0.05, 0.65), lona, 0.5, false);
+          costas.position.set(s * 0.45, 0.5, -0.1);
+          costas.rotation.x = -1.1;
+        }
+        const canga = ['#f6c445', '#e76f51', '#2a9d8f', '#ffffff', '#8ac926'][Math.abs(Math.round(d.x * 7)) % 5]!;
+        add(new THREE.BoxGeometry(1, 0.02, 1.8), std(canga, 0.95, 0), 0.02, false).position.set(1.5, 0.02, -0.6);
+      }
       break;
     case 'pier':
-      add(new THREE.BoxGeometry(d.w, 0.2, d.d), std(d.color ?? '#8d6e63', 0.9, 0), d.h - 0.1);
+      // Estrado escuro e tábuas por cima, com fresta e tom variado.
+      add(new THREE.BoxGeometry(d.w - 0.1, 0.16, d.d - 0.1), std(darker(d.color ?? '#8d6e63', 0.4).getHex(), 0.9, 0), d.h - 0.12);
+      for (let i = 0, n = Math.round(d.d / 0.45); i < n; i++) {
+        const tom = [1, 0.86, 1.1, 0.93, 0.8][(i * 7) % 5]!;
+        const sobra = ((i * 5) % 3) * 0.05; // pontas desencontradas
+        add(new THREE.BoxGeometry(d.w + sobra, 0.07, d.d / n - 0.05), std(darker(d.color ?? '#8d6e63', tom).getHex(), 0.9, 0), d.h - 0.035, false).position.z = -d.d / 2 + ((i + 0.5) * d.d) / n;
+      }
       for (let z = -d.d / 2 + 1; z < d.d / 2; z += 3) for (const x of [-d.w / 2 + 0.3, d.w / 2 - 0.3]) add(new THREE.CylinderGeometry(0.15, 0.15, 1.6, 6), std(TRUNK, 0.9, 0), d.h - 0.9).position.set(x, d.h - 0.9, z);
       break;
     case 'faixa-pedestre':
       for (let x = -d.w / 2 + 0.5; x < d.w / 2; x += 1) {
-        const s = add(new THREE.PlaneGeometry(0.5, d.d).rotateX(-Math.PI / 2), std(0xd9d9d9, 0.9, 0), 0.03, false);
+        const s = add(new THREE.PlaneGeometry(0.5, d.d).rotateX(-Math.PI / 2), std(0xd9d9d9, 0.9, 0), groundTop + LAYER, false);
         s.position.x = x;
       }
       break;
@@ -570,7 +731,7 @@ function decorPiece(d: Decor): THREE.Group {
 }
 
 /** Lado (m) dos pedaços do cenário fundido: cada pedaço tem a própria esfera, e o culling descarta os de fora. */
-const CHUNK = 50;
+const CHUNK = 150;
 
 /**
  * Funde as malhas paradas de `world` por material (e por flags de sombra), em pedaços de CHUNK m, e põe o
@@ -609,7 +770,8 @@ const LIGHT_VC = new THREE.MeshBasicMaterial({ vertexColors: true });
 
 /** Tipo de superfície de um material de cor chapada (`std` ou luz), ou null se tem textura/transparência própria. */
 function flatClass(m: THREE.Material, auto: boolean): keyof typeof FLAT_VC | 'light' | null {
-  if (m.transparent) return null;
+  // Transparente, dos dois lados ou com vento: fica com o material dele.
+  if (m.transparent || m.side !== THREE.FrontSide || m.userData.wind) return null;
   if (m instanceof THREE.MeshBasicMaterial) return !m.map && !m.vertexColors ? 'light' : null;
   if (!(m instanceof THREE.MeshStandardMaterial) || m.map || m.emissiveMap) return null;
   if (m.emissive.getHex() !== 0) return null;
@@ -630,10 +792,12 @@ export function mergeMeshes(meshes: THREE.Mesh[], matrixOf: (o: THREE.Mesh) => T
     const src = o.material as THREE.Material;
     const cls = flatClass(src, auto);
     const mat = cls === 'light' ? LIGHT_VC : cls ? FLAT_VC[cls] : src;
-    const g = (o.geometry as THREE.BufferGeometry).clone().applyMatrix4(matrixOf(o));
+    let g = (o.geometry as THREE.BufferGeometry).clone().applyMatrix4(matrixOf(o));
     // Mesmos atributos em todo o balde (o mergeGeometries exige): cor de vértice só onde o material usa.
     for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv', 'color'].includes(k)) g.deleteAttribute(k);
     if (!g.attributes.uv && g.attributes.position) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+    // O mergeGeometries exige todas indexadas: a que vier sem índice ganha um.
+    if (!g.index) g = mergeVertices(g);
     if (mat.vertexColors) {
       const n = g.attributes.position!.count;
       const base = cls ? (src as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial).color : color.set(0xffffff);
@@ -658,7 +822,7 @@ export function mergeMeshes(meshes: THREE.Mesh[], matrixOf: (o: THREE.Mesh) => T
   }
   const out: THREE.Mesh[] = [];
   for (const b of buckets.values()) {
-    // Geometrias sem índice ou sem normal ficam de fora (as do three vêm indexadas e com normal).
+    // Geometria sem normal fica de fora (as do three vêm com normal).
     const ok = b.geos.filter((g) => g.index && g.attributes.normal);
     const merged = ok.length ? mergeGeometries(ok) : null;
     for (const g of b.geos) g.dispose();
@@ -682,18 +846,6 @@ function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D)
   return tex;
 }
 
-function skyTexture(): THREE.CanvasTexture {
-  return canvasTexture(4, 256, (g) => {
-    const grad = g.createLinearGradient(0, 0, 0, 256);
-    grad.addColorStop(0, '#04060b');
-    grad.addColorStop(0.55, '#111a2c');
-    grad.addColorStop(0.8, '#2a2a36');
-    grad.addColorStop(1, '#3a3026');
-    g.fillStyle = grad;
-    g.fillRect(0, 0, 4, 256);
-  });
-}
-
 function radialTexture(center: string): THREE.CanvasTexture {
   return canvasTexture(128, 128, (g) => {
     const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
@@ -704,33 +856,43 @@ function radialTexture(center: string): THREE.CanvasTexture {
   });
 }
 
-/** Asfalto gasto: ruído, manchas de óleo e remendos. Repete a cada 8 m. */
+/** Asfalto gasto: ruído, remendos, manchas de óleo e rachaduras finas. Repete a cada 16 m. */
 function asphaltTexture(w: number, d: number): THREE.CanvasTexture {
   const rng = { seed: 0x2f6b3b };
-  const tex = canvasTexture(256, 256, (g) => {
-    g.fillStyle = '#2c2f35';
+  const tex = canvasTexture(1024, 1024, (g) => {
+    // Desenhado em 256 unidades (16 m), com 4 pixels por unidade.
+    g.scale(4, 4);
+    // Cinza médio (não preto): com o ACES o asfalto escuro virava piche e o lutador sumia nele.
+    g.fillStyle = '#5a5d64';
     g.fillRect(0, 0, 256, 256);
-    for (let i = 0; i < 9000; i++) {
-      const v = 30 + Math.floor(nextRandom(rng) * 40);
-      g.fillStyle = `rgb(${v},${v + 2},${v + 6})`;
-      g.fillRect(nextRandom(rng) * 256, nextRandom(rng) * 256, 1.5, 1.5);
+    // Remendos: retângulos de asfalto mais novo ou mais velho, com a emenda escura.
+    for (let i = 0; i < 3; i++) {
+      const [x, y, w2, h2] = [nextRandom(rng) * 200, nextRandom(rng) * 200, 22 + nextRandom(rng) * 50, 14 + nextRandom(rng) * 30];
+      g.fillStyle = nextRandom(rng) < 0.5 ? 'rgba(50,52,58,0.3)' : 'rgba(125,128,134,0.16)';
+      g.fillRect(x, y, w2, h2);
+      g.strokeStyle = 'rgba(30,31,35,0.35)';
+      g.lineWidth = 0.6;
+      g.strokeRect(x, y, w2, h2);
     }
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 26000; i++) {
+      const v = 68 + Math.floor(nextRandom(rng) * 50);
+      g.fillStyle = `rgb(${v},${v + 2},${v + 6})`;
+      g.fillRect(nextRandom(rng) * 256, nextRandom(rng) * 256, 0.5, 0.5);
+    }
+    for (let i = 0; i < 6; i++) {
       const x = nextRandom(rng) * 256;
       const y = nextRandom(rng) * 256;
-      const r = 10 + nextRandom(rng) * 26;
+      const r = 4 + nextRandom(rng) * 14;
       const grad = g.createRadialGradient(x, y, 0, x, y, r);
-      grad.addColorStop(0, 'rgba(10,10,12,0.45)');
+      grad.addColorStop(0, 'rgba(20,20,24,0.3)');
       grad.addColorStop(1, 'rgba(10,10,12,0)');
       g.fillStyle = grad;
       g.fillRect(x - r, y - r, r * 2, r * 2);
     }
-    g.fillStyle = 'rgba(70,72,78,0.35)';
-    g.fillRect(nextRandom(rng) * 200, nextRandom(rng) * 200, 40, 26);
     // Rachaduras seladas com piche (riscos escuros e tortos).
-    g.strokeStyle = 'rgba(12,12,14,0.55)';
-    g.lineWidth = 2;
-    for (let i = 0; i < 4; i++) {
+    g.strokeStyle = 'rgba(28,29,33,0.5)';
+    g.lineWidth = 0.5;
+    for (let i = 0; i < 9; i++) {
       let x = nextRandom(rng) * 256;
       let y = nextRandom(rng) * 256;
       g.beginPath();
@@ -740,7 +902,7 @@ function asphaltTexture(w: number, d: number): THREE.CanvasTexture {
     }
   });
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(w / 8, d / 8);
+  tex.repeat.set(w / 16, d / 16);
   tex.anisotropy = 4;
   return tex;
 }
@@ -778,8 +940,61 @@ function bus(hw: number, hd: number, h: number, color: string): THREE.Group {
 }
 
 
-/** Castelão: oval com base de concreto, fachada de brises metálicos, pilares e a cobertura branca em anel. */
-function castelao(S: GameMap['stadium']): THREE.Group {
+/** Arquibancada cheia: pontinhos nas cores das duas torcidas, uma metade para cada, com corredores. */
+function torcidaTexture(teams: readonly [TeamSide, TeamSide]): THREE.CanvasTexture {
+  return canvasTexture(2048, 256, (c) => {
+    c.fillStyle = '#5c6470';
+    c.fillRect(0, 0, 2048, 256);
+    const rng = { seed: 77 };
+    for (let y = 4; y < 252; y += 9)
+      for (let x = 0; x < 2048; x += 8) {
+        if (x % 128 < 10 || nextRandom(rng) < 0.12) continue;
+        const cores = TORCIDAS[teams[x < 1024 ? 0 : 1]].cores;
+        c.fillStyle = cores[nextRandom(rng) < 0.6 ? 0 : 1];
+        c.fillRect(x, y + 3, 6, 5);
+        c.fillStyle = ['#8d5a3a', '#d9a066', '#f0c8a0'][Math.floor(nextRandom(rng) * 3)]!;
+        c.fillRect(x + 1.5, y, 3, 3);
+      }
+  });
+}
+
+const PELES = [0x6b4226, 0x9c6b3c, 0xd9a066, 0xf0c8a0];
+
+/** Torcedores na fila dos portões, entre a grade e o estádio: só cenário, 3 draw calls (instanciados). */
+function fila(S: GameMap['stadium'], teams: readonly [TeamSide, TeamSide]): THREE.InstancedMesh[] {
+  const N = 260;
+  const camisa = mergeGeometries([at(new THREE.CylinderGeometry(0.24, 0.2, 0.62, 8), 0, 1.13, 0), tube([0.24, 1.36, 0], [0.4, 1.12, 0.02], 0.075, 5), tube([-0.24, 1.36, 0], [-0.4, 1.12, 0.02], 0.075, 5)])!;
+  const pele = mergeGeometries([at(new THREE.SphereGeometry(0.16, 8, 6), 0, 1.62, 0), tube([0.4, 1.12, 0.02], [0.34, 1.6, 0.14], 0.055, 5), tube([-0.4, 1.12, 0.02], [-0.42, 0.85, 0.08], 0.055, 5)])!;
+  const pernas = mergeGeometries([at(new THREE.BoxGeometry(0.16, 0.84, 0.18), 0.1, 0.42, 0), at(new THREE.BoxGeometry(0.16, 0.84, 0.18), -0.1, 0.42, 0)])!;
+  const out = [camisa, pele, pernas].map((g) => new THREE.InstancedMesh(g, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), N));
+  const rng = { seed: 4242 };
+  const r = () => nextRandom(rng);
+  const c = new THREE.Color();
+  const m = new THREE.Matrix4();
+  for (let i = 0; i < N; i++) {
+    const x = (r() * 2 - 1) * S.rx * 0.9;
+    // Da parede do estádio (oval) até um metro atrás da grade norte.
+    const perto = S.rz + 7.2 - S.rz * 1.1 * Math.sqrt(1 - (x / (S.rx * 1.1)) ** 2);
+    const z = -S.rz * 1.1 * Math.sqrt(1 - (x / (S.rx * 1.1)) ** 2) - 0.6 - r() * Math.min(9, Math.max(0.5, perto - 3));
+    const k = 0.94 + r() * 0.16;
+    m.compose(new THREE.Vector3(S.x + x, 0, S.z + z), new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, r() * Math.PI * 2), new THREE.Vector3(k, k, k));
+    const cores = TORCIDAS[teams[x < 0 ? 0 : 1]].cores;
+    for (const o of out) o.setMatrixAt(i, m);
+    out[0]!.setColorAt(i, c.set(cores[r() < 0.6 ? 0 : 1]));
+    out[1]!.setColorAt(i, c.set(PELES[Math.floor(r() * PELES.length)]!));
+    out[2]!.setColorAt(i, c.set(r() < 0.5 ? 0x2c3e60 : 0x23252b));
+  }
+  for (const o of out) o.castShadow = true;
+  return out;
+}
+
+/**
+ * Castelão (pelas fotos da Arena): fachada de placas prateadas, treliças de aço curvas subindo por fora e passando
+ * do teto, cobertura branca larga e o anel de vidro em volta do vão.
+ * Portões e faixas das torcidas no pé da fachada, gramado e arquibancada por dentro. Fechado é só cenário, com a fila do
+ * lado de fora; `aberto` (na cidade) tem o gramado no nível da rua e quatro túneis até ele.
+ */
+function castelao(S: GameMap['stadium'], teams: readonly [TeamSide, TeamSide], aberto: boolean): THREE.Group {
   const g = new THREE.Group();
   g.position.set(S.x, 0, S.z);
   const oval = (m: THREE.Mesh) => {
@@ -788,101 +1003,247 @@ function castelao(S: GameMap['stadium']): THREE.Group {
     return m;
   };
   const baseH = 7;
-  const base = oval(new THREE.Mesh(new THREE.CylinderGeometry(1, 1.02, baseH, 72), std(0x858b93, 0.9, 0)));
-  base.position.y = baseH / 2;
-  base.receiveShadow = true;
-  g.add(base);
-  // Brises: listras verticais de metal claro sobre vidro escuro, abrindo para fora em cima.
-  const briseTex = canvasTexture(64, 64, (c) => {
-    c.fillStyle = '#26303d';
-    c.fillRect(0, 0, 64, 64);
-    c.fillStyle = '#b9c2cc';
-    c.fillRect(0, 0, 26, 64);
-    c.fillStyle = 'rgba(255,255,255,0.25)';
-    c.fillRect(0, 0, 4, 64);
+  // Os quatro trechos de parede entre os túneis: [ângulo inicial, comprimento], a partir do norte.
+  const [vaoNS, vaoLO] = [Math.asin(TUNEL.hw / S.rx), Math.asin(TUNEL.hw / S.rz)];
+  const trechos = [0, 1, 2, 3].map((q): [number, number] => [(q * Math.PI) / 2 + (q % 2 ? vaoLO : vaoNS), Math.PI / 2 - vaoNS - vaoLO]);
+  for (const [a, len] of aberto ? trechos : [[0, Math.PI * 2]]) {
+    const base = oval(new THREE.Mesh(new THREE.CylinderGeometry(1, 1.02, baseH, 72, 1, aberto, a, len), std(0x858b93, 0.9, 0)));
+    base.position.y = baseH / 2;
+    base.receiveShadow = true;
+    g.add(base);
+  }
+  // Placas metálicas em tons de prata, barrigudas: abrem no meio e fecham no teto.
+  const placas = canvasTexture(512, 256, (c) => {
+    const rng = { seed: 31 };
+    for (let y = 0; y < 8; y++)
+      for (let x = 0; x < 16; x++) {
+        const l = 150 + Math.floor(nextRandom(rng) * 52);
+        c.fillStyle = `rgb(${l - 22},${l - 4},${l + 18})`;
+        c.fillRect(x * 32, y * 32, 32, 32);
+        c.fillStyle = 'rgba(40,48,60,0.55)';
+        c.fillRect(x * 32, y * 32, 2, 32);
+        c.fillRect(x * 32, y * 32, 32, 3);
+      }
   });
-  briseTex.wrapS = briseTex.wrapT = THREE.RepeatWrapping;
-  briseTex.repeat.set(140, 1);
+  placas.wrapS = THREE.RepeatWrapping;
+  placas.repeat.set(12, 1);
   const facadeH = S.h - baseH;
-  const facade = oval(new THREE.Mesh(new THREE.CylinderGeometry(1.07, 0.99, facadeH, 96, 1, true), new THREE.MeshStandardMaterial({ map: briseTex, roughness: 0.45, metalness: 0.5 })));
-  facade.position.y = baseH + facadeH / 2;
+  const perfil = [[0.99, 0], [1.045, 0.25], [1.07, 0.55], [1.07, 0.8], [1.05, 1]].map(([r, k]) => new THREE.Vector2(r!, baseH + k! * facadeH));
+  const facade = oval(new THREE.Mesh(new THREE.LatheGeometry(perfil, 96), new THREE.MeshStandardMaterial({ map: placas, roughness: 0.45, metalness: 0.5 })));
   g.add(facade);
   // Faixa de luz entre a base e a fachada (o anel iluminado do Castelão à noite).
   const band = oval(new THREE.Mesh(new THREE.CylinderGeometry(1.025, 1.025, 0.6, 96, 1, true), new THREE.MeshBasicMaterial({ color: 0xbfe3ff })));
   band.position.y = baseH + 0.3;
   g.add(band);
-  // Pilares brancos em volta.
-  const pillarMat = std(0xe9ecef, 0.6);
-  const pillarGeo = new THREE.BoxGeometry(1, S.h + 1.5, 1);
-  for (let i = 0; i < 36; i++) {
-    const a = (i / 36) * Math.PI * 2;
-    const p = new THREE.Mesh(pillarGeo, pillarMat);
-    p.position.set(Math.cos(a) * S.rx * 1.075, (S.h + 1.5) / 2, Math.sin(a) * S.rz * 1.075);
-    p.castShadow = true;
-    g.add(p);
+  // Treliças: dois banzos curvos e o zigue-zague entre eles, do chão até a ponta acima do teto (uma malha, instanciada).
+  const N = 36;
+  const ponta = S.h + 10;
+  const banzo = (pts: [number, number][]) => pts.map(([r, y]): [number, number, number] => [0, y, r]);
+  const fora = banzo([[1.2, 1.5], [3.4, 6], [4.6, 12], [4.8, 18], [4, S.h], [2.8, S.h + 5], [1.6, ponta]]);
+  const dentro = banzo([[1.2, 1.5], [1.6, 6], [2.2, 12], [2.4, 18], [1.8, S.h], [1.5, S.h + 5], [1.6, ponta]]);
+  const barras: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < fora.length - 1; i++) {
+    barras.push(tube(fora[i]!, fora[i + 1]!, 0.16, 4), tube(dentro[i]!, dentro[i + 1]!, 0.16, 4));
+    if (i) barras.push(tube(dentro[i]!, fora[i]!, 0.1, 4), tube(fora[i]!, dentro[i + 1]!, 0.1, 4));
   }
-  // Cobertura: anel branco (vão aberto no meio) com a borda grossa.
-  const roofMat = new THREE.MeshStandardMaterial({ color: 0xf2f4f6, roughness: 0.5, side: THREE.DoubleSide });
-  const roof = new THREE.Mesh(new THREE.RingGeometry(0.62, 1.12, 96), roofMat);
-  roof.scale.set(S.rx, S.rz, 1);
-  roof.rotation.x = -Math.PI / 2;
-  roof.position.y = S.h + 1.5;
-  g.add(roof);
-  const rim = oval(new THREE.Mesh(new THREE.CylinderGeometry(1.12, 1.12, 1.6, 96, 1, true), roofMat));
-  rim.position.y = S.h + 0.7;
-  g.add(rim);
+  const trelica = new THREE.InstancedMesh(mergeGeometries(barras)!, new THREE.MeshStandardMaterial({ color: 0x93a1b3, roughness: 0.5, metalness: 0.2 }), N);
+  const eixo = new THREE.Matrix4();
+  for (let i = 0; i < N; i++) {
+    const a = ((i + (aberto ? 0.5 : 0)) / N) * Math.PI * 2; // aberto: nenhuma na boca do túnel
+    eixo.makeRotationY(Math.atan2(Math.cos(a) / S.rx, Math.sin(a) / S.rz)).setPosition(Math.cos(a) * S.rx * 1.03, 0, Math.sin(a) * S.rz * 1.03);
+    trelica.setMatrixAt(i, eixo);
+  }
+  trelica.castShadow = true;
+  g.add(trelica);
+  // Cobertura: lona branca larga subindo para o meio e o anel de vidro na beira do vão.
+  const anel = (r0: number, y0: number, r1: number, y1: number, mat: THREE.Material) => g.add(oval(new THREE.Mesh(new THREE.LatheGeometry([new THREE.Vector2(r0, y0), new THREE.Vector2(r1, y1)], 96), mat)));
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0xf4f6f8, roughness: 0.5, side: THREE.DoubleSide });
+  anel(1.1, S.h - 0.6, 1.1, S.h + 0.6, roofMat);
+  anel(1.1, S.h + 0.6, 0.74, S.h + 3.4, roofMat);
+  const vidroTex = canvasTexture(128, 64, (c) => {
+    c.fillStyle = '#7d93ab';
+    c.fillRect(0, 0, 128, 64);
+    c.fillStyle = '#a9bccf';
+    for (let x = 0; x < 128; x += 16) c.fillRect(x, 0, 2, 64);
+    for (let y = 0; y < 64; y += 16) c.fillRect(0, y, 128, 2);
+    c.fillStyle = '#e8eef4';
+    c.fillRect(0, 0, 4, 64);
+  });
+  vidroTex.wrapS = THREE.RepeatWrapping;
+  vidroTex.repeat.set(48, 1);
+  anel(0.74, S.h + 3.4, 0.6, S.h + 3.1, new THREE.MeshStandardMaterial({ map: vidroTex, roughness: 0.3, side: THREE.DoubleSide }));
   // Brilho do gramado subindo pelo vão da cobertura.
   const glow = oval(new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.6, 7, 64, 1, true), new THREE.MeshBasicMaterial({ color: 0xfff3d6, transparent: true, opacity: 0.12, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide })));
   glow.position.y = S.h + 5;
   g.add(glow);
+  // Gramado (listras e linhas) e arquibancada cheia, vistos do alto pelo vão da cobertura.
+  const campo = new THREE.Mesh(
+    new THREE.CircleGeometry(1, 64),
+    new THREE.MeshStandardMaterial({
+      roughness: 0.95,
+      map: canvasTexture(512, 512, (c) => {
+        for (let i = 0; i < 16; i++) {
+          c.fillStyle = i % 2 ? '#4f9a3c' : '#5cae46';
+          c.fillRect(i * 32, 0, 32, 512);
+        }
+        c.strokeStyle = '#ffffff';
+        c.lineWidth = 4;
+        c.strokeRect(90, 110, 332, 292);
+        c.strokeRect(90, 186, 46, 140);
+        c.strokeRect(376, 186, 46, 140);
+        c.beginPath();
+        c.moveTo(256, 110);
+        c.lineTo(256, 402);
+        c.ellipse(256, 256, 34, 60, 0, -Math.PI / 2, Math.PI * 1.5);
+        c.stroke();
+      }),
+    }),
+  );
+  campo.rotation.x = -Math.PI / 2;
+  campo.scale.set(S.rx * 0.62, S.rz * 0.62, 1);
+  campo.position.y = baseH + 0.1;
+  const torcida = new THREE.MeshStandardMaterial({ map: torcidaTexture(teams), roughness: 0.95, side: THREE.BackSide });
+  if (aberto) dentroDoCastelao(g, S, trechos, torcida);
+  else {
+    g.add(campo);
+    const arquibancada = oval(new THREE.Mesh(new THREE.CylinderGeometry(0.98, 0.58, facadeH, 72, 1, true, Math.PI), torcida));
+    arquibancada.position.y = baseH + facadeH / 2 + 0.2;
+    g.add(arquibancada);
+  }
+
+  // Pé da fachada sul, entre os pilares: portão, faixa de torcida, portão...
+  const escuro = std(0x14171d, 0.9, 0);
+  const moldura = std(0xf2f4f6, 0.6, 0);
+  const catraca = std(0xe8b923, 0.6, 0);
+  for (let i = 0; i < 15; i++) {
+    const a = Math.PI * (1.5 + (i - 7) / 18) + Math.PI / 36;
+    if (aberto && Math.abs(Math.cos(a) * S.rx) < 8) continue; // a boca do túnel sul
+    const peca = new THREE.Group();
+    peca.position.set(Math.cos(a) * S.rx * 1.02, 0, Math.sin(a) * S.rz * 1.02);
+    peca.rotation.y = Math.atan2(Math.cos(a) / S.rx, Math.sin(a) / S.rz);
+    const parte = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      peca.add(m);
+    };
+    if (i % 2 || aberto) {
+      const t = TORCIDAS[teams[Math.cos(a) < 0 ? 0 : 1]];
+      const faixa = textPlane(5.6, 3.6, [448, 288], (c, W, H) => {
+        stripes(c, W, H, t.cores[0], t.cores[1], 7);
+        c.fillStyle = t.cores[0];
+        c.fillRect(0, H * 0.3, W, H * 0.4);
+        c.fillStyle = inkOn(t.cores[0]);
+        c.font = FONT(84);
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillText(t.nome.toUpperCase(), W / 2, H / 2 + 4, W - 24);
+      });
+      faixa.position.set(0, 4, 0.75);
+      peca.add(faixa);
+    } else {
+      parte(new THREE.BoxGeometry(5, 4.4, 1.2), escuro, 0, 2.2, 0);
+      for (const x of [-2.7, 2.7]) parte(new THREE.BoxGeometry(0.4, 4.6, 1.8), moldura, x, 2.3, 0.1);
+      parte(new THREE.BoxGeometry(6.4, 0.5, 2.8), moldura, 0, 4.8, 0.6);
+      for (const x of [-1.6, 0, 1.6]) parte(new THREE.BoxGeometry(0.25, 1.1, 0.9), catraca, x, 0.55, 0.8);
+      const placa = textPlane(4.6, 0.95, [460, 95], (c, W, H) => {
+        c.fillStyle = '#15324f';
+        c.fillRect(0, 0, W, H);
+        c.fillStyle = '#ffffff';
+        c.font = FONT(74);
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillText(`PORTÃO ${i / 2 + 1}`, W / 2, H / 2 + 4);
+      });
+      placa.position.set(0, 5.6, 0.9);
+      peca.add(placa);
+    }
+    g.add(peca);
+  }
+  if (!aberto) for (const o of fila({ ...S, x: 0, z: 0 }, teams)) g.add(o);
   // Letreiro na fachada sul (virada para a avenida).
   const sign = textPlane(34, 4.2, [1024, 128], (c, W, H) => {
     c.clearRect(0, 0, W, H);
     c.fillStyle = '#ffffff';
-    c.font = '900 104px Inter, Arial, sans-serif';
+    c.font = '900 92px Inter, Arial, sans-serif';
     c.textAlign = 'center';
     c.textBaseline = 'middle';
     c.fillText('ARENA CASTELÃO', W / 2, H / 2 + 6);
   }, true);
   sign.rotation.y = Math.PI;
-  sign.position.set(0, baseH + facadeH * 0.55, -S.rz * 1.085);
+  sign.position.set(0, baseH + facadeH * 0.6, -(S.rz * 1.03 + 5.2)); // por fora das treliças
   g.add(sign);
-  // Torres de refletor sobre a cobertura.
+  // Refletores na beira do vão, virados para o campo.
   const head = new THREE.MeshBasicMaterial({ color: 0xfff8e0 });
   for (let i = 0; i < 4; i++) {
     const a = Math.PI * (0.25 + i * 0.5);
-    const x = Math.cos(a) * S.rx * 0.8;
-    const z = Math.sin(a) * S.rz * 0.8;
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.6, 9, 8), std(0x8a9099));
-    mast.position.set(x, S.h + 4.5, z);
-    g.add(mast);
-    const lamp = new THREE.Mesh(new THREE.BoxGeometry(6, 3, 0.6), head);
-    lamp.position.set(x, S.h + 9, z);
-    lamp.lookAt(0, S.h + 9, 0);
+    const lamp = new THREE.Mesh(new THREE.BoxGeometry(9, 1, 0.6), head);
+    lamp.position.set(Math.cos(a) * S.rx * 0.62, S.h + 4, Math.sin(a) * S.rz * 0.62);
+    lamp.lookAt(0, S.h + 4, 0);
     g.add(lamp);
   }
   return g;
 }
 
-/** Quiosque de ambulante: caixa clara, balcão e toldo na cor da barraca. */
-function quiosque(b: { hw: number; hd: number; h: number; color: string; z: number }): THREE.Group {
-  const g = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.BoxGeometry(b.hw * 1.8, 2.1, b.hd * 1.8), std(0xefe9dc, 0.8, 0));
-  body.position.y = 1.05;
-  body.castShadow = true;
-  body.receiveShadow = true;
-  const accent = std(b.color, 0.7, 0);
-  const counter = new THREE.Mesh(new THREE.BoxGeometry(b.hw * 2, 0.22, b.hd * 2), accent);
-  counter.position.y = 1.05;
-  const awning = new THREE.Mesh(new THREE.BoxGeometry(b.hw * 2 + 0.6, 0.12, b.hd * 2 + 1), accent);
-  awning.position.y = b.h - 0.1;
-  // Toldo caindo para o lado da avenida.
-  awning.rotation.x = b.z > 0 ? 0.12 : -0.12;
-  awning.castShadow = true;
-  const lamp = new THREE.Mesh(new THREE.BoxGeometry(b.hw * 1.4, 0.06, 0.06), LAMP_MAT);
-  lamp.position.set(0, b.h - 0.35, b.z > 0 ? -b.hd : b.hd);
-  g.add(body, counter, awning, lamp);
-  return g;
+/** Castelão por dentro: gramado no chão, mureta, arquibancada inteira da beira do campo ao teto e os quatro túneis. */
+function dentroDoCastelao(g: THREE.Group, S: GameMap['stadium'], trechos: [number, number][], torcida: THREE.Material): void {
+  const grama = new THREE.Mesh(new THREE.CircleGeometry(1, 64).rotateX(-Math.PI / 2), std(0x3f7f33, 1, 0));
+  grama.scale.set(S.rx * 0.64, 1, S.rz * 0.64);
+  grama.position.y = groundTop - LAYER;
+  grama.receiveShadow = true;
+  g.add(grama);
+  // A arquibancada é um cone só, cortado na altura dos túneis: embaixo em quatro trechos, em cima a volta inteira.
+  const [pe, corte, topo] = [1.2, TUNEL.h + 0.5, S.h - 1];
+  const raio = (y: number) => GRAMADO + ((0.98 - GRAMADO) * (y - pe)) / (topo - pe);
+  const fatia = (y0: number, y1: number, r0: number, r1: number, a: number, len: number, mat: THREE.Material) => {
+    const geo = new THREE.CylinderGeometry(r1, r0, y1 - y0, Math.ceil((len / (Math.PI * 2)) * 96), 1, true, a, len);
+    // Textura contínua entre as fatias: u pelo ângulo na volta toda, v pela altura.
+    const uv = geo.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, (a + uv.getX(i) * len) / (Math.PI * 2), (y0 + uv.getY(i) * (y1 - y0) - pe) / (topo - pe));
+    const m = new THREE.Mesh(geo, mat);
+    m.scale.set(S.rx, 1, S.rz);
+    m.position.y = (y0 + y1) / 2;
+    m.receiveShadow = true;
+    g.add(m);
+  };
+  const mureta = new THREE.MeshStandardMaterial({ color: 0x15324f, roughness: 0.8, side: THREE.BackSide });
+  for (const [a, len] of trechos) {
+    fatia(0, pe, GRAMADO, GRAMADO, a, len, mureta);
+    fatia(pe, corte, GRAMADO, raio(corte), a, len, torcida);
+  }
+  fatia(corte, topo, raio(corte), 0.98, 0, Math.PI * 2, torcida);
+  // Túneis: duas paredes, o teto e a placa do portão na boca de fora.
+  const parede = std(0x9aa1aa, 0.9, 0);
+  const moldura = std(0xf2f4f6, 0.6, 0);
+  ['PORTÃO NORTE', 'PORTÃO OESTE', 'PORTÃO SUL', 'PORTÃO LESTE'].forEach((nome, i) => {
+    const R = i % 2 ? S.rx : S.rz;
+    const t = new THREE.Group();
+    t.rotation.y = (i * Math.PI) / 2; // +z do grupo aponta para fora
+    const bloco = (w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      m.position.set(x, y, z);
+      m.castShadow = m.receiveShadow = true;
+      t.add(m);
+    };
+    const [z0, z1] = [R * GRAMADO, R * 1.04];
+    for (const s of [-1, 1]) {
+      bloco(0.4, TUNEL.h, z1 - z0, s * (TUNEL.hw + 0.2), TUNEL.h / 2, (z0 + z1) / 2, parede);
+      bloco(0.8, TUNEL.h + 2, 1.2, s * (TUNEL.hw + 0.4), TUNEL.h / 2 + 1, z1, moldura);
+    }
+    const dentro = R * raio(corte) - 0.6;
+    bloco(TUNEL.hw * 2 + 0.8, 7.2 - TUNEL.h, z1 - dentro, 0, (7.2 + TUNEL.h) / 2, (z1 + dentro) / 2, parede);
+    const placa = textPlane(8, 1.5, [512, 96], (c, W, H) => {
+      c.fillStyle = '#15324f';
+      c.fillRect(0, 0, W, H);
+      c.fillStyle = '#ffffff';
+      c.font = FONT(64);
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText(nome, W / 2, H / 2 + 4);
+    });
+    placa.position.set(0, (7.2 + TUNEL.h) / 2, z1 + 0.65);
+    t.add(placa);
+    g.add(t);
+  });
 }
 
 /** Grade de contenção da fila: dois tubos e a tela entre eles. */
@@ -906,27 +1267,64 @@ function barreira(b: { hw: number; hd: number; h: number; color: string }): THRE
 }
 
 const TRUNK_MAT = new THREE.MeshStandardMaterial({ color: 0x7a5c3e, roughness: 0.95 });
-const FROND_MAT = new THREE.MeshStandardMaterial({ color: 0x2f7a35, roughness: 0.8, side: THREE.DoubleSide });
-const TRUNK_GEO = new THREE.CylinderGeometry(0.15, 0.24, 7, 7).translate(0, 3.5, 0);
-const FROND_GEO = new THREE.PlaneGeometry(0.7, 3.2).translate(0, 1.6, 0);
+const FROND_MAT = leafMaterial(0x2f7a35, THREE.DoubleSide);
+const COCO_MAT = new THREE.MeshStandardMaterial({ color: 0x6d8a2e, roughness: 0.8 });
+/** Tronco em 6 gomos, cada um mais largo embaixo, numa curva suave para +x. */
+const PALM_BEND = (y: number) => 0.9 * (y / 7) ** 2;
+const TRUNK_GEO = mergeGeometries(
+  Array.from({ length: 6 }, (_, i) => {
+    const [y0, y1] = [(i * 7) / 6, ((i + 1) * 7) / 6];
+    const r = 0.25 - i * 0.018;
+    const geo = new THREE.CylinderGeometry(r * 0.86, r * 1.08, y1 - y0 + 0.04, 8);
+    return geo.applyMatrix4(new THREE.Matrix4().makeShear(0, 0, (PALM_BEND(y1) - PALM_BEND(y0)) / (y1 - y0), 0, 0, 0)).translate((PALM_BEND(y0) + PALM_BEND(y1)) / 2, (y0 + y1) / 2, 0);
+  }),
+)!;
+/** Folha do coqueiro: nervura em arco que sobe e cai, com folíolos pontudos pendurados dos dois lados. */
+const FROND_GEO = (() => {
+  const pos: number[] = [];
+  const spine = (t: number): [number, number] => [3.3 * t * (1 - 0.18 * t), 0.75 * t - 2.1 * t * t]; // (para fora, altura)
+  const N = 11;
+  for (let i = 0; i < N; i++) {
+    const [z0, y0] = spine(i / N);
+    const [z1, y1] = spine((i + 1) / N);
+    const len = 0.95 * Math.sin(Math.PI * (0.16 + 0.8 * (i / N)));
+    const [zt, yt] = [z1 + len * 0.45, y1 - len * 0.5];
+    for (const s of [1, -1]) {
+      const tri = [[0, y0, z0], [s * len * 0.8, yt, zt], [0, y1, z1]];
+      pos.push(...(s > 0 ? tri : tri.reverse()).flat());
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((pos.length / 3) * 2), 2));
+  geo.computeVertexNormals();
+  return mergeVertices(geo);
+})();
 
-/** Coqueiro: tronco levemente torto e folhas caindo em volta. */
+/** Coqueiro: tronco curvo em gomos, folhas em arco e cocos. */
 function coqueiro(x: number, z: number, r: number): THREE.Group {
   const g = new THREE.Group();
   g.position.set(x, 0, z);
   const trunk = new THREE.Mesh(TRUNK_GEO, TRUNK_MAT);
-  trunk.rotation.z = (r - 0.5) * 0.18;
   trunk.castShadow = true;
   g.add(trunk);
-  const top = new THREE.Vector3(0, 7, 0).applyEuler(trunk.rotation);
-  for (let i = 0; i < 7; i++) {
+  const top = new THREE.Vector3(PALM_BEND(7), 6.95, 0);
+  for (let i = 0; i < 11; i++) {
     const f = new THREE.Mesh(FROND_GEO, FROND_MAT);
     f.position.copy(top);
-    f.rotation.set(0, (i / 7) * Math.PI * 2 + r * 3, 0, 'YXZ');
-    f.rotateX(1.15 + ((i * 37) % 5) * 0.08);
+    // Uma sim, uma não: as de cima mais em pé, as de baixo mais caídas.
+    f.rotation.set(i % 2 ? -0.42 : 0.12, (i / 11) * Math.PI * 2, 0, 'YXZ');
+    f.scale.setScalar(0.92 + ((i * 37) % 5) * 0.05);
     f.castShadow = true;
     g.add(f);
   }
+  for (let i = 0; i < 4; i++) {
+    const coco = new THREE.Mesh(new THREE.IcosahedronGeometry(0.17, 1), COCO_MAT);
+    coco.position.set(top.x + Math.cos(i * 1.6) * 0.24, top.y - 0.22, Math.sin(i * 1.6) * 0.24);
+    g.add(coco);
+  }
+  g.rotation.y = r * Math.PI * 2;
+  g.scale.setScalar(0.9 + r * 0.25);
   return g;
 }
 
@@ -944,6 +1342,7 @@ function lightPole(x: number, z: number, withLight: boolean): THREE.Group {
   if (withLight) {
     const l = new THREE.PointLight(0xffd99a, 40, 18, 1.6);
     l.position.y = 7.6;
+    l.userData.poste = true;
     g.add(l);
   }
   return g;
@@ -1034,6 +1433,8 @@ interface CarType {
   glass: [number, number, number, number];
   roofH: number;
   lift: number;
+  /** Caçamba aberta atrás da cabine. */
+  bed?: boolean;
 }
 
 const CAR_TYPES: CarType[] = [
@@ -1043,6 +1444,8 @@ const CAR_TYPES: CarType[] = [
   { rearH: 0.84, belt: 0.92, noseH: 0.66, glass: [-1.15, -0.7, 0.35, 1.0], roofH: 1.4, lift: 0 },
   // SUV: mais alto, cabine comprida.
   { rearH: 0.98, belt: 1.04, noseH: 0.8, glass: [-1.95, -1.86, 0.5, 1.1], roofH: 1.62, lift: 0.08 },
+  // Picape: cabine curta e caçamba aberta.
+  { rearH: 0.92, belt: 0.96, noseH: 0.76, glass: [-0.5, -0.38, 0.55, 1.15], roofH: 1.5, lift: 0.06, bed: true },
 ];
 
 interface CarGeos {
@@ -1065,7 +1468,7 @@ const carGeoCache = new Map<string, CarGeos>();
 /** Extrusão de um perfil lateral (x do perfil = comprimento, frente em +x) com o comprimento em Z do mundo. */
 function extrudeProfile(shape: THREE.Shape, width: number, bevel: number): THREE.BufferGeometry {
   const depth = Math.max(0.01, width - bevel * 2);
-  const geo = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel * 0.75, bevelSegments: 2, curveSegments: 8 });
+  const geo = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel * 0.5, bevelSegments: 2, curveSegments: 4 });
   geo.translate(0, 0, -depth / 2);
   geo.rotateY(-Math.PI / 2);
   // O mergeStatic só funde geometria indexada.
@@ -1106,11 +1509,17 @@ function carGeometries(type: number, hw: number, hd: number): CarGeos {
   const zb = (rt + ft) / 2 + 0.04;
   const zf = fb - 0.13;
   const paint = [
-    extrudeProfile(s, hw * 2, 0.08),
+    extrudeProfile(s, hw * 2, 0.13),
     // Teto na cor, por cima dos vidros.
     taper([topHw + 0.02, roof - 0.04, rt - 0.04, ft + 0.04], [topHw - 0.03, roof + 0.03, rt + 0.02, ft - 0.04]),
     taper([hw - 0.06, belt - 0.04, zb - 0.06, zb + 0.06], [topHw + 0.01, roof - 0.04, zb - 0.06, zb + 0.06]),
   ];
+  for (const sx of [-1, 1]) {
+    // Colunas da frente e de trás nas quinas dos vidros, e o arco de para-lama em cada roda.
+    paint.push(tube([sx * (hw - 0.08), belt - 0.05, fb], [sx * (topHw - 0.01), roof - 0.02, ft], 0.045, 5));
+    paint.push(tube([sx * (hw - 0.08), belt - 0.05, rb], [sx * (topHw - 0.01), roof - 0.02, rt], 0.06, 5));
+    for (const c of [-wz, wz]) paint.push(at(new THREE.TorusGeometry(r, 0.045, 4, 10, Math.PI), sx * (hw - 0.01), y0, c, 0, Math.PI / 2));
+  }
   const glass = taper([hw - 0.07, belt - 0.04, rb, fb], [topHw, roof - 0.04, rt, ft]);
   // Onde o friso da porta começa: acima da caixa de roda, se cair nela.
   const archTop = (z: number) => Math.max(y0, ...[-wz, wz].map((c) => (Math.abs(z - c) < r ? y0 + Math.sqrt(r * r - (z - c) ** 2) + 0.02 : y0)));
@@ -1124,13 +1533,17 @@ function carGeometries(type: number, hw: number, hd: number): CarGeos {
   // Para-choques, pé escuro entre as rodas e grade.
   const trim = [
     at(new THREE.BoxGeometry(hw * 2 + 0.012, 0.1, 2 * (wz - r) - 0.04), 0, y0 + 0.05, 0),
-    at(new THREE.BoxGeometry(0.8, 0.1, 0.08), 0, t.noseH + L + 0.05, h + 0.01),
+    at(new THREE.BoxGeometry(0.85, 0.17, 0.08), 0, t.noseH + L - 0.06, h + 0.01),
   ];
+  // Fundo escuro das caixas de roda (sem ele dá para ver o outro lado do carro) e limpador.
+  for (const c of [-wz, wz]) trim.push(at(new THREE.BoxGeometry(hw * 2 - 0.5, r + 0.1, r * 2), 0, y0 + r / 2 - 0.05, c));
+  if (t.bed) trim.push(at(new THREE.BoxGeometry(hw * 2 - 0.3, 0.02, h + rb - 0.3), 0, belt + 0.005, (-h + rb) / 2));
   const head: THREE.BufferGeometry[] = [];
   const tail: THREE.BufferGeometry[] = [];
   for (const sz of [-1, 1]) trim.push(at(new THREE.BoxGeometry(hw * 2 + 0.04, 0.14, 0.3), 0, y0 + 0.09, sz * (h - 0.06)));
   for (const sx of [-1, 1]) {
-    head.push(at(new THREE.BoxGeometry(0.32, 0.13, 0.12), sx * (hw - 0.3), t.noseH + L + 0.07, h + 0.01));
+    head.push(at(new THREE.BoxGeometry(0.32, 0.13, 0.12), sx * (hw - 0.3), t.noseH + L - 0.06, h + 0.03));
+    trim.push(at(new THREE.BoxGeometry(0.4, 0.21, 0.1), sx * (hw - 0.3), t.noseH + L - 0.06, h + 0.02));
     tail.push(at(new THREE.BoxGeometry(0.3, 0.18, 0.06), sx * (hw - 0.35), t.rearH + L - 0.16, -h - 0.07));
   }
   // Rodas: pneu, calota cinza e 5 parafusos.
@@ -1142,11 +1555,12 @@ function carGeometries(type: number, hw: number, hd: number): CarGeos {
     for (const sz of [-1, 1]) {
       const x = sx * (hw - 0.14);
       const z = sz * wz;
-      tire.push(at(new THREE.CylinderGeometry(0.32, 0.32, 0.24, 14), x, wy, z, 0, 0, Math.PI / 2));
-      hub.push(at(new THREE.CylinderGeometry(0.2, 0.2, 0.26, 10), x, wy, z, 0, 0, Math.PI / 2));
+      tire.push(at(new THREE.CylinderGeometry(0.33, 0.33, 0.24, 16, 1, false), x, wy, z, 0, 0, Math.PI / 2));
+      // Cubo e parafusos: lados baixos (centenas de carros parados; de perto ninguém conta faces).
+      hub.push(at(new THREE.CylinderGeometry(0.2, 0.2, 0.26, 8), x, wy, z, 0, 0, Math.PI / 2));
       for (let i = 0; i < 5; i++) {
         const a = (i / 5) * Math.PI * 2;
-        bolt.push(at(new THREE.CylinderGeometry(0.03, 0.03, 0.28, 6), x, wy + Math.cos(a) * 0.12, z + Math.sin(a) * 0.12, 0, 0, Math.PI / 2));
+        bolt.push(at(new THREE.CylinderGeometry(0.03, 0.03, 0.28, 4, 1, true), x, wy + Math.cos(a) * 0.12, z + Math.sin(a) * 0.12, 0, 0, Math.PI / 2));
       }
     }
   }
@@ -1176,13 +1590,16 @@ function carGeometries(type: number, hw: number, hd: number): CarGeos {
 
 const HEADLIGHT_MAT = new THREE.MeshBasicMaterial({ color: 0xfff1c4 });
 export const TAILLIGHT_MAT = new THREE.MeshBasicMaterial({ color: 0xe30613 });
+const PLACA_CAR = new THREE.BoxGeometry(0.42, 0.14, 0.02);
+const PLACA_MAT = new THREE.MeshBasicMaterial({ color: 0xdfe4ea });
 const CREST_CAR = new THREE.PlaneGeometry(0.28, 0.325);
 
 /**
  * Carro (frente em +z; `frontNorth` vira). Com `team`, é da torcida: faixa na cor secundária e o escudo nas
  * duas portas da frente. Peças fundidas por material e geometria em cache: barato para muitos carros.
  */
-export function car(hw: number, hd: number, color: string, frontNorth: boolean, type: number, team?: TeamSide): THREE.Group {
+/** `rodas: false`: só a carroceria (o carro dirigível tem as rodas à parte, que giram e viram). */
+export function car(hw: number, hd: number, color: string, frontNorth: boolean, type: number, team?: TeamSide, rodas = true): THREE.Group {
   const g = new THREE.Group();
   const geos = carGeometries(type, hw, hd);
   const add = (geo: THREE.BufferGeometry, m: THREE.Material, cast = true) => {
@@ -1191,15 +1608,23 @@ export function car(hw: number, hd: number, color: string, frontNorth: boolean, 
     g.add(mesh);
     return mesh;
   };
-  add(geos.paint, pbr(std(color, 0.3, 0.45), 'paint')).receiveShadow = true;
-  add(geos.glass, pbr(std(0x22314a, 0.08, 0.7), 'glass'));
+  // Lataria no mesmo traço de HQ do resto: com o reflexo do céu todo carro ficava desbotado.
+  add(geos.paint, std(color, 0.5, 0.05)).receiveShadow = true;
+  add(geos.glass, pbr(std(0x141b26, 0.08, 0.7), 'glass'));
   add(geos.shade, std(shade(color), 0.5, 0.3), false);
   add(geos.trim, std(0x24262c, 0.7, 0.2));
   add(geos.head, HEADLIGHT_MAT, false);
   add(geos.tail, TAILLIGHT_MAT, false);
-  add(geos.tire, std(0x17191e, 0.9));
-  add(geos.hub, std(0x9aa1ab, 0.35, 0.8), false);
-  add(geos.bolt, std(0x5d6670, 0.5, 0.6), false);
+  // Placas: branca na frente e atrás.
+  for (const s of [-1, 1]) {
+    const placa = add(PLACA_CAR, PLACA_MAT, false);
+    placa.position.set(0, 0.47, s * (hd + 0.13));
+  }
+  if (rodas) {
+    add(geos.tire, std(0x17191e, 0.9));
+    add(geos.hub, std(0xc3c8d0, 0.5, 0.2), false);
+    add(geos.bolt, std(0x5d6670, 0.5, 0.6), false);
+  }
   if (team !== undefined) {
     add(geos.stripe, std(TORCIDAS[team].cores[1], 0.4, 0.2), false);
     const [cy, cz] = geos.crest;
@@ -1460,7 +1885,7 @@ function sedeDecor(area: { x: number; z: number }, team: TeamSide, side: -1 | 1)
   );
   (crest.material as THREE.MeshBasicMaterial).opacity = 0.55;
   crest.rotation.set(-Math.PI / 2, 0, side * (Math.PI / 2));
-  crest.position.set(cx - side * 3, 0.022, cz);
+  crest.position.set(cx - side * 3, groundTop, cz);
   g.add(crest);
   return g;
 }
@@ -1469,9 +1894,164 @@ const TUBE_MAT = new THREE.MeshBasicMaterial({ color: 0xfff6e0 });
 
 /**
  * Sede duplex (a colisão vem do mapa: paredes, laje, escadas, móveis): aqui fica o que é só de ver. Escudo pintado
- * debaixo do vão, bandeirão, portão de enrolar, letreiro e faixa da sacada, treliças do telhado vazado, vagas,
+ * debaixo do vão, bandeirão, portão de enrolar, letreiro, treliças do telhado vazado, vagas,
  * a cancela e o portão de membros (aberto para a própria torcida, fechado para as rivais).
  */
+/** Busto do Gei no pedestal da Cearalove (busto.glb, do Tripo via scripts/build-tripo.mjs). Sem o arquivo, fica só o pedestal. */
+function addArvores(scene: THREE.Scene, map: GameMap): void {
+  const trees = (map.decor ?? []).filter((d) => d.kind === 'arvore');
+  const loader = new GLTFLoader();
+  for (const kind of [0, 1])
+    loader
+      .loadAsync(`${import.meta.env.BASE_URL}models/arvore-${kind + 1}.glb`)
+      .then(({ scene: model }) => {
+        model.updateMatrixWorld(true);
+        // Tamanho, giro e tipo saem do lugar: todo mundo vê a mesma cidade.
+        const rnd = (d: Decor, k: number) => Math.abs(Math.sin(d.x * 12.9898 + d.z * 78.233 + k * 37.7) * 43758.5453) % 1;
+        const chunks = new Map<string, Decor[]>();
+        for (const d of trees) {
+          if ((rnd(d, 0) < 0.5 ? 0 : 1) !== kind) continue;
+          const key = `${Math.floor(d.x / CHUNK)},${Math.floor(d.z / CHUNK)}`;
+          chunks.set(key, [...(chunks.get(key) ?? []), d]);
+        }
+        model.traverse((o) => {
+          if (!(o instanceof THREE.Mesh)) return;
+          (o.material as THREE.Material).userData.wind = true;
+          const geo = (o.geometry as THREE.BufferGeometry).applyMatrix4(o.matrixWorld); // 1 m de altura, base em y = 0
+          const group = new THREE.Group();
+          for (const list of chunks.values()) {
+            const inst = new THREE.InstancedMesh(geo, o.material as THREE.Material, list.length);
+            list.forEach((d, i) => {
+              const h = d.h * (0.95 + rnd(d, 1) * 0.35);
+              const w = d.w * (1.15 + rnd(d, 2) * 0.3);
+              inst.setMatrixAt(i, new THREE.Matrix4().compose(new THREE.Vector3(d.x, 0.1, d.z), new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, rnd(d, 3) * Math.PI * 2), new THREE.Vector3(w, h, w)));
+            });
+            inst.castShadow = inst.receiveShadow = true;
+            group.add(inst);
+          }
+          toonifyScene(group);
+          scene.add(...group.children);
+        });
+      })
+      .catch((e: unknown) => console.warn('[torcidas] árvore indisponível', e));
+}
+
+/** Busto do diretor na entrada da sede (modelo carregado depois; o pedestal já está no cenário). */
+function addBusto(scene: THREE.Scene, map: GameMap): void {
+  const sd = map.sedes[0];
+  const lot = sd?.duplex;
+  if (!sd || !lot) return;
+  new GLTFLoader()
+    .setMeshoptDecoder(MeshoptDecoder)
+    .loadAsync(`${import.meta.env.BASE_URL}models/busto.glb`)
+    .then(({ scene: b }) => {
+      const { busto } = duplexLayout(lot.hw * 2, lot.hd * 2);
+      const p = duplexPoint(lot, sd.side, busto.d, busto.e);
+      b.scale.setScalar(BUSTO.altura); // o modelo tem 1 m de altura, com a base em y = 0
+      b.position.set(p.x, BUSTO.base, p.z);
+      b.rotation.y = -sd.side * (Math.PI / 2); // de frente para o portão
+      toonifyScene(b);
+      b.traverse((o) => (o.castShadow = true));
+      scene.add(b);
+    })
+    .catch((e: unknown) => console.warn('[torcidas] busto.glb indisponível', e));
+}
+
+/** Móveis da sede que vêm do Tripo: o modelo cabe inteiro na caixa de colisão, com o lado comprido junto. */
+const MOVEIS_TRIPO = ['estante', 'luneta', 'churrasqueira', 'toto'] as const;
+function addMoveisTripo(scene: THREE.Scene, map: GameMap): void {
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  for (const kind of MOVEIS_TRIPO) {
+    const list = map.boxes.filter((b) => b.movel === kind);
+    if (!list.length) continue;
+    loader
+      .loadAsync(`${import.meta.env.BASE_URL}models/${kind}.glb`)
+      .then(({ scene: model }) => {
+        model.updateMatrixWorld(true);
+        const bb = new THREE.Box3().setFromObject(model);
+        const size = bb.getSize(new THREE.Vector3());
+        const mid = bb.getCenter(new THREE.Vector3());
+        const group = new THREE.Group();
+        model.traverse((o) => {
+          if (!(o instanceof THREE.Mesh)) return;
+          const inst = new THREE.InstancedMesh(o.geometry as THREE.BufferGeometry, o.material as THREE.Material, list.length);
+          list.forEach((b, i) => {
+            const y0 = b.y0 ?? 0;
+            const giro = size.x > size.z !== b.hw > b.hd;
+            const [bw, bd] = giro ? [b.hd * 2, b.hw * 2] : [b.hw * 2, b.hd * 2];
+            const k = Math.min(bw / size.x, (b.h - y0) / size.y, bd / size.z);
+            // Estante estica até encher a vaga; o resto mantém a proporção.
+            const sc = kind === 'estante' ? new THREE.Vector3(bw / size.x, (b.h - y0) / size.y, bd / size.z) : new THREE.Vector3(k, k, k);
+            const m = new THREE.Matrix4()
+              .makeTranslation(b.x, y0, b.z)
+              .multiply(new THREE.Matrix4().makeRotationY(giro ? Math.PI / 2 : 0))
+              .multiply(new THREE.Matrix4().makeScale(sc.x, sc.y, sc.z))
+              .multiply(new THREE.Matrix4().makeTranslation(-mid.x, -bb.min.y, -mid.z))
+              .multiply(o.matrixWorld);
+            inst.setMatrixAt(i, m);
+          });
+          inst.castShadow = inst.receiveShadow = true;
+          group.add(inst);
+        });
+        toonifyScene(group);
+        scene.add(...group.children);
+      })
+      .catch((e: unknown) => console.warn(`[torcidas] ${kind}.glb indisponível`, e));
+  }
+}
+
+/** Pedalinho (`jangada`) ou cruz da ilhota (`muro`) dentro de uma lagoa (o mar é a água que encosta no limite norte). */
+const naLagoa = (map: GameMap, b: Box) =>
+  (b.kind === 'jangada' || b.kind === 'muro') && (map.water ?? []).some((w) => w.z - w.hd < map.halfD - 0.1 && Math.abs(b.x - w.x) < w.hw && Math.abs(b.z - w.z) < w.hd);
+function addLagoa(scene: THREE.Scene, map: GameMap): void {
+  const pecas = map.boxes.filter((b) => naLagoa(map, b));
+  const haste = pecas.filter((b) => b.kind === 'muro').sort((a, b) => b.h - a.h)[0];
+  const ilhota = haste && map.boxes.find((b) => b.kind === 'laje' && b.x === haste.x && b.z === haste.z);
+  // O pedalinho é um pouco maior que a caixa de colisão, para caber gente sentada, e o casco fica dentro da água.
+  const barcos = pecas.filter((b) => b.kind === 'jangada').map((b, i) => ({ x: b.x, y: -0.22, z: b.z, rot: i * 1.9 + 0.5 }));
+  addModelo(scene, 'pedalinho', barcos, (size) => 2.9 / Math.max(size.x, size.z));
+  if (haste) addModelo(scene, 'cruzeiro', [{ x: haste.x, y: ilhota?.h ?? 0, z: haste.z, rot: 0 }], (size) => (haste.h - (ilhota?.h ?? 0)) / size.y);
+}
+/** Modelo do Tripo em vários lugares, numa draw call: base em `y`, centrado em (x, z), na escala de `fit`. */
+const espigoes = (map: GameMap) => (map.decor ?? []).filter((d) => d.kind === 'espigao');
+
+/** `tam`: estica o modelo até essas medidas (x, y, z) em vez da escala única de `fit`. `clarear`: multiplica a cor (textura escura demais). */
+function addModelo(scene: THREE.Scene, nome: string, lugares: { x: number; y: number; z: number; rot: number; tam?: THREE.Vector3 }[], fit: (size: THREE.Vector3) => number, clarear = 1): void {
+  if (!lugares.length) return;
+  new GLTFLoader()
+    .setMeshoptDecoder(MeshoptDecoder)
+    .loadAsync(`${import.meta.env.BASE_URL}models/${nome}.glb`)
+    .then(({ scene: model }) => {
+      model.updateMatrixWorld(true);
+      const bb = new THREE.Box3().setFromObject(model);
+      const mid = bb.getCenter(new THREE.Vector3());
+      const size = bb.getSize(new THREE.Vector3());
+      const k = fit(size);
+      const group = new THREE.Group();
+      model.traverse((o) => {
+        if (!(o instanceof THREE.Mesh)) return;
+        const inst = new THREE.InstancedMesh(o.geometry as THREE.BufferGeometry, o.material as THREE.Material, lugares.length);
+        lugares.forEach((l, i) =>
+          inst.setMatrixAt(
+            i,
+            new THREE.Matrix4()
+              .makeTranslation(l.x, l.y, l.z)
+              .multiply(new THREE.Matrix4().makeRotationY(l.rot))
+              .multiply(l.tam ? new THREE.Matrix4().makeScale(l.tam.x / size.x, l.tam.y / size.y, l.tam.z / size.z) : new THREE.Matrix4().makeScale(k, k, k))
+              .multiply(new THREE.Matrix4().makeTranslation(-mid.x, -bb.min.y, -mid.z))
+              .multiply(o.matrixWorld),
+          ),
+        );
+        inst.castShadow = inst.receiveShadow = true;
+        group.add(inst);
+      });
+      toonifyScene(group);
+      if (clarear !== 1) group.traverse((o) => o instanceof THREE.Mesh && (o.material as THREE.MeshStandardMaterial).color?.multiplyScalar(clarear));
+      scene.add(...group.children);
+    })
+    .catch((e: unknown) => console.warn(`[torcidas] ${nome}.glb indisponível`, e));
+}
+
 function duplexDecor(sd: SedeDef, team: TeamSide, mine: boolean): THREE.Group {
   const g = new THREE.Group();
   const t = TORCIDAS[team];
@@ -1506,7 +2086,7 @@ function duplexDecor(sd: SedeDef, team: TeamSide, mine: boolean): THREE.Group {
   const crest = new THREE.Mesh(new THREE.PlaneGeometry(cw, cw * 1.16), crestMaterial(team));
   const cp = P((vao.d0 + vao.d1) / 2, ec);
   crest.rotation.set(-Math.PI / 2, 0, side * (Math.PI / 2));
-  crest.position.set(cp.x, 0.025, cp.z);
+  crest.position.set(cp.x, groundTop, cp.z);
   g.add(crest);
   // Bandeirão: mastro no meio do escudo e a bandeira listrada lá em cima, à vista dos dois andares.
   at(new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, F + 4, 8), std(0xc7ccd2, 0.4, 0.7)), (vao.d0 + vao.d1) / 2, (F + 4) / 2, ec);
@@ -1519,7 +2099,7 @@ function duplexDecor(sd: SedeDef, team: TeamSide, mine: boolean): THREE.Group {
   roll.rotation.x = Math.PI / 2;
   at(roll, G.d0 - 0.5, F - 0.75, ec);
 
-  // Fachada: letreiro no alto, faixa do bairro no guarda-corpo, portas de vidro da sacada.
+  // Fachada: letreiro no alto.
   const sign = textPlane(18, 1.6, [1024, 92], (c, W, Hh) => {
     c.fillStyle = dark;
     c.fillRect(0, 0, W, Hh);
@@ -1529,16 +2109,20 @@ function duplexDecor(sd: SedeDef, team: TeamSide, mine: boolean): THREE.Group {
     c.fillText(`SEDE · ${t.nome.toUpperCase()}`, W / 2, Hh / 2, W - 30);
   });
   at(sign, G.d0 - 0.05, top - 1.1, ec, toGate);
-  const bairro = CITY_SEDES[team]?.bairro ?? t.nome;
-  const faixa = textPlane(16, 1.8, [1024, 115], (c, W, Hh) => {
-    c.fillStyle = c1;
-    c.fillRect(0, 0, W, Hh);
-    centered(c, 84, inkOn(c1));
-    c.fillText(`${bairro.toUpperCase()} É NOSSA`, W / 2, Hh / 2 + 4, W - 30);
-  });
-  at(faixa, L.sacada.d0 - 0.08, F + 0.15, ec, toGate);
-  const glass = new THREE.MeshStandardMaterial({ color: 0x9fc0dc, roughness: 0.1, metalness: 0.3, transparent: true, opacity: 0.35 });
-  box(L.vidro.e1 - L.vidro.e0, 2.6, 0.06, glass, G.d0 + 0.3, F + 1.3, ec);
+  // Cearalove, como a sede de verdade: parede preta com cobogó, o mascote de um lado e "SEDE SOCIAL" do outro.
+  if (team === 0) {
+    for (const [lado, arte] of [[side, 'mascote'], [-side, 'texto']] as const) at(textPlane(10.8, top, telaMural, (c, W, Hh) => muralSede(c, W, Hh, arte)), G.d0 - 0.06, top / 2, ec + lado * 14.5, toGate);
+    at(textPlane(11, DUPLEX.muro, [1024, 224], muroSede), -0.06, DUPLEX.muro / 2, ec + side * 11.5, toGate);
+  }
+  // Silhueta: friso claro em cada laje e a bandeira da torcida no alto do mirante, vista de longe.
+  const friso = std(c1, 0.8, 0);
+  for (const y of [F, top]) for (const e of [G.e0 - 0.06, G.e1 + 0.06]) at(new THREE.Mesh(new THREE.BoxGeometry(G.d1 - G.d0, 0.36, 0.12), friso), (G.d0 + G.d1) / 2, y - 0.14, e);
+  const mi = L.mirante;
+  const my = top + DUPLEX.mirante;
+  at(new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 6, 8), std(0xc7ccd2, 0.4, 0.7)), mi.d1 - 0.5, my + 3, mi.e0 + 0.5);
+  const alta = textPlane(4, 2.4, [256, 154], (c, W, Hh) => stripes(c, W, Hh, dark, c1, 6));
+  (alta.material as THREE.MeshBasicMaterial).side = THREE.DoubleSide;
+  at(alta, mi.d1 - 2.5, my + 4.7, mi.e0 + 0.5);
 
   // Faixa pendurada na parede do fundo, de frente para quem entra.
   const fundo = textPlane(14, 2.2, [1024, 160], (c, W, Hh) => {
@@ -1551,24 +2135,19 @@ function duplexDecor(sd: SedeDef, team: TeamSide, mine: boolean): THREE.Group {
     c.fillText(`${t.nome.toUpperCase()} · DESDE SEMPRE`, W / 2, Hh / 2 + 4, W - 40);
   });
   at(fundo, G.d1 - 0.65, 2.6, ec, toGate);
-  // Ateliê: faixa aberta no chão e latas de tinta.
-  const atelie = textPlane(7, 2, [512, 146], (c, W, Hh) => {
-    c.fillStyle = c0;
-    c.fillRect(0, 0, W, Hh);
-    centered(c, 100, inkOn(c0));
-    c.fillText(t.nome.toUpperCase(), W / 2, Hh / 2 + 4, W - 20);
-  });
-  atelie.rotation.x = -Math.PI / 2;
-  const ap = P((G.d0 + L.atelie.d1) / 2, G.e0 + 5);
-  atelie.position.set(ap.x, F + 0.02, ap.z);
-  g.add(atelie);
-  for (const [k, col] of [[-2, c1], [0, '#ffffff'], [2, c0]] as const) at(new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.4, 10), std(col, 0.5, 0.2)), (G.d0 + L.atelie.d1) / 2 + k, F + 0.2, G.e0 + 8);
+  if (team === 0) {
+    const placa = textPlane(1.3, 0.5, [416, 160], (c, W, Hh) => {
+      c.fillStyle = '#b08d3c';
+      c.fillRect(0, 0, W, Hh);
+      centered(c, 84, '#17120a');
+      c.fillText('GEI', W / 2, 58, W - 30);
+      centered(c, 40, '#17120a');
+      c.fillText('DIRETORIA', W / 2, 122, W - 30);
+    });
+    at(placa, L.busto.d - 0.67, BUSTO.base * 0.55, L.busto.e, toGate);
+  }
 
-  // Treliças do telhado vazado (a câmera continua vendo de cima) e lâmpadas.
-  const steel = std(0x2b2f36, 0.6, 0.6);
-  for (let d = G.d0 + 4; d < G.d1 - 1; d += 6) box(G.e1 - G.e0, 0.3, 0.18, steel, d, top - 0.15, ec);
-  at(new THREE.Mesh(new THREE.BoxGeometry(G.d1 - G.d0, 0.3, 0.2), steel), (G.d0 + G.d1) / 2, top - 0.15, ec);
-  for (let d = G.d0 + 5; d < G.d1 - 2; d += 8) for (const e of [G.e0 + 7, G.e1 - 7]) box(0.14, 0.08, 1.6, TUBE_MAT, d, F - 0.35, e);
+  for (let d = G.d0 + 5; d < G.d1 - 2; d += 8) for (const e of [G.e0 + 7, G.e1 - 7]) for (const y of [F, top]) box(0.14, 0.08, 1.6, TUBE_MAT, d, y - 0.35, e);
   const warm = new THREE.PointLight(0xffe4b8, 60, 34, 1.4);
   const wp = P((G.d0 + G.d1) / 2, ec);
   warm.position.set(wp.x, F - 0.8, wp.z);
@@ -1577,23 +2156,14 @@ function duplexDecor(sd: SedeDef, team: TeamSide, mine: boolean): THREE.Group {
   glow.position.set(wp.x, top - 1, wp.z);
   g.add(glow);
 
-  // Estacionamento: linhas das vagas, "SÓ MEMBROS" no corredor.
-  const line = new THREE.MeshBasicMaterial({ color: 0xe9edf3 });
-  for (let d = 7; d <= L.patio.d0 - 1; d += 2.8)
-    for (const e of [3.8, lot.hd * 2 - 3.8]) {
-      const l = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 5), line);
-      l.rotation.x = -Math.PI / 2;
-      const p = P(d, e);
-      l.position.set(p.x, 0.02, p.z);
-      g.add(l);
-    }
+  // "SÓ MEMBROS" no corredor do estacionamento.
   const membros = textPlane(10, 2, [512, 102], (c, W, Hh) => {
-    centered(c, 90, '#f2c94c');
+    centered(c, 70, '#f2c94c');
     c.fillText('SÓ MEMBROS', W / 2, Hh / 2 + 4);
   }, true);
-  membros.rotation.set(-Math.PI / 2, 0, side * (Math.PI / 2));
+  membros.rotation.set(-Math.PI / 2, 0, -side * (Math.PI / 2)); // lido por quem chega da rua
   const mp = P(Math.min(14, L.patio.d0 - 6), ec);
-  membros.position.set(mp.x, 0.025, mp.z);
+  membros.position.set(mp.x, groundTop, mp.z);
   g.add(membros);
 
   // Portão de membros (grade listrada de correr) e a cancela da guarita: abertos para a própria torcida.
@@ -1604,8 +2174,16 @@ function duplexDecor(sd: SedeDef, team: TeamSide, mine: boolean): THREE.Group {
     }
   });
   (listra.material as THREE.MeshBasicMaterial).side = THREE.DoubleSide;
-  // Aberto: correu para trás do muro (ao lado da abertura, por dentro).
-  at(listra, 0.9, 1.2, mine ? gate.e1 + 5.2 : ec, toGate);
+  // Aberto: correu para trás do muro (ao lado da abertura, por dentro). O eixo fica no chão: invadida, a
+  // grade volta para o vão e tomba para dentro (ver dropGates).
+  const eixo = new THREE.Group();
+  listra.position.y = 1.2;
+  eixo.add(listra);
+  at(eixo, 0.9, 0.05, mine ? gate.e1 + 5.2 : ec, toGate);
+  const vaoGate = P(0.9, ec);
+  eixo.name = 'portao-sede';
+  eixo.rotation.order = 'YXZ'; // tomba no próprio eixo, já virado para a rua
+  eixo.userData.portao = { team, de: eixo.position.z, vao: vaoGate.z, queda: 0 };
   const post = std(0xe9e4d8, 0.6, 0);
   box(0.4, 1.1, 0.4, post, 4.5, 0.55, gate.e0 + 0.4);
   const arm = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, gate.e1 - gate.e0 - 0.8), std(0xe30613, 0.5, 0));
@@ -1617,8 +2195,18 @@ function duplexDecor(sd: SedeDef, team: TeamSide, mine: boolean): THREE.Group {
   armPivot.rotation.x = mine ? 1.35 : 0; // cancela erguida para quem é da casa
   g.add(armPivot);
   // Leitor e janela da guarita.
-  box(2.6, 1, 0.06, glass, 5.03, 1.8, ec - 8.25);
+  box(2.6, 1, 0.06, new THREE.MeshStandardMaterial({ color: 0x9fc0dc, roughness: 0.1, metalness: 0.3, transparent: true, opacity: 0.35 }), 5.03, 1.8, ec - 8.25);
   return g;
+}
+
+/** Portões das sedes: o da `aberta` tomba no chão em meio segundo; os outros ficam (ou voltam) de pé. */
+export function dropGates(scene: THREE.Scene, aberta: TeamSide | undefined, dt: number): void {
+  for (const o of scene.getObjectsByProperty('name', 'portao-sede')) {
+    const p = o.userData.portao as { team: TeamSide; de: number; vao: number; queda: number };
+    p.queda = Math.max(0, Math.min(1, p.queda + (p.team === aberta ? dt : -dt) / 0.5));
+    o.position.z = p.queda > 0 ? p.vao : p.de;
+    o.rotation.x = (-Math.PI / 2) * p.queda * p.queda;
+  }
 }
 
 /** Móveis da sede (a colisão vem do mapa). Desenhados com o comprimento ao longo de Z; peça comprida em X gira. */
@@ -1684,10 +2272,32 @@ function movel(box: Pick<Box, 'hw' | 'hd' | 'h' | 'movel' | 'team'>): THREE.Grou
   } else if (b.movel === 'tv') {
     piece(b.hw * 2, 0.6, b.hd * 2, std(0x2b2f36, 0.6, 0.2), 0, 0.3);
     piece(b.hw * 0.6, b.h - 0.7, b.hd * 2 + 0.02, std(0x0b0d12, 0.2, 0.5), 0, 0.7 + (b.h - 0.7) / 2);
-  } else if (b.movel === 'armario') {
-    // Armários do vestiário: portas alternando cinza e a cor da torcida.
-    const n = Math.max(1, Math.round((b.hd * 2) / 0.9));
-    for (let i = 0; i < n; i++) piece(b.hw * 2, b.h, (b.hd * 2) / n - 0.04, std(i % 2 ? c0 : 0x8d99ae, 0.5, 0.4), 0, b.h / 2, -b.hd + ((i + 0.5) * b.hd * 2) / n);
+  } else if (b.movel === 'gol') {
+    // Trave de ferro com rede.
+    const ferro = std(0xf4f4ee, 0.5, 0.2);
+    for (const z of [-b.hd, b.hd]) piece(0.1, b.h, 0.1, ferro, 0, b.h / 2, z);
+    piece(0.1, 0.1, b.hd * 2 + 0.1, ferro, 0, b.h);
+    const rede = new THREE.Mesh(new THREE.BoxGeometry(b.hw * 1.6, b.h - 0.05, b.hd * 2 - 0.1), fence('#e8ecef'));
+    rede.position.y = b.h / 2;
+    g.add(rede);
+  } else if (b.movel === 'palete') {
+    // Palete de madeira com sacos empilhados.
+    for (const x of [-0.5, 0, 0.5]) piece(0.3, 0.14, b.hd * 2, wood, x * b.hw * 1.5);
+    for (let k = 0; k < 4; k++) {
+      const saco = std(k % 2 ? 0xe6d6b0 : 0xd9c393, 1, 0);
+      for (const t of [-1, 1]) {
+        const m = piece(k % 2 ? b.hw * 1.8 : b.hw * 0.9, 0.27, k % 2 ? b.hd * 0.9 : b.hd * 1.8, saco, k % 2 ? 0 : t * b.hw * 0.47, 0.28 + k * 0.28, k % 2 ? t * b.hd * 0.47 : 0);
+        m.rotation.y = t * 0.04;
+      }
+    }
+  } else if ((MOVEIS_TRIPO as readonly (string | undefined)[]).includes(b.movel)) {
+    // Modelo do Tripo: entra depois de carregar (addMoveisTripo).
+  } else if (b.movel === 'pedestal') {
+    // Concreto com o friso da torcida; o busto entra depois (addBusto).
+    const concreto = std(0x8f8d88, 0.9, 0);
+    piece(b.hw * 2, 0.16, b.hd * 2, concreto);
+    piece(b.hw * 2 - 0.1, BUSTO.base - 0.16, b.hd * 2 - 0.1, concreto, 0, 0.16 + (BUSTO.base - 0.16) / 2);
+    piece(b.hw * 2, 0.1, b.hd * 2, std(c0, 0.6, 0), 0, BUSTO.base - 0.05);
   } else if (b.movel === 'sofa') {
     // Sofá velho de couro marrom.
     const leather = std(0x5a3a28, 0.8, 0.05);
@@ -1958,6 +2568,20 @@ function casaMat(): THREE.MeshStandardMaterial {
 let plainVC: THREE.MeshStandardMaterial | null = null;
 const plain = () => (plainVC ??= new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, metalness: 0, vertexColors: true }));
 
+/** Fachadas de Fortaleza: amarelo, azul piscina, verde água, rosa, terracota (e um creme de respiro). */
+export const FACHADAS = ['#f2c14e', '#3fb8d9', '#5cc8b0', '#ef8fb3', '#c9673f', '#f1e6cf'];
+/**
+ * Cor da fachada: o cinza/bege genérico do mapa vira uma cor da paleta (escolhida pela posição, estável);
+ * cor com intenção (saturada ou bem escura, como a da balada) fica como veio.
+ */
+export function fachada(b: { x?: number; z?: number; color: string }): string {
+  const hsl = { h: 0, s: 0, l: 0 };
+  new THREE.Color(b.color).getHSL(hsl);
+  if (hsl.s >= 0.3 || hsl.l < 0.25) return b.color;
+  const k = Math.abs(Math.round((b.x ?? 0) * 7.3 + (b.z ?? 0) * 3.1));
+  return FACHADAS[k % FACHADAS.length]!;
+}
+
 const MARQUISE = ['#e63946', '#ffb703', '#2a9d8f', '#219ebc', '#f1faee', '#fb8500'];
 const TELHA = ['#b5502f', '#a0442a', '#c0643d', '#8f3b26', '#9c5a3c'];
 const darker = (c: string, k = 0.72) => new THREE.Color(c).multiplyScalar(k);
@@ -1971,7 +2595,8 @@ function addPart(g: THREE.Group, geo: THREE.BufferGeometry, mat: THREE.Material,
 }
 
 /** Prédio do centro: térreo de lojas com marquise, andares com janelas, platibanda, caixa d'água e ar-condicionado. */
-function predio(b: { hw: number; hd: number; h: number; color: string }, rnd: () => number): THREE.Group {
+function predio(box: { x?: number; z?: number; hw: number; hd: number; h: number; color: string }, rnd: () => number): THREE.Group {
+  const b = { ...box, color: fachada(box) };
   const g = new THREE.Group();
   const w = b.hw * 2;
   const d = b.hd * 2;
@@ -1983,6 +2608,7 @@ function predio(b: { hw: number; hd: number; h: number; color: string }, rnd: ()
   addPart(g, painted(new THREE.BoxGeometry(w + 1.2, 0.22, d + 1.2), MARQUISE[Math.floor(rnd() * MARQUISE.length)]!), plain(), 0, shopH, 0);
   addPart(g, painted(new THREE.BoxGeometry(w + 0.3, 0.8, d + 0.3), darker(b.color)), plain(), 0, b.h + 0.3, 0);
   addPart(g, painted(new THREE.BoxGeometry(w - 0.5, 0.1, d - 0.5), '#5f6266'), plain(), 0, b.h + 0.72, 0, false);
+  predioKit(g, w, d, shopH, floors, upper, rnd, (c) => std(c, 0.6, 0));
   const top = b.h + 0.77;
   const spot = (m: number) => [(rnd() - 0.5) * Math.max(0, w - m), (rnd() - 0.5) * Math.max(0, d - m)] as const;
   if (rnd() < 0.65 && w > 4 && d > 4) {
@@ -1997,14 +2623,152 @@ function predio(b: { hw: number; hd: number; h: number; color: string }, rnd: ()
   return g;
 }
 
+/** Vidro das torres da orla: 4 andares × 16 m, caixilho fino, azul-esverdeado com reflexo; algumas janelas acesas à noite. */
+function vidroMat(): THREE.MeshStandardMaterial {
+  return wallMat('torre-vidro', 512, 384, (g, glow, rnd) => {
+    g.fillStyle = '#dfe3e6';
+    g.fillRect(0, 0, 512, 384);
+    for (let fl = 0; fl < 4; fl++) {
+      const y = fl * 96;
+      for (let c = 0; c < 8; c++) {
+        const x = c * 64;
+        const grad = g.createLinearGradient(x, y, x + 64, y + 96);
+        grad.addColorStop(0, '#5f9fb4');
+        grad.addColorStop(1, '#2c5f78');
+        g.fillStyle = grad;
+        g.fillRect(x + 3, y + 10, 58, 80);
+        g.fillStyle = 'rgba(255,255,255,0.18)';
+        g.fillRect(x + 3, y + 10, 58, 14);
+        if (rnd() < 0.3) {
+          glow.fillStyle = LIT[Math.floor(rnd() * LIT.length)]!;
+          glow.fillRect(x + 3, y + 10, 58, 80);
+        }
+      }
+    }
+  });
+}
+
+/** Cores de fachada e tons de vidro das torres da orla (sorteados por torre: nenhuma sai igual à vizinha). */
+const TORRE_FACHADA = ['#f3f1ec', '#e8dcc4', '#f1d9cf', '#dbe6ee', '#cfd2d6', '#efe3b8', '#e4efe6'];
+const TORRE_VIDRO = ['#ffffff', '#cfe9ff', '#d8f2e4', '#e6ddff', '#ffe8d2', '#b9c7d6'];
+
+/**
+ * Torre da Beira-Mar: base de 2 andares, corpo de vidro e o acabamento do estilo: `a` sacada branca em volta de cada andar,
+ * `b` sacadas só de frente para o mar com aletas nas quinas, `c` faixa branca em cada andar. Cor da fachada, tom do vidro,
+ * topo recuado (parte das torres) e coroa (caixa d'água, pirâmide ou heliponto) mudam de uma para outra.
+ */
+function torre(b: { hw: number; hd: number; h: number }, estilo: string, rnd: () => number): THREE.Group {
+  const g = new THREE.Group();
+  const base = 6.4;
+  const branco = TORRE_FACHADA[Math.floor(rnd() * TORRE_FACHADA.length)]!;
+  const vidro = TORRE_VIDRO[Math.floor(rnd() * TORRE_VIDRO.length)]!;
+  addPart(g, tiledBox(b.hw * 2 - 0.6, base, b.hd * 2 - 0.6, 18, 3.2), lojaMat(), 0, base / 2, 0);
+  addPart(g, painted(new THREE.BoxGeometry(b.hw * 2 + 0.8, 0.3, b.hd * 2 + 0.8), '#9aa0a6'), plain(), 0, base, 0);
+  // Trecho de andares de y0 a y1 com largura w × d.
+  const trecho = (y0: number, y1: number, w: number, d: number) => {
+    const alt = y1 - y0;
+    const andares = Math.max(1, Math.round(alt / 3));
+    const fl = alt / andares;
+    addPart(g, painted(tiledBox(w - 1.4, alt, d - 1.4, 16, fl * 4), vidro), vidroMat(), 0, y0 + alt / 2, 0);
+    for (let k = 1; k <= andares; k++) {
+      const y = y0 + k * fl - (estilo === 'torre-c' ? 0.25 : 0.12);
+      if (estilo === 'torre-b') addPart(g, painted(new THREE.BoxGeometry(w - 2, 0.22, 1.6), branco), plain(), 0, y, d / 2 - 0.4, false);
+      else if (estilo === 'torre-a') addPart(g, painted(new THREE.BoxGeometry(w + 0.4, 0.24, d + 0.4), branco), plain(), 0, y, 0, false);
+      else addPart(g, painted(new THREE.BoxGeometry(w - 1.1, 0.5, d - 1.1), branco), plain(), 0, y, 0, false);
+    }
+    if (estilo === 'torre-b') for (const s of [-1, 1]) addPart(g, painted(new THREE.BoxGeometry(0.6, alt, 1.2), branco), plain(), s * (w / 2 - 0.5), y0 + alt / 2, d / 2 - 0.2);
+  };
+  // Parte das torres afina no último quarto (recuo); as outras sobem retas.
+  const recuo = b.h > 45 && rnd() < 0.4 ? b.h - Math.round((b.h - base) * 0.25) : b.h;
+  trecho(base, recuo, b.hw * 2, b.hd * 2);
+  const w = recuo < b.h ? b.hw * 2 - 3 : b.hw * 2;
+  const d = recuo < b.h ? b.hd * 2 - 3 : b.hd * 2;
+  if (recuo < b.h) {
+    addPart(g, painted(new THREE.BoxGeometry(b.hw * 2 - 0.6, 0.5, b.hd * 2 - 0.6), branco), plain(), 0, recuo + 0.25, 0);
+    trecho(recuo, b.h, w, d);
+  }
+  addPart(g, painted(new THREE.BoxGeometry(w - 0.6, 1.2, d - 0.6), branco), plain(), 0, b.h + 0.6, 0);
+  const coroa = rnd();
+  if (coroa < 0.45) {
+    // Andar técnico com caixa d'água.
+    addPart(g, painted(new THREE.BoxGeometry(w * 0.45, 3, d * 0.45), branco), plain(), 0, b.h + 2.7, 0);
+    addPart(g, painted(new THREE.BoxGeometry(w * 0.3, 1.4, d * 0.3), '#8d8f93'), plain(), (rnd() - 0.5) * w * 0.2, b.h + 4.9, (rnd() - 0.5) * d * 0.2);
+  } else if (coroa < 0.75) {
+    // Pirâmide de vidro no topo.
+    const p = new THREE.ConeGeometry(Math.min(w, d) * 0.5, 4.5, 4);
+    p.rotateY(Math.PI / 4);
+    p.scale(w / Math.min(w, d), 1, d / Math.min(w, d));
+    addPart(g, painted(p, darker(branco, 0.8)), plain(), 0, b.h + 3.45, 0);
+  } else {
+    // Heliponto: laje com o "H" e a antena.
+    addPart(g, painted(new THREE.CylinderGeometry(Math.min(w, d) * 0.42, Math.min(w, d) * 0.42, 0.3, 16), '#5b6068'), plain(), 0, b.h + 1.35, 0);
+    for (const [hw, hd, x] of [[0.3, 2.4, -1], [0.3, 2.4, 1], [1, 0.3, 0]] as const) addPart(g, painted(new THREE.BoxGeometry(hw * 2, 0.05, hd * 2), '#f4d35e'), plain(), x, b.h + 1.52, 0, false);
+    addPart(g, painted(new THREE.CylinderGeometry(0.08, 0.08, 6, 6), '#c7ccd2'), plain(), w / 2 - 1.5, b.h + 4.2, d / 2 - 1.5, false);
+  }
+  return g;
+}
+
+/** Barraca de praia (dominação): palhoça de palha em postes de madeira, letreiro, balcão, isopor e mesas de plástico com cadeiras. */
+function barracaPraia(d: Decor): THREE.Group {
+  const g = new THREE.Group();
+  const pecas = barracaPecas(d);
+  const madeira = std(0x7a5534, 0.85, 0);
+  const palha = std(0xc9a25a, 0.95, 0);
+  for (const p of pecas.postes) addPart(g, new THREE.CylinderGeometry(0.16, 0.2, d.h, 8), madeira, p.x - d.x, d.h / 2, p.z - d.z);
+  // Telhado de palha (quatro águas) com a franja pendurada em volta.
+  addPart(g, hipRoof(d.w + 2, 2.4, d.d + 2), palha, 0, d.h, 0);
+  const franja = std(0xb08a45, 0.95, 0);
+  for (const [w, dd, x, z] of [[d.w + 2, 0.08, 0, d.d / 2 + 1], [d.w + 2, 0.08, 0, -d.d / 2 - 1], [0.08, d.d + 2, d.w / 2 + 1, 0], [0.08, d.d + 2, -d.w / 2 - 1, 0]] as const) addPart(g, new THREE.BoxGeometry(w, 0.5, dd), franja, x, d.h - 0.2, z, false);
+  // Letreiro de frente para o mar e outro para o calçadão.
+  for (const s of [1, -1]) {
+    const placa = textPlane(9, 1.4, [720, 112], (c, W, H) => {
+      c.fillStyle = '#1d7f8c';
+      c.fillRect(0, 0, W, H);
+      c.fillStyle = '#f4d35e';
+      c.fillRect(0, H - 10, W, 10);
+      c.fillStyle = '#ffffff';
+      c.font = FONT(64);
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText('BARRACA DO ESPIGÃO', W / 2, H / 2 - 4, W - 30);
+    });
+    placa.position.set(0, d.h + 0.9, s * (d.d / 2 + 1.15));
+    if (s < 0) placa.rotation.y = Math.PI;
+    g.add(placa);
+  }
+  // Balcão com tampo, geladeira atrás e isopores.
+  const bc = pecas.balcao;
+  addPart(g, painted(new THREE.BoxGeometry(bc.hw * 2, 1.05, bc.hd * 2), '#2a9d8f'), plain(), bc.x - d.x, 0.52, bc.z - d.z);
+  addPart(g, painted(new THREE.BoxGeometry(bc.hw * 2 + 0.3, 0.08, bc.hd * 2 + 0.3), '#e9d8a6'), plain(), bc.x - d.x, 1.09, bc.z - d.z);
+  addPart(g, painted(new THREE.BoxGeometry(1.4, 2, 0.8), '#e63946'), plain(), bc.x - d.x - 3, 1, bc.z - d.z - 1.1);
+  for (const x of [1.5, 3.2]) addPart(g, painted(new THREE.BoxGeometry(1, 0.6, 0.6), x < 2 ? '#3d85c6' : '#f4f4f4'), plain(), bc.x - d.x + x, 0.3, bc.z - d.z - 1.1);
+  // Mesas de plástico com quatro cadeiras cada.
+  const cores = ['#f4f4f4', '#f6c445', '#e94f37'];
+  pecas.mesas.forEach((m, i) => {
+    const cor = cores[i % cores.length]!;
+    const x = m.x - d.x;
+    const z = m.z - d.z;
+    addPart(g, painted(new THREE.CylinderGeometry(0.55, 0.55, 0.06, 14), cor), plain(), x, 0.74, z);
+    addPart(g, painted(new THREE.CylinderGeometry(0.05, 0.08, 0.72, 6), cor), plain(), x, 0.36, z, false);
+    for (const [cx, cz] of [[0.95, 0], [-0.95, 0], [0, 0.95], [0, -0.95]] as const) {
+      addPart(g, painted(new THREE.BoxGeometry(0.45, 0.05, 0.45), cor), plain(), x + cx, 0.45, z + cz, false);
+      addPart(g, painted(new THREE.BoxGeometry(cx ? 0.05 : 0.45, 0.45, cz ? 0.05 : 0.45), cor), plain(), x + cx * 1.22, 0.68, z + cz * 1.22, false);
+    }
+  });
+  return g;
+}
+
 /** Casa de bairro: parede com porta e janela de grade; telhado de telha (ou laje com caixa d'água). */
-function casa(b: { hw: number; hd: number; h: number; color: string }, rnd: () => number): THREE.Group {
+function casa(box: { x?: number; z?: number; hw: number; hd: number; h: number; color: string }, rnd: () => number): THREE.Group {
+  const b = { ...box, color: fachada(box) };
   const g = new THREE.Group();
   const w = b.hw * 2;
   const d = b.hd * 2;
   const floors = b.h >= 4.8 ? 2 : 1;
   addPart(g, painted(tiledBox(w, b.h, d, 18, b.h / floors), b.color), casaMat(), 0, b.h / 2, 0);
-  if (rnd() < 0.75) {
+  const laje = rnd() >= 0.75;
+  casaKit(g, w, d, b.h, laje, rnd, (c) => std(c, 0.6, 0));
+  if (!laje) {
     addPart(g, painted(hipRoof(w + 0.7, 1.1 + rnd() * 0.9, d + 0.7), TELHA[Math.floor(rnd() * TELHA.length)]!), plain(), 0, b.h, 0);
   } else {
     addPart(g, painted(new THREE.BoxGeometry(w + 0.2, 0.5, d + 0.2), darker(b.color, 0.8)), plain(), 0, b.h + 0.2, 0);
@@ -2013,8 +2777,385 @@ function casa(b: { hw: number; hd: number; h: number; color: string }, rnd: () =
   return g;
 }
 
+// ---------------------------------------------------------------- marcos e semáforos
+
+/** Marco sem desenho próprio: bloco liso na cor dele. */
+function marco(b: Box): THREE.Group {
+  const g = new THREE.Group();
+  addPart(g, new THREE.BoxGeometry(b.hw * 2, b.h, b.hd * 2), std(b.color, 0.9, 0), 0, b.h / 2, 0);
+  return g;
+}
+
+/** Coluna da Hora (Praça do Ferreira): torre art déco em degraus, com relógio nas quatro faces. */
+function colunaDaHora(b: Box): THREE.Group {
+  const g = new THREE.Group();
+  const claro = std(0xe9e2d0, 0.9, 0);
+  const friso = std(0xbfae8c, 0.9, 0);
+  const escuro = std(0x6f6250, 0.9, 0);
+  const bloco = (w: number, h: number, y: number, m: THREE.Material) => addPart(g, new THREE.BoxGeometry(w, h, w), m, 0, y + h / 2, 0);
+  const L = b.hw * 2;
+  bloco(L, 0.9, 0, escuro);
+  bloco(L * 0.88, 1.1, 0.9, friso);
+  bloco(L * 0.72, b.h - 5.2, 2, claro);
+  // Caneluras verticais nas quatro faces.
+  for (const giro of [0, 1, 2, 3])
+    for (const x of [-0.7, 0, 0.7]) {
+      const r = (giro * Math.PI) / 2;
+      const d = L * 0.36 + 0.03;
+      addPart(g, new THREE.BoxGeometry(giro % 2 ? 0.1 : 0.28, b.h - 6, giro % 2 ? 0.28 : 0.1), friso, Math.sin(r) * d + Math.cos(r) * x, 2.4 + (b.h - 6) / 2, Math.cos(r) * d - Math.sin(r) * x);
+    }
+  bloco(L * 0.84, 0.35, b.h - 3.2, friso);
+  bloco(L * 0.78, 2.2, b.h - 2.85, claro);
+  bloco(L * 0.88, 0.3, b.h - 0.65, friso);
+  bloco(L * 0.55, 0.6, b.h - 0.35, claro);
+  bloco(L * 0.3, 0.6, b.h + 0.25, friso);
+  for (let i = 0; i < 4; i++) {
+    const r = (i * Math.PI) / 2;
+    const face = textPlane(2, 2, [128, 128], (c) => {
+      c.fillStyle = '#6f6250';
+      c.fillRect(0, 0, 128, 128);
+      c.beginPath();
+      c.arc(64, 64, 58, 0, Math.PI * 2);
+      c.fillStyle = '#fdf8e8';
+      c.fill();
+      c.strokeStyle = '#22252b';
+      c.lineCap = 'round';
+      const traco = (a: number, r0: number, r1: number, w: number) => {
+        c.lineWidth = w;
+        c.beginPath();
+        c.moveTo(64 + Math.sin(a) * r0, 64 - Math.cos(a) * r0);
+        c.lineTo(64 + Math.sin(a) * r1, 64 - Math.cos(a) * r1);
+        c.stroke();
+      };
+      for (let h = 0; h < 12; h++) traco((h * Math.PI) / 6, 44, 52, h % 3 ? 3 : 6);
+      traco((10.15 / 12) * Math.PI * 2, 0, 27, 7);
+      traco((9 / 60) * Math.PI * 2, 0, 42, 5);
+    });
+    face.position.set(Math.sin(r) * (L * 0.39 + 0.03), b.h - 1.75, Math.cos(r) * (L * 0.39 + 0.03));
+    face.rotation.y = r;
+    g.add(face);
+  }
+  return g;
+}
+
+/** Cine São Luiz: fachada clara com pilastras, marquise acesa e cartazes, virada para a praça (sul, -z). */
+function cinema(b: Box): THREE.Group {
+  const g = new THREE.Group();
+  const f = -b.hd;
+  const claro = std(b.color, 0.9, 0);
+  const friso = std(0xb08d4f, 0.8, 0);
+  addPart(g, new THREE.BoxGeometry(b.hw * 2, b.h, b.hd * 2), claro, 0, b.h / 2, 0);
+  for (let i = 0; i < 7; i++) addPart(g, new THREE.BoxGeometry(0.5, b.h - 5.5, 0.4), friso, -b.hw + 1 + (i * (b.hw * 2 - 2)) / 6, 5.5 + (b.h - 5.5) / 2, f - 0.15);
+  for (const y of [b.h, b.h - 1.6]) addPart(g, new THREE.BoxGeometry(b.hw * 2 + 0.5, 0.35, b.hd * 2 + 0.5), friso, 0, y, 0);
+  const janelas = textPlane(b.hw * 2 - 2.4, b.h - 8.6, [512, 256], (c, W, H) => {
+    c.fillStyle = '#e8dcc0';
+    c.fillRect(0, 0, W, H);
+    for (let x = 0; x < 6; x++)
+      for (let y = 0; y < 3; y++) {
+        c.fillStyle = (x + y * 2) % 4 ? '#33475a' : '#ffd98a';
+        c.fillRect((x + 0.25) * (W / 6), (y + 0.15) * (H / 3), W / 12, (H / 3) * 0.7);
+      }
+  });
+  janelas.position.set(0, 6.2 + (b.h - 8.6) / 2, f - 0.03);
+  janelas.rotation.y = Math.PI;
+  g.add(janelas);
+  // Marquise com o letreiro e, embaixo, portas de vidro e cartazes.
+  addPart(g, new THREE.BoxGeometry(b.hw * 2 - 1, 1.5, 2.6), std(0x8b1e2d, 0.7, 0), 0, 4.6, f - 1.3);
+  const letreiro = textPlane(b.hw * 2 - 1.4, 1.3, [1024, 80], (c, W, H) => {
+    c.fillStyle = '#fff3cf';
+    c.fillRect(0, 0, W, H);
+    c.fillStyle = '#8b1e2d';
+    c.font = FONT(74);
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText('CINE SÃO LUIZ', W / 2, H / 2 + 4);
+  });
+  letreiro.position.set(0, 4.6, f - 2.63);
+  letreiro.rotation.y = Math.PI;
+  g.add(letreiro);
+  const entrada = textPlane(b.hw * 2 - 1, 3.7, [1024, 224], (c, W, H) => {
+    c.fillStyle = '#5a2a22';
+    c.fillRect(0, 0, W, H);
+    ['#f6c445', '#2a9d8f', '#e94f37', '#3d5a80'].forEach((cor, i) => {
+      const x = i < 2 ? 30 + i * 140 : W - 290 + (i - 2) * 140;
+      c.fillStyle = '#f7f1de';
+      c.fillRect(x, 24, 118, 170);
+      c.fillStyle = cor;
+      c.fillRect(x + 8, 32, 102, 120);
+      c.fillStyle = 'rgba(0,0,0,0.45)';
+      c.beginPath();
+      c.arc(x + 59, 84, 26, 0, Math.PI * 2);
+      c.fill();
+      c.fillRect(x + 26, 112, 66, 40);
+      c.fillStyle = '#22252b';
+      c.fillRect(x + 16, 162, 86, 8);
+      c.fillRect(x + 30, 176, 58, 6);
+    });
+    for (let i = 0; i < 4; i++) {
+      c.fillStyle = '#b08d4f';
+      c.fillRect(330 + i * 92, 24, 86, H);
+      c.fillStyle = '#ffe2a0';
+      c.fillRect(337 + i * 92, 32, 72, H);
+    }
+  });
+  entrada.position.set(0, 1.85, f - 0.03);
+  entrada.rotation.y = Math.PI;
+  g.add(entrada);
+  return g;
+}
+
+/** Fonte: tanque redondo de pedra com água, prato no meio e o jato. */
+function fonte(b: Box): THREE.Group {
+  const g = new THREE.Group();
+  const pedra = std(b.color, 0.9, 0);
+  const agua = std(0x4fb3d1, 0.3, 0);
+  const R = b.hw;
+  addPart(g, new THREE.CylinderGeometry(R, R, b.h, 28, 1, true), pedra, 0, b.h / 2, 0);
+  addPart(g, new THREE.RingGeometry(R - 0.45, R, 28).rotateX(-Math.PI / 2), pedra, 0, b.h, 0);
+  addPart(g, new THREE.CircleGeometry(R - 0.4, 28).rotateX(-Math.PI / 2), agua, 0, b.h - 0.12, 0, false);
+  addPart(g, new THREE.CylinderGeometry(0.35, 0.5, 1.7, 12), pedra, 0, 0.85, 0);
+  addPart(g, new THREE.CylinderGeometry(1.5, 0.5, 0.45, 20), pedra, 0, 1.8, 0);
+  addPart(g, new THREE.CircleGeometry(1.35, 20).rotateX(-Math.PI / 2), agua, 0, 2.04, 0, false);
+  const jato = std(0xd9f3fa, 0.3, 0);
+  addPart(g, new THREE.ConeGeometry(0.22, 1.6, 8), jato, 0, 2.8, 0, false);
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4;
+    addPart(g, tube([Math.cos(a) * 1.4, 1.95, Math.sin(a) * 1.4], [Math.cos(a) * 1.9, b.h - 0.1, Math.sin(a) * 1.9], 0.06, 4), jato, 0, 0, 0, false);
+  }
+  return g;
+}
+
+/** Igreja matriz: nave com telhado de duas águas e a torre do sino na frente (sul, -z). */
+function igreja(b: Box): THREE.Group {
+  const g = new THREE.Group();
+  const parede = std(b.color, 0.9, 0);
+  const azul = std(0x3d6fa5, 0.8, 0);
+  const telha = std(0xa0442a, 0.9, 0);
+  const porta = std(0x5a3a22, 0.9, 0);
+  const w = b.hw * 2;
+  const f = -b.hd;
+  addPart(g, new THREE.BoxGeometry(w, b.h, b.hd * 2), parede, 0, b.h / 2, 0);
+  const aguas = new THREE.Shape([new THREE.Vector2(-b.hw - 0.5, 0), new THREE.Vector2(b.hw + 0.5, 0), new THREE.Vector2(0, 4)]);
+  addPart(g, new THREE.ExtrudeGeometry(aguas, { depth: b.hd * 2, bevelEnabled: false }).translate(0, 0, -b.hd), telha, 0, b.h, 0);
+  // Torre colada na fachada, com a pirâmide e a cruz.
+  addPart(g, new THREE.BoxGeometry(4.2, b.h + 7, 1.2), parede, 0, (b.h + 7) / 2, f + 0.3);
+  for (const y of [b.h - 1, b.h + 6.9]) addPart(g, new THREE.BoxGeometry(4.7, 0.35, 1.7), azul, 0, y, f + 0.3);
+  addPart(g, new THREE.ConeGeometry(2.8, 3.6, 4).rotateY(Math.PI / 4).scale(1, 1, 0.45), azul, 0, b.h + 8.8, f + 0.3);
+  addPart(g, new THREE.BoxGeometry(0.16, 1.6, 0.16), parede, 0, b.h + 11.2, f + 0.3);
+  addPart(g, new THREE.BoxGeometry(0.9, 0.16, 0.16), parede, 0, b.h + 11.4, f + 0.3);
+  addPart(g, new THREE.BoxGeometry(2, 3.6, 0.2), porta, 0, 1.8, f - 0.32);
+  addPart(g, new THREE.BoxGeometry(1.3, 2.2, 0.2), porta, 0, b.h + 3.4, f - 0.32);
+  for (const s of [-1, 1]) {
+    addPart(g, new THREE.BoxGeometry(1.4, 2.8, 0.2), porta, s * (b.hw - 1.8), 1.4, f - 0.02);
+    addPart(g, new THREE.BoxGeometry(0.5, b.h, 0.5), azul, s * b.hw, b.h / 2, f);
+    for (const z of [-5, 0, 5]) addPart(g, new THREE.BoxGeometry(0.2, 2.6, 1.1), azul, s * b.hw, 5, z);
+  }
+  return g;
+}
+
+/** Toboágua: torre com plataforma e dois tubos em curva que caem na piscina (para +x). */
+function toboagua(b: Box): THREE.Group {
+  const g = new THREE.Group();
+  const ferro = std(0x3d5a80, 0.7, 0);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) addPart(g, new THREE.BoxGeometry(0.35, b.h, 0.35), ferro, sx * (b.hw - 0.2), b.h / 2, sz * (b.hd - 0.2));
+  for (let y = 2; y < b.h; y += 2) addPart(g, new THREE.BoxGeometry(b.hw * 2, 0.18, b.hd * 2), std(b.color, 0.8, 0), 0, y, 0);
+  addPart(g, new THREE.BoxGeometry(b.hw * 2 + 0.8, 0.3, b.hd * 2 + 0.8), std(b.color, 0.8, 0), 0, b.h, 0);
+  addPart(g, new THREE.ConeGeometry(b.hw * 1.7, 1.8, 4).rotateY(Math.PI / 4), std(0xe94f37, 0.8, 0), 0, b.h + 3.4, 0);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) addPart(g, new THREE.BoxGeometry(0.15, 2.5, 0.15), ferro, sx * 1.6, b.h + 1.25, sz * 1.6);
+  [0xe94f37, 0x2a9d8f].forEach((cor, i) => {
+    const s = i ? 1 : -1;
+    const curva = new THREE.CatmullRomCurve3([[1.5, b.h + 0.4, s], [6, b.h - 1.2, s * 5], [11, b.h - 3.6, s * 7], [15, b.h - 6, s * 3], [19, 2, s * 2.5], [23, 0.7, s * 3]].map(([x, y, z]) => new THREE.Vector3(x, y, z)));
+    addPart(g, new THREE.TubeGeometry(curva, 36, 0.8, 8), std(cor, 0.6, 0), 0, 0, 0);
+    for (const t of [0.35, 0.6]) {
+      const p = curva.getPoint(t);
+      addPart(g, tube([p.x, 0, p.z], [p.x, p.y - 0.6, p.z], 0.14), ferro, 0, 0, 0);
+    }
+  });
+  return g;
+}
+
+/** Banco de praça: assento e encosto de ripas, pés de ferro. A caixa de colisão é só o assento. */
+function bancoPraca(b: Box): THREE.Group {
+  const g = new THREE.Group();
+  const ripa = std(b.color, 0.9, 0);
+  const ferro = std(0x2b303a, 0.7, 0.2);
+  for (const z of [-0.18, 0, 0.18]) addPart(g, new THREE.BoxGeometry(b.hw * 2, 0.07, 0.15), ripa, 0, b.h, z);
+  for (const y of [0.25, 0.45]) addPart(g, new THREE.BoxGeometry(b.hw * 2, 0.14, 0.06), ripa, 0, b.h + y, 0.3);
+  for (const s of [-1, 1]) {
+    addPart(g, new THREE.BoxGeometry(0.08, b.h, 0.5), ferro, s * (b.hw - 0.2), b.h / 2, 0);
+    addPart(g, new THREE.BoxGeometry(0.08, 0.6, 0.06), ferro, s * (b.hw - 0.2), b.h + 0.25, 0.34);
+  }
+  return g;
+}
+
+/**
+ * Shopping (o Iguatemi de Fortaleza): caixa clara com a frente (sul, -z) toda de vidro em quadros, cobertura em
+ * cunha que sobe e avança sobre a entrada, e o pergolado branco de pilares inclinados por cima da praça.
+ */
+function shopping(b: Box): THREE.Group {
+  const g = new THREE.Group();
+  const branco = std(0xf2f4f6, 0.7, 0);
+  const aco = std(0xcfd4da, 0.6, 0);
+  const frente = -b.hd;
+  addPart(g, new THREE.BoxGeometry(b.hw * 2, b.h, b.hd * 2 - 0.3), std(b.color, 0.9, 0), 0, b.h / 2, 0.15);
+  // Pele de vidro: um painel com os quadros na textura (reflexo do céu em degradê) e as lojas acesas no térreo.
+  const vidro = textPlane(b.hw * 2 - 1, b.h - 0.6, [1024, 256], (c, W, H) => {
+    const ceu = c.createLinearGradient(0, 0, 0, H);
+    ceu.addColorStop(0, '#6fa3bd');
+    ceu.addColorStop(0.6, '#35596c');
+    ceu.addColorStop(1, '#20323e');
+    c.fillStyle = ceu;
+    c.fillRect(0, 0, W, H);
+    for (let i = 0; i < 90; i++) {
+      c.fillStyle = i % 3 ? 'rgba(190,225,240,0.16)' : 'rgba(10,25,35,0.22)';
+      c.fillRect(((i * 37) % 48) * (W / 48), ((i * 5) % 8) * (H / 8), W / 48, H / 8);
+    }
+    c.fillStyle = 'rgba(255,226,160,0.75)';
+    for (let i = 0; i < 12; i++) if (i < 5 || i > 6) c.fillRect((i + 0.12) * (W / 12), H * 0.8, (W / 12) * 0.76, H * 0.17);
+    c.fillStyle = '#dfe7ea';
+    for (let i = 0; i <= 48; i++) c.fillRect((i * W) / 48 - 1, 0, 2, H);
+    for (let i = 0; i <= 8; i++) c.fillRect(0, (i * H) / 8 - 1, W, 2);
+    // Portas de entrada no meio.
+    c.fillStyle = '#f2f4f6';
+    c.fillRect(W / 2 - 66, H * 0.74, 132, H * 0.26);
+    c.fillStyle = '#152028';
+    for (let i = 0; i < 4; i++) c.fillRect(W / 2 - 60 + i * 31, H * 0.78, 27, H * 0.22);
+  });
+  vidro.position.set(0, (b.h - 0.6) / 2, frente - 0.02);
+  vidro.rotation.y = Math.PI;
+  g.add(vidro);
+  // Cobertura em cunha: baixa no oeste, alta e avançada no leste.
+  const cunha = new THREE.Shape([new THREE.Vector2(-b.hw - 2, 0), new THREE.Vector2(b.hw + 3, 4.4), new THREE.Vector2(b.hw + 3, 5.6), new THREE.Vector2(-b.hw - 2, 0.7)]);
+  addPart(g, new THREE.ExtrudeGeometry(cunha, { depth: b.hd * 2 + 5, bevelEnabled: false }).translate(0, 0, frente - 5), new THREE.MeshStandardMaterial({ color: 0xd9d3c7, emissive: 0x6b665d, roughness: 0.8 }), 0, b.h - 0.3, 0);
+  // Letreiro branco na frente da cobertura.
+  const letreiro = textPlane(15, 3.4, [1024, 232], (c, W, H) => {
+    c.fillStyle = '#ffffff';
+    c.fillRect(0, 0, W, H);
+    c.fillStyle = '#f2a900';
+    c.beginPath();
+    c.arc(118, H / 2, 74, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = '#ffffff';
+    c.beginPath();
+    c.arc(118, H / 2, 40, 0.5, Math.PI * 1.7);
+    c.arc(118, H / 2, 22, Math.PI * 1.7, 0.5, true);
+    c.fill();
+    c.fillStyle = '#3a3a3a';
+    c.font = FONT(150);
+    c.textAlign = 'left';
+    c.textBaseline = 'middle';
+    c.fillText('Enguatemir', 225, H / 2 + 8, W - 250);
+  });
+  letreiro.position.set(-20, b.h - 2.6, frente - 0.35);
+  letreiro.rotation.y = Math.PI;
+  g.add(letreiro);
+  // Pergolado: vigas brancas subindo do prédio para a rua.
+  const [z0, z1] = [frente, PILAR_SHOPPING_Z - 4];
+  const [y0, y1] = [b.h - 4.4, b.h - 1];
+  const [x0, x1] = [PILARES_SHOPPING[0]! - 4, PILARES_SHOPPING.at(-1)! + 4];
+  const alturaEm = (z: number) => y0 + ((z - z0) / (z1 - z0)) * (y1 - y0);
+  const vigas: THREE.BufferGeometry[] = [];
+  for (let x = x0; x <= x1 + 0.01; x += (x1 - x0) / 10) vigas.push(tube([x, y0, z0], [x, y1, z1], 0.13, 4));
+  for (let z = z0; z >= z1 - 0.01; z -= (z0 - z1) / 8) vigas.push(tube([x0, alturaEm(z), z], [x1, alturaEm(z), z], 0.1, 4));
+  for (const z of [z0 - 4, z1 + 1.5]) vigas.push(tube([x0, alturaEm(z) - 0.25, z], [x1, alturaEm(z) - 0.25, z], 0.22, 5));
+  for (const v of vigas) addPart(g, v, branco, 0, 0, 0);
+  // Pilares tortos: do pé (caixa de colisão em PILARES_SHOPPING) até a viga, abrindo para fora.
+  for (const x of PILARES_SHOPPING) {
+    const topo = z1 + 1.5;
+    addPart(g, tube([x, 0, PILAR_SHOPPING_Z], [x + Math.sign(x) * 2.2, alturaEm(topo) - 0.25, topo], 0.2, 8), branco, 0, 0, 0);
+    addPart(g, new THREE.CylinderGeometry(0.42, 0.5, 0.3, 10), aco, x, 0.15, PILAR_SHOPPING_Z);
+  }
+  return g;
+}
+
+/** Semáforo: altura da caixa e até onde o braço avança sobre a pista (m). */
+const SEM_Y = 5.4;
+const SEM_BRACO = 3.4;
+type Semaforo = Pick<Circle, 'x' | 'z' | 'yaw' | 'via'>;
+/** Poste com o braço por cima da mão que ele controla. As luzes entram à parte (luzesSemaforo), porque mudam. */
+function semaforo(c: Semaforo): THREE.Group {
+  const g = new THREE.Group();
+  g.position.set(c.x, 0, c.z);
+  // Frente da luz em +z; o braço sai para o lado da pista (+x de quem está dentro do grupo).
+  g.rotation.y = c.yaw ?? 0;
+  const cinza = std(0x4c525b, 0.6, 0.2);
+  const caixa = std(0x1b1e23, 0.8, 0);
+  addPart(g, new THREE.CylinderGeometry(0.1, 0.14, SEM_Y + 0.9, 8), cinza, 0, (SEM_Y + 0.9) / 2, 0);
+  addPart(g, tube([0, SEM_Y + 0.6, 0], [-SEM_BRACO, SEM_Y + 0.6, 0], 0.07), cinza, 0, 0, 0);
+  addPart(g, new THREE.BoxGeometry(0.56, 1.6, 0.34), caixa, -SEM_BRACO, SEM_Y, 0);
+  return g;
+}
+
+/** Ciclo: verde, amarelo e vermelho (s). A outra via fica meia volta atrás. */
+const SEM_CICLO = { verde: 8, amarelo: 2, total: 20 };
+/** Qual luz está acesa (0 vermelho, 1 amarelo, 2 verde) na `via`, no instante `s` (segundos). */
+export function luzAcesa(via: 0 | 1, s: number): 0 | 1 | 2 {
+  const t = (s + (via * SEM_CICLO.total) / 2) % SEM_CICLO.total;
+  return t < SEM_CICLO.verde ? 2 : t < SEM_CICLO.verde + SEM_CICLO.amarelo ? 1 : 0;
+}
+
+/** As três luzes de todos os semáforos numa draw call; a cor troca quando o ciclo anda (hora do relógio: igual para todos). */
+function luzesSemaforo(scene: THREE.Scene, circles: readonly Circle[]): void {
+  const sem = circles.filter((c) => c.kind === 'semaforo');
+  if (!sem.length) return;
+  const mesh = new THREE.InstancedMesh(new THREE.CircleGeometry(0.2, 14), new THREE.MeshBasicMaterial({ color: 0xffffff }), sem.length * 3);
+  const giro = new THREE.Matrix4();
+  sem.forEach((c, i) => {
+    giro.makeRotationY(c.yaw ?? 0).setPosition(c.x, 0, c.z);
+    for (let k = 0; k < 3; k++) mesh.setMatrixAt(i * 3 + k, giro.clone().multiply(new THREE.Matrix4().makeTranslation(-SEM_BRACO, SEM_Y + 0.5 - k * 0.5, 0.18)));
+  });
+  const ACESA = [0xff2d20, 0xffc21a, 0x2bff6a].map((c) => new THREE.Color(c));
+  const apagada = ACESA.map((c) => c.clone().multiplyScalar(0.12));
+  let antes = '';
+  const pintar = () => {
+    const s = Date.now() / 1000;
+    const luz = [luzAcesa(0, s), luzAcesa(1, s)] as const;
+    if (antes === luz.join()) return;
+    antes = luz.join();
+    sem.forEach((c, i) => {
+      for (let k = 0; k < 3; k++) mesh.setColorAt(i * 3 + k, (luz[c.via ?? 0] === k ? ACESA : apagada)[k]!);
+    });
+    mesh.instanceColor!.needsUpdate = true;
+  };
+  pintar();
+  mesh.onBeforeRender = pintar;
+  scene.add(mesh);
+}
+
 // ---------------------------------------------------------------- muro da borda da cidade
 
+/** Reboco pintado da cor do muro: pontinhos, manchas e escorrido de chuva. Repete a cada 4 m. */
+function rebocoMat(color: string): THREE.MeshStandardMaterial {
+  const key = `reboco|${color}`;
+  let m = MATS.get(key);
+  if (m) return m;
+  const rng = { seed: 0x4eb0 };
+  const r = () => nextRandom(rng);
+  const tex = canvasTexture(256, 256, (g) => {
+    g.fillStyle = color;
+    g.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 7; i++) {
+      const [x, y, rad] = [r() * 256, r() * 256, 20 + r() * 45];
+      const grad = g.createRadialGradient(x, y, 0, x, y, rad);
+      const ink = r() < 0.5 ? '255,255,255' : '40,30,20';
+      grad.addColorStop(0, `rgba(${ink},0.13)`);
+      grad.addColorStop(1, `rgba(${ink},0)`);
+      g.fillStyle = grad;
+      g.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+    }
+    for (let i = 0; i < 2600; i++) {
+      g.fillStyle = r() < 0.5 ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.09)';
+      g.fillRect(r() * 256, r() * 256, 1.5, 1.5);
+    }
+  });
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  MATS.set(key, (m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 })));
+  return m;
+}
+
+/** Cores de muro de casa, uma por variação. */
+const MURO_CORES = ['#d8cbb0', '#9fc3c9', '#e0b48a', '#cfd3c2', '#e3cf86', '#c9a7a0'];
 /** Muro rebocado e desbotado (6 variações): reboco caído mostrando tijolo, mancha de chuva, rodapé sujo, pichação e, em parte delas, letreiro pintado. Quadro de 8 × 6 m. */
 function muroMat(v: number, H = 384): THREE.MeshStandardMaterial {
   const key = `muro-borda-${v}`;
@@ -2024,7 +3165,7 @@ function muroMat(v: number, H = 384): THREE.MeshStandardMaterial {
   const rnd = () => nextRandom(r);
   const W = 512;
   const tex = canvasTexture(W, H, (g) => {
-    g.fillStyle = '#c9bfa8';
+    g.fillStyle = MURO_CORES[v % MURO_CORES.length]!;
     g.fillRect(0, 0, W, H);
     // Textura do reboco: pontinhos claros e escuros.
     for (let i = 0; i < 2600; i++) {
@@ -2038,8 +3179,8 @@ function muroMat(v: number, H = 384): THREE.MeshStandardMaterial {
       g.fillStyle = 'rgba(255,255,255,0.08)';
       g.fillRect(x + 18, 0, 3, H);
     }
-    // Reboco caído: tijolo à mostra.
-    for (let k = 0; k < 3; k++) {
+    // Reboco caído: tijolo à mostra (um por trecho: três viravam bolinhas).
+    for (let k = 0; k < 1; k++) {
       const px = 40 + rnd() * (W - 160);
       const py = 30 + rnd() * (H - 140);
       const pw = 50 + rnd() * 70;

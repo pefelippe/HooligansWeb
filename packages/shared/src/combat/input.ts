@@ -12,7 +12,8 @@ export const Buttons = {
   JUMP: 1 << 8,
   SPECIAL: 1 << 9,
   SHOUT: 1 << 10,
-  USE: 1 << 11,
+  /** Recarregar a arma de fogo (R com ela na mão). */
+  RELOAD: 1 << 11,
   HEAL: 1 << 12,
   /** Troca o alvo do lock-on (roda do mouse). */
   LOCK_NEXT: 1 << 13,

@@ -12,11 +12,15 @@ describe('anti-bolinho', () => {
     const b = fighter(s, 'b');
     expect(b.slowUntil).toBeGreaterThan(s.tick);
     // Tenta correr: continua andando.
-    run(s, data, 30, () => ({ b: inp(Buttons.RUN, FACE_MINUS_Z, 1, 0) }));
+    run(s, data, 14, () => ({ b: inp(Buttons.RUN, FACE_MINUS_Z, 1, 0) }));
+    expect(b.state).toBe('idle');
     expect(b.running).toBe(false);
+    // Passa logo: dá para correr para longe.
+    run(s, data, 15, () => ({ b: inp(Buttons.RUN, FACE_MINUS_Z, 1, 0) }));
+    expect(b.running).toBe(true);
   });
 
-  it('quebra-trava: no 4º golpe seguido a vítima fica intocável', () => {
+  it('quebra-trava: no 3º golpe seguido a vítima fica intocável', () => {
     const { s, data } = duel();
     const b = fighter(s, 'b');
     b.comboHits = c.stunBreak.hits - 1;
@@ -76,13 +80,13 @@ describe('anti-bolinho', () => {
     expect(b.furyArmorUntil).toBe(0);
   });
 
-  it('caído na fúria: ela acaba na hora', () => {
-    const { s, data } = duel({ rules: { downed: true } });
+  it('nocauteado na fúria: ela acaba na hora', () => {
+    const { s, data } = duel();
     const b = fighter(s, 'b');
     b.furyArmorUntil = 1000;
     b.hp = 1;
     const ev = run(s, data, 12, (t) => ({ a: inp(tap(LIGHT, 1, t), FACE_PLUS_Z), b: inp(0, FACE_MINUS_Z) }));
-    expect(b.state).toBe('downed');
+    expect(b.state).toBe('ko');
     expect(ofType(ev, 'furyEnd').map((e) => e.fighter)).toEqual(['b']);
     expect(b.furyArmorUntil).toBe(0);
   });

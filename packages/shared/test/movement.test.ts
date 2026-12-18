@@ -163,7 +163,7 @@ describe('travessias', () => {
   });
 
   it('levar golpe no meio do pulo derruba de lá (taco alcança)', () => {
-    const { s, data } = duel({ a: { pos: { x: 0, z: 1 } }, b: { pos: { x: 0, z: 3.2 }, weapon: 'taco' }, collision: solids(GRADE) });
+    const { s, data } = duel({ a: { pos: { x: 0, z: 1 } }, b: { pos: { x: 0, z: 2.8 }, weapon: 'taco' }, collision: solids(GRADE) });
     const a = fighter(s, 'a');
     const ev = run(s, data, 14, (t) => ({ a: RUN_Z(tap(Buttons.JUMP, 1, t)), b: inp(tap(Buttons.LIGHT, 1, t), FACE_MINUS_Z) }));
     expect(ofType(ev, 'hit').some((h) => h.target === 'a')).toBe(true);

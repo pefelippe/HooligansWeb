@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { QUALITY_LEVELS, stepQuality } from './quality';
+import { pixelRatioFor, QUALITY_LEVELS, stepQuality } from './quality';
 
 const run = (fps: number, seconds: number, start = { level: 0, lowFor: 0 }) => {
   let s = start;
@@ -27,5 +27,16 @@ describe('stepQuality', () => {
     const low = run(20, 30);
     expect(low.level).toBe(QUALITY_LEVELS.length - 1);
     expect(run(144, 30, low).level).toBe(QUALITY_LEVELS.length - 1);
+  });
+});
+
+describe('pixelRatioFor', () => {
+  it('supersampling 2× só em tela pequena', () => {
+    expect(pixelRatioFor(0, 1280, 720)).toBe(2);
+    expect(pixelRatioFor(0, 1920, 1080)).toBe(1.25);
+    expect(pixelRatioFor(0, 3840, 2160)).toBe(1);
+  });
+  it('não passa do nível escolhido', () => {
+    expect(pixelRatioFor(2, 800, 600)).toBe(1);
   });
 });

@@ -26,3 +26,13 @@ export function stepQuality(s: QualityState, fps: number, dt: number): QualitySt
   if (lowFor < LOW_FOR_S || s.level >= QUALITY_LEVELS.length - 1) return { level: s.level, lowFor };
   return { level: s.level + 1, lowFor: 0 };
 }
+
+/** Teto de pixels renderizados (~2560 × 1440): acima disso o supersampling custa caro e quase não se vê. */
+export const MAX_PIXELS = 2560 * 1440;
+
+/** pixelRatio do nível, limitado pelo tamanho da tela: 2 só em tela pequena; em tela grande cai até 1 (nunca abaixo). */
+export function pixelRatioFor(level: number, cssW: number, cssH: number): number {
+  const want = QUALITY_LEVELS[Math.min(level, QUALITY_LEVELS.length - 1)]!.pixelRatio;
+  const cap = Math.sqrt(MAX_PIXELS / Math.max(1, cssW * cssH));
+  return Math.min(want, Math.max(1, Math.round(cap * 4) / 4));
+}

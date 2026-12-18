@@ -1,5 +1,7 @@
+/* global process, fetch, setTimeout, WebSocket, console, Buffer */
 // Prints das 4 cenas fixas (?shot=...) no Chrome sem janela, com fps, draw calls e triângulos.
-// Uso: node scripts/shots.mjs <rótulo> [url-do-dev-server]   (ex.: node scripts/shots.mjs antes http://localhost:5173)
+// Uso: node scripts/shots.mjs <rótulo> [url-do-dev-server]   SHOTS=orla,sede-30,centro&hora=noite escolhe as cenas.
+//   (ex.: node scripts/shots.mjs antes http://localhost:5173)
 // Sem URL, sobe o `vite` numa porta livre e derruba no fim. PNGs em shots/<rótulo>/ (na raiz do repo).
 // Headless pode renderizar por software: o fps é só comparativo; draw calls e triângulos são o orçamento real.
 import { spawn } from 'node:child_process';
@@ -73,6 +75,9 @@ function cdp(url) {
   const wait = new Map();
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
+    // Erros da página (shader que não compila, exceção) aparecem no log do script.
+    if (m.method === 'Runtime.exceptionThrown') console.log('  erro na página:', m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text);
+    if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'warning')) console.log(`  console.${m.params.type}:`, m.params.args.map((a) => a.value ?? a.description ?? '').join(' ').slice(0, 300));
     if (m.id && wait.has(m.id)) {
       const [ok, fail] = wait.get(m.id);
       wait.delete(m.id);
@@ -95,6 +100,7 @@ base ??= await startVite();
 const page = cdp(await startChrome());
 await page.open;
 await page.send('Page.enable');
+await page.send('Runtime.enable');
 await page.send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: false });
 const gpu = await page.send('Runtime.evaluate', {
   expression: `(() => { const g = document.createElement('canvas').getContext('webgl2'); const d = g && g.getExtension('WEBGL_debug_renderer_info'); return d ? g.getParameter(d.UNMASKED_RENDERER_WEBGL) : 'desconhecida'; })()`,
@@ -114,8 +120,14 @@ for (const name of SCENES) {
     console.log(`${name}: sem resultado (timeout)`);
     continue;
   }
+  if (res.png) {
+    // Imagem pronta da própria página (com fundo transparente).
+    writeFileSync(join(out, `${name}.png`), Buffer.from(res.png.split(',')[1], 'base64'));
+    console.log(name, JSON.stringify(res.secs));
+    continue;
+  }
   const png = await page.send('Page.captureScreenshot', { format: 'png' });
-  writeFileSync(join(out, `${name}.png`), Buffer.from(png.data, 'base64'));
+  writeFileSync(join(out, `${name.replace(/[^\w-]+/g, '-')}.png`), Buffer.from(png.data, 'base64'));
   rows.push(res);
   console.log(`${name.padEnd(7)} fps ${String(res.fps).padStart(4)}  ${String(res.ms).padStart(6)} ms  calls ${String(res.calls).padStart(4)} (sem sombra ${String(res.mainCalls).padStart(4)})  tris ${String(res.tris).padStart(7)}`);
 }

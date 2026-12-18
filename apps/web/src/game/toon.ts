@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { windShader } from './vegetation';
 
 // Visual de HQ dos lutadores: sombra chapada matizada, aro de luz na silhueta e traço de nanquim
 // com espessura constante na tela (ver docs/plano-personagens-hq.md, Fase 1).
@@ -44,7 +45,8 @@ const OUTLINE_SCREEN = 0.003;
  * `userData.geoScale`: escala da geometria até metros quando a malha é quantizada (glTF).
  */
 export function outlineMaterial(color: number, smooth = false): THREE.MeshBasicMaterial {
-  const m = new THREE.MeshBasicMaterial({ color, side: THREE.BackSide });
+  // Fora do tone mapping: a cor do time sai pura (o ACES lavava o azul e o vermelho do contorno).
+  const m = new THREE.MeshBasicMaterial({ color, side: THREE.BackSide, toneMapped: false });
   m.onBeforeCompile = (s) => {
     s.uniforms.uGeoScale = { value: (m.userData.geoScale as number | undefined) ?? 1 };
     s.vertexShader = s.vertexShader
@@ -62,6 +64,29 @@ export function outlineMaterial(color: number, smooth = false): THREE.MeshBasicM
   };
   m.customProgramCacheKey = () => (smooth ? 'outline-smooth' : 'outline');
   return m;
+}
+
+/**
+ * Contorno de aliado na cor da torcida: a mais saturada das duas, fugindo do vermelho (que é do inimigo) e
+ * clareada para ler no escuro. Torcida sem cor (preto e branco) fica com branco.
+ */
+export function allyOutline(cores: readonly [string, string]): number {
+  const hsl = { h: 0, s: 0, l: 0 };
+  let best: THREE.Color | null = null;
+  let score = 0.2;
+  for (const c of cores) {
+    const col = new THREE.Color(c);
+    col.getHSL(hsl);
+    const reddish = hsl.h < 0.1 || hsl.h > 0.92;
+    const sc = hsl.s * (reddish ? 0.3 : 1) * (hsl.l > 0.08 && hsl.l < 0.95 ? 1 : 0);
+    if (sc > score) {
+      score = sc;
+      best = col;
+    }
+  }
+  if (!best) return 0xffffff;
+  best.getHSL(hsl);
+  return best.setHSL(hsl.h, Math.max(hsl.s, 0.7), Math.max(hsl.l, 0.55)).getHex();
 }
 
 /** Normal média dos vértices na mesma posição (costuras de UV e quinas), para a casca do contorno. */
@@ -112,7 +137,18 @@ export function toonifyScene(root: THREE.Object3D): void {
         depthWrite: src.depthWrite,
         alphaTest: src.alphaTest,
         vertexColors: src.vertexColors,
+        // Sombra gravada pela face iluminada: pela de trás (padrão do three), a parede de costas para o sol fazia sombra nela mesma e piscava.
+        shadowSide: src.side === THREE.FrontSide ? THREE.FrontSide : null,
       });
+      if (src.userData.wind) {
+        // Folhagem: toon + vento no vertex shader (vegetation.ts).
+        const tm = m;
+        tm.onBeforeCompile = (sh) => {
+          toonShader(sh, tm);
+          windShader(sh);
+        };
+        tm.customProgramCacheKey = () => 'toon-wind';
+      }
       done.set(src, m);
       src.dispose();
     }

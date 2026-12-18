@@ -1,4 +1,4 @@
-import { type CharacterVisual, clampVisual, type DailyDef, getTorcida, levelFromXp, randomVisual, sanitizeNick, validateVisual, visualSeed } from '@torcidas/shared';
+import { type CharacterVisual, clampVisual, type DailyDef, getTorcida, levelFromXp, type QueueMode, randomVisual, sanitizeNick, validateVisual, visualSeed } from '@torcidas/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, authClient } from './api';
 import { joinQueue, retryable } from './queue';
@@ -86,7 +86,7 @@ export function App() {
     }
   }, []);
   useEffect(() => {
-    load().catch(() => setError(import.meta.env.PROD ? 'Servidor fora do ar. Tente de novo em instantes.' : 'API fora do ar (http://localhost:3000)'));
+    load().catch(() => setError(import.meta.env.PROD ? 'Servidor fora do ar. Tente de novo em instantes.' : `API fora do ar (${import.meta.env.VITE_API_URL ?? 'http://localhost:3000'}) ou banco desligado (docker compose up -d)`));
   }, [load]);
 
   // Convite por link: entra na sala assim que estiver logado e com perfil.
@@ -113,13 +113,16 @@ export function App() {
 
   /** Cada clique em Jogar (ou sair) invalida o laço de tentativas anterior. */
   const playRun = useRef(0);
-  async function play() {
+  /** Último modo escolhido: "jogar de novo" e a reconexão repetem. */
+  const lastMode = useRef<QueueMode>('morro');
+  async function play(mode: QueueMode = lastMode.current) {
+    lastMode.current = mode;
     const run = ++playRun.current;
     const live = () => run === playRun.current;
     setJoining(true);
     setError(null);
     try {
-      const m = await joinQueue(() => api<{ ticket: string; serverUrl: string }>('/queue', { method: 'POST', body: '{}' }), {
+      const m = await joinQueue(() => api<{ ticket: string; serverUrl: string }>('/queue', { method: 'POST', body: JSON.stringify({ mode }) }), {
         live,
         onWait: (s) => setError(`Servidor de jogo fora do ar. Tentando de novo em ${s}s…`),
       });
@@ -217,7 +220,7 @@ export function App() {
       daily={me.daily}
       joining={joining}
       error={error}
-      onPlay={play}
+      onPlay={(mode) => void play(mode)}
       onCancelPlay={() => {
         playRun.current++;
         setJoining(false);

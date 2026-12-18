@@ -1,8 +1,8 @@
-import { attackPhase, type Fighter, isAirborne, isAlive, isStanding } from './combat/fsm';
+import { attackPhase, type Fighter, isAirborne, isAlive } from './combat/fsm';
 import { dist, yawTo } from './combat/geometry';
 import { Buttons, type PlayerInput } from './combat/input';
 import { BANDAGEM, BOMBA, canBuy, CURATIVO, GAS } from './combat/shop';
-import { canRevive, downedAllyInRange, inSede } from './combat/sim';
+import { inSede, reserveOf } from './combat/sim';
 import type { TeamSide, Vec2 } from './combat/types';
 import { DEFAULT_COMBAT_DATA } from './combat/weapons';
 import { type ControlPointDef, findTraverse, inDominacao, inRect, type Rect, shoreFrom, waterAt } from './map';
@@ -14,6 +14,9 @@ import { nextRandom } from './rng';
 // recuar com HP baixo e comprar arma na sede. Serve para completar vagas e para teste de carga.
 
 export type BotMode = 'perseguir' | 'atacar' | 'recuar';
+/** Bot só atira até aqui (m): a arma alcança mais, mas tiro certeiro de quem você nem vê não tem graça. */
+const BOT_SHOT_RANGE = 20;
+
 /** Papel no bandeirão: atacante busca o bandeirão rival, defensor guarda o próprio, caçador briga no meio. */
 export type BotRole = 'atacante' | 'defensor' | 'cacador';
 
@@ -97,14 +100,14 @@ export function botInput(m: MatchState, brain: BotBrain): PlayerInput {
     if (plan && plan.kind !== 'subir') input.buttons |= Buttons.JUMP;
   }
   // Procura bolinho a cada 10 ticks (a busca é quadrática no número de lutadores).
-  if (self && m.sim.tick % 10 === 0 && (self.bombas > 0 || self.gases > 0) && isStanding(self) && m.sim.tick >= self.throwReadyTick + 600) throwAtCrowd(m, self, input); // bot espera 10 s entre arremessos
+  if (self && m.sim.tick % 10 === 0 && (self.bombas > 0 || self.gases > 0) && isAlive(self) && m.sim.tick >= self.throwReadyTick + 600) throwAtCrowd(m, self, input); // bot espera 10 s entre arremessos
   return input;
 }
 
 /** Bolinho rival (3+) caindo no alcance do arremesso: joga bomba (ou gás) nele. */
 function throwAtCrowd(m: MatchState, self: Fighter, input: PlayerInput): void {
   const t = DEFAULT_COMBAT_DATA.constants.throwables;
-  const enemies = m.sim.fighters.filter((f) => f.team !== self.team && isStanding(f));
+  const enemies = m.sim.fighters.filter((f) => f.team !== self.team && isAlive(f));
   const center = enemies.find(
     (e) => Math.abs(dist(e.pos, self.pos) - t.range) < 1.5 && enemies.filter((o) => dist(o.pos, e.pos) <= t.bomba.radius).length >= 4,
   );
@@ -122,9 +125,6 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
   const c = DEFAULT_COMBAT_DATA.constants;
   const mySede = s.sedes.find((sd) => sd.team === self.team)?.pos ?? { x: 0, z: 0 };
   const inMySede = inSede(s, self)?.team === self.team;
-
-  // Caído: não se mexe, espera um aliado.
-  if (self.state === 'downed') return idle;
 
   // Caiu na água funda (empurrado, carro afundou): nada até a margem mais perto, sem braçada forte (gasta o ar).
   const shore = self.water === 'fundo' ? shoreFrom(m.map.water, self.pos) : null;
@@ -149,28 +149,8 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
   if (inMySede && self.bombas < 1 && self.money >= BOMBA.preco + 400) matchBuy(m, self.id, BOMBA.id);
   if (inMySede && self.gases < 1 && self.money >= GAS.preco + 600) matchBuy(m, self.id, GAS.id);
 
-  const standingEnemies = s.fighters.filter((f) => f.team !== self.team && isAlive(f) && f.state !== 'downed');
+  const standingEnemies = s.fighters.filter((f) => f.team !== self.team && isAlive(f));
   const nearestEnemyD = Math.min(Infinity, ...standingEnemies.map((f) => dist(f.pos, self.pos)));
-
-  // Levantando um aliado: segura o X enquanto ninguém chega perto.
-  if (self.state === 'reviving') return { ...idle, buttons: nearestEnemyD > 1.8 ? Buttons.USE : 0 };
-
-  // Aliado caído por perto e sem inimigo em cima: vai levantar.
-  const downedAlly = s.fighters
-    .filter((f) => f.team === self.team && f.state === 'downed' && f.water !== 'fundo')
-    .sort((a, b) => dist(a.pos, self.pos) - dist(b.pos, self.pos))[0];
-  const allyD = downedAlly ? dist(downedAlly.pos, self.pos) : Infinity;
-  // Em combate não dá para levantar (dano recente ou inimigo perto): nem tenta.
-  if (downedAlly && allyD < 12 && canRevive(s, self, downedAlly) && self.state === 'idle') {
-    if (downedAllyInRange(s, self)) {
-      // Borda de subida: solta um tick antes de apertar.
-      return { ...idle, aim: yawTo(self.pos, downedAlly.pos), buttons: s.tick % 2 === 0 ? Buttons.USE : 0 };
-    }
-    const dx = downedAlly.pos.x - self.pos.x;
-    const dz = downedAlly.pos.z - self.pos.z;
-    const len = Math.hypot(dx, dz) || 1;
-    return { moveX: dx / len, moveZ: dz / len, aim: yawTo(self.pos, downedAlly.pos), buttons: Buttons.RUN };
-  }
 
   // Curativo com vida baixa e ninguém em cima.
   if (self.hp < 40 && self.curativos > 0 && nearestEnemyD > 3 && self.state === 'idle') {
@@ -181,15 +161,11 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
   if (self.hp < 30 && self.curativos === 0) brain.mode = 'recuar';
   else if (brain.mode === 'recuar' && self.hp >= 85) brain.mode = 'perseguir';
 
-  // Alvo: inimigo vivo mais próximo, fora da sede dele. Caído por perto tem prioridade (finalizar).
+  // Alvo: inimigo vivo mais próximo, fora da sede dele.
   // Quem está nadando no fundo fica de fora (bot não entra na água funda).
   const enemies = s.fighters.filter((f) => f.team !== self.team && isAlive(f) && s.tick >= f.protectedUntil && f.water !== 'fundo');
   let target = enemies.find((f) => f.id === brain.targetId);
-  const downedEnemy = enemies.find((f) => f.state === 'downed' && dist(f.pos, self.pos) < 2.2);
-  if (downedEnemy) {
-    target = downedEnemy;
-    brain.targetId = downedEnemy.id;
-  } else if (!target || s.tick % 30 === 0) {
+  if (!target || s.tick % 30 === 0) {
     target = enemies
       // Na briga, não fica caçando quem está na própria sede; no bandeirão, a sede rival é o objetivo.
       .filter((f) => m.mode === 'bandeirao' || inSede(s, f)?.team !== f.team)
@@ -257,7 +233,9 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
     if (!self.carrying) {
       // Bandeirão próprio roubado: caça o carregador.
       const thief = ownFlag.carrier ? s.fighters.find((f) => f.id === ownFlag.carrier) : undefined;
-      if (thief && dist(thief.pos, self.pos) < 22) {
+      // Os dois roubados: ninguém pontua até um cair, então quem não guarda a sede vai atrás dele onde estiver.
+      const impasse = enemyFlag.state === 'carried' && brain.role !== 'defensor';
+      if (thief && (impasse || dist(thief.pos, self.pos) < 22)) {
         brain.targetId = thief.id;
         target = thief;
         if (dist(thief.pos, self.pos) > 2) return go(thief.pos);
@@ -295,7 +273,7 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
         } else {
           // Posição de guarda na entrada do galpão (não em cima do bandeirão, para não bloquear a passagem).
           const door = m.map.sedes[myTeam]!.doors[0]?.inside ?? ownFlag.home;
-          const post = { x: door.x, z: door.z + (brain.aggression > 0.6 ? 2 : -2) };
+          const post = { x: door.x, z: door.z + (brain.aggression > 0.6 ? 2 : -2) + Math.sin(roamAngle(s.tick, brain)) * 2 };
           if (dist(self.pos, post) > 1.5) return go(post, false);
           return { ...idle, aim: yawTo(self.pos, { x: 0, z: 0 }) };
         }
@@ -306,26 +284,32 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
   // ------------------------------------------------------------ pontos de controle (briga)
   // Caçadores seguem caçando; o resto disputa as dominações: só para para brigar com quem encostar
   // ou com inimigo dentro do lugar (que impede a captura).
-  if (m.mode === 'briga' && m.points.length && brain.role !== 'cacador' && brain.mode !== 'recuar') {
+  if (m.mode !== 'bandeirao' && m.points.length && brain.role !== 'cacador' && brain.mode !== 'recuar') {
     const goal = pointGoal(m, self.team, mySede, brain.pointPref);
     if (goal) {
       const justHit = s.tick - self.lastCombatTick < 45;
       const adjacent = standingEnemies.find((f) => dist(f.pos, self.pos) < (justHit ? 3.5 : 2));
       const intruder = standingEnemies.filter((f) => inDominacao(f.pos, goal)).sort((a, b) => dist(a.pos, self.pos) - dist(b.pos, self.pos))[0];
-      const foe = adjacent ?? (rectsDist(goal.area, self.pos) < 6 ? intruder : undefined);
+      // Segurando o lugar, parte para cima de quem chega perto (até 2 por rival; o resto continua na ronda).
+      const raider = standingEnemies
+        .filter((f) => dist(f.pos, self.pos) < 16 && rectsDist(goal.area, f.pos) < 10 && slotsTaken(s.fighters, self, f) < BOT_ATTACKERS)
+        .sort((a, b) => dist(a.pos, self.pos) - dist(b.pos, self.pos))[0];
+      const foe = adjacent ?? (rectsDist(goal.area, self.pos) < 6 ? (intruder ?? raider) : undefined);
       if (foe) {
         brain.targetId = foe.id;
         target = foe;
       } else {
-        // Vai para uma vaga dentro do lugar (espalhados pela preferência) e segura assim que entra.
+        // Vai direto para uma vaga no lugar; lá dentro faz ronda, trocando de canto a cada 2 a 4 s.
         const r = goal.area[brain.pointPref % goal.area.length]!;
-        const spot = { x: r.x + Math.cos(brain.aggression * 20) * r.hw * 0.6, z: r.z + Math.sin(brain.aggression * 20) * r.hd * 0.6 };
+        const a = inDominacao(self.pos, goal) ? roamAngle(s.tick, brain) : brain.aggression * 20;
+        const spot = { x: r.x + Math.cos(a) * r.hw * 0.7, z: r.z + Math.sin(a) * r.hd * 0.7 };
         if (!inDominacao(self.pos, goal)) {
           const wp = waypoint(m, self.pos, spot);
           const far = dist(self.pos, spot) > 8;
           return { ...moveTo(wp), aim: yawTo(self.pos, wp), buttons: far && self.stamina > c.maxStamina * 0.15 ? Buttons.RUN : 0 };
         }
-        return { ...idle, aim: yawTo(self.pos, nearestEnemyPos(standingEnemies, self.pos) ?? goal.pos) };
+        const aim = yawTo(self.pos, nearestEnemyPos(standingEnemies, self.pos) ?? goal.pos);
+        return dist(self.pos, spot) > 0.8 ? { ...moveTo(spot), aim, buttons: 0 } : { ...idle, aim };
       }
     }
   }
@@ -336,13 +320,14 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
   }
   if (!target) {
     // Sem alvo à vista: avança pelo estacionamento até um ponto de encontro (varia por bot).
-    const rally = { x: -(Math.sign(mySede.x) || -1) * (brain.aggression - 0.5) * 16, z: (brain.aggression * 37) % 1 > 0.5 ? 2 : -2 };
+    const a = roamAngle(s.tick, brain);
+    const rally = { x: -(Math.sign(mySede.x) || -1) * (brain.aggression - 0.5) * 16 + Math.cos(a) * 4, z: ((brain.aggression * 37) % 1 > 0.5 ? 2 : -2) + Math.sin(a) * 4 };
     if (dist(self.pos, rally) < 1.5) return { ...idle, aim: self.facing };
     return { ...moveTo(rally), aim: yawTo(self.pos, rally), buttons: 0 };
   }
 
   // Fila de ataque: no máximo BOT_ATTACKERS aliados em cima do mesmo alvo. Sobrou: troca de alvo ou espera em volta.
-  if (target.state !== 'downed' && slotsTaken(s.fighters, self, target) >= BOT_ATTACKERS) {
+  if (slotsTaken(s.fighters, self, target) >= BOT_ATTACKERS) {
     const free = standingEnemies
       .filter((f) => f.id !== target!.id && dist(f.pos, self.pos) < 14 && slotsTaken(s.fighters, self, f) < BOT_ATTACKERS)
       .sort((a, b) => dist(a.pos, self.pos) - dist(b.pos, self.pos))[0];
@@ -363,7 +348,7 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
   const aim = yawTo(self.pos, target.pos);
   const weapon = DEFAULT_COMBAT_DATA.weapons[self.weapon];
   const first = weapon?.moves.light[0];
-  const reach = first?.hitbox.shape === 'arc' ? first.hitbox.range : first?.hitbox.shape === 'capsule' ? first.hitbox.to : 1.1;
+  const reach = first?.hitbox.shape === 'arc' ? first.hitbox.range : first?.hitbox.shape === 'capsule' && !(weapon?.municao && !self.durability && !reserveOf(self, weapon)) ? Math.min(first.hitbox.to, BOT_SHOT_RANGE) : 1.1;
 
   // Reação a um golpe vindo: bloquear (ou esquivar) depois de um atraso.
   const incoming = target.state === 'attack' && target.move && attackPhase(target.move.def, target.stateTick) === 'startup' && d < reach + 1.8;
@@ -382,8 +367,12 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
   // Fúria cheia: solta quando está cercado ou com pouca vida e o alvo colado.
   if (self.fury >= c.fury.max && (self.state === 'idle' || self.state === 'hitstun' || self.state === 'staggered' || self.state === 'block')) {
     let near = 0;
-    for (const f of s.fighters) if (f.team !== self.team && isStanding(f) && dist(f.pos, self.pos) < 2.5) near++;
+    for (const f of s.fighters) if (f.team !== self.team && isAlive(f) && dist(f.pos, self.pos) < 2.5) near++;
     if (near >= 2 || (self.hp < c.maxHp * 0.35 && d < 2.5)) return { moveX: 0, moveZ: 0, aim, buttons: Buttons.FURY };
+  }
+  // Preso num combo: rola para fora (quem defende melhor reage mais vezes).
+  if (self.state === 'hitstun' && self.comboHits >= c.escape.afterHits && s.tick >= self.dodgeReadyTick && self.stamina >= c.escape.staminaCost && rand() < brain.defense * 0.15) {
+    return { ...moveTo(target.pos, true), aim, buttons: Buttons.DODGE };
   }
   let buttons = 0;
   if (brain.reaction && s.tick >= brain.reactAt) {
@@ -416,9 +405,9 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
   // Ataca com cadência: alterna apertar/soltar para gerar bordas. Às vezes pesado ou chute.
   if (self.state === 'idle' || self.state === 'attack') {
     const r = rand();
-    const allies = s.fighters.filter((f) => f.team === self.team && f.state !== 'downed' && isAlive(f) && dist(f.pos, self.pos) < 8).length;
+    const allies = s.fighters.filter((f) => f.team === self.team && isAlive(f) && dist(f.pos, self.pos) < 8).length;
     if (self.raca >= c.raca.shoutCost && allies >= 3 && r < 0.05) buttons = Buttons.SHOUT;
-    else if (self.raca >= c.raca.specialCost && target.state !== 'downed' && r < 0.04) buttons = Buttons.SPECIAL;
+    else if (self.raca >= c.raca.specialCost && r < 0.04) buttons = Buttons.SPECIAL;
     else if (r < 0.12 * brain.aggression) buttons = Buttons.LIGHT;
     else if (r < 0.14 * brain.aggression) buttons = Buttons.KICK;
     else if (r < 0.155 * brain.aggression) buttons = Buttons.HEAVY;
@@ -428,7 +417,18 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
     // Sem fôlego: dá uns passos para trás para recuperar.
     return { ...moveTo(target.pos, true), aim, buttons: 0 };
   }
+  // Entre um golpe e outro, gira em volta do alvo em vez de ficar plantado na frente dele.
+  if (!buttons && self.state === 'idle') {
+    const side = Math.sin(roamAngle(s.tick, brain)) > 0 ? 1 : -1;
+    return { moveX: Math.cos(aim) * side, moveZ: -Math.sin(aim) * side, aim, buttons };
+  }
   return { moveX: 0, moveZ: 0, aim, buttons };
+}
+
+/** Direção da ronda do bot: muda a cada 2 a 4 s, numa hora diferente para cada um. */
+function roamAngle(tick: number, brain: BotBrain): number {
+  const period = 120 + Math.floor(brain.aggression * 120);
+  return Math.floor(tick / period + brain.defense * 10) * 2.4 + brain.aggression * 20;
 }
 
 /** Navegação simples pelos portões: entrar ou sair de um galpão passa pelo portão mais conveniente. */
@@ -445,7 +445,7 @@ export function slotsTaken(fighters: readonly Fighter[], self: Fighter, target: 
   const mine = dist(self.pos, target.pos);
   let n = 0;
   for (const f of fighters) {
-    if (f === self || f.team !== self.team || !isStanding(f)) continue;
+    if (f === self || f.team !== self.team || !isAlive(f)) continue;
     const d = dist(f.pos, target.pos);
     if (d <= ENGAGE_RANGE && d < mine) n++;
   }
@@ -454,8 +454,10 @@ export function slotsTaken(fighters: readonly Fighter[], self: Fighter, target: 
 
 function pointGoal(m: MatchState, team: TeamSide, home: Vec2, pref: number): { pos: Vec2; area: Rect[] } | undefined {
   // Da dominação mais perto da própria sede para a mais longe; cada bot prefere uma, e vai para outra
-  // se a dele já é do time.
-  const all = m.map.controlPoints.map((d, i) => ({ d, st: m.points[i] })).filter((x): x is { d: ControlPointDef; st: ControlPointState } => !!x.st);
+  // se a dele já é do time. Morro: só o ponto ativo existe.
+  const all = m.map.controlPoints
+    .map((d, i) => ({ d, st: m.points[i], i }))
+    .filter((x): x is { d: ControlPointDef; st: ControlPointState; i: number } => !!x.st && (!m.morro || x.i === m.morro.active));
   const pts = all.sort((a, b) => dist(a.d.label, home) - dist(b.d.label, home));
   const notOurs = (x: (typeof pts)[number]) => x.st.owner !== team || x.st.contested || x.st.progress < 1;
   // O time só domina um local por vez: quem está livre vai ajudar no que já começou.

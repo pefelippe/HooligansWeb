@@ -19,16 +19,6 @@ interface Floater {
   size: number;
 }
 
-interface Burst {
-  points: THREE.Points;
-  vel: Float32Array;
-  age: number;
-  life: number;
-  gravity: number;
-  /** Fração da velocidade que sobra por segundo (1 = sem arrasto). */
-  drag: number;
-}
-
 interface Comic {
   sprite: THREE.Sprite;
   age: number;
@@ -46,10 +36,8 @@ interface Rocket {
 }
 
 const NUMBER_LIFE = 0.8;
-const BURST_LIFE = 0.35;
 const COMIC_LIFE = 0.6;
 const ROCKET_TIME = 0.8;
-const FIREWORK_LIFE = 1.8;
 
 export type ComicStyle = 'hit' | 'heavy' | 'ko' | 'block' | 'boom';
 /** Cores da explosão de HQ: [miolo, raios, texto]. */
@@ -62,6 +50,7 @@ const COMIC_COLORS: Record<ComicStyle, [string, string, string]> = {
 };
 
 const comicCache = new Map<string, THREE.CanvasTexture>();
+const _o = new THREE.Vector3();
 
 /** Explosão de quadrinho: estrela de pontas irregulares, retícula de pontos e a palavra torta por cima. */
 function comicTexture(word: string, style: ComicStyle): THREE.CanvasTexture {
@@ -127,7 +116,16 @@ function comicTexture(word: string, style: ComicStyle): THREE.CanvasTexture {
   return tex;
 }
 
+const numberCache = new Map<string, THREE.CanvasTexture>();
+/** Texto do número de dano (em cache: o mesmo "12" amarelo é desenhado uma vez só). */
 function numberTexture(text: string, color: string): THREE.CanvasTexture {
+  const key = `${color}|${text}`;
+  const hit = numberCache.get(key);
+  if (hit) return hit;
+  if (numberCache.size > 400) {
+    for (const t of numberCache.values()) t.dispose();
+    numberCache.clear();
+  }
   const c = document.createElement('canvas');
   c.width = 128;
   c.height = 64;
@@ -144,21 +142,196 @@ function numberTexture(text: string, color: string): THREE.CanvasTexture {
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  numberCache.set(key, tex);
   return tex;
+}
+
+// ------------------------------------------------------------ partículas em pool
+
+/** Meia altura do canvas em pixels (o engine atualiza no resize): tamanho das partículas em metros. */
+export const pointScale = { value: 540 };
+
+const PART_VERT = /* glsl */ `
+  uniform float uHalfH;
+  attribute vec4 aColor;
+  attribute float aSize;
+  varying vec4 vColor;
+  void main() {
+    vColor = aColor;
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mv;
+    // Tamanho em metros (perspectiva), com teto para não cobrir a tela de perto.
+    gl_PointSize = min(160.0, aSize * projectionMatrix[1][1] * uHalfH / -mv.z);
+  }
+`;
+const PART_FRAG = /* glsl */ `
+  varying vec4 vColor;
+  void main() {
+    vec2 p = gl_PointCoord * 2.0 - 1.0;
+    float r = dot(p, p);
+    if (r > 1.0 || vColor.a <= 0.0) discard;
+    gl_FragColor = vec4(vColor.rgb, vColor.a * (1.0 - r * r));
+  }
+`;
+
+export interface EmitOpts {
+  color: THREE.ColorRepresentation;
+  /** Velocidade (m/s) para fora e para cima (fração de `speed`). */
+  speed: number;
+  up?: number;
+  /** Direção preferida (xz) e quanto ela pesa (0 = em volta). */
+  dir?: { x: number; z: number };
+  aim?: number;
+  /** Espalha a origem (m). */
+  jitter?: number;
+  life: number;
+  /** Tamanho (m) no começo e no fim. */
+  size: number;
+  grow?: number;
+  gravity?: number;
+  /** Fração da velocidade que sobra por segundo. */
+  drag?: number;
+  alpha?: number;
+}
+
+/**
+ * Pool de partículas: um THREE.Points só (uma draw call) com N vagas em anel. Emitir não aloca: a vaga
+ * mais velha é reaproveitada. Faíscas, poeira, fumaça, confete, fogos e detritos passam todos por aqui.
+ */
+export class Particles {
+  readonly points: THREE.Points;
+  private readonly pos: Float32Array;
+  private readonly col: Float32Array;
+  private readonly size: Float32Array;
+  private readonly vel: Float32Array;
+  /** Por vaga: idade, vida, tamanho inicial, final, gravidade, arrasto, alfa. */
+  private readonly st: Float32Array;
+  private next = 0;
+  private live = 0;
+  private readonly c = new THREE.Color();
+
+  constructor(
+    scene: THREE.Scene,
+    private readonly cap: number,
+    additive: boolean,
+  ) {
+    this.pos = new Float32Array(cap * 3);
+    this.col = new Float32Array(cap * 4);
+    this.size = new Float32Array(cap);
+    this.vel = new Float32Array(cap * 3);
+    this.st = new Float32Array(cap * 7);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('aColor', new THREE.BufferAttribute(this.col, 4).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(this.size, 1).setUsage(THREE.DynamicDrawUsage));
+    const mat = new THREE.ShaderMaterial({
+      vertexShader: PART_VERT,
+      uniforms: { uHalfH: pointScale },
+      fragmentShader: PART_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+    });
+    this.points = new THREE.Points(geo, mat);
+    this.points.frustumCulled = false;
+    this.points.renderOrder = 5;
+    scene.add(this.points);
+  }
+
+  emit(n: number, at: THREE.Vector3 | { x: number; y: number; z: number }, o: EmitOpts): void {
+    this.c.set(o.color);
+    for (let k = 0; k < n; k++) {
+      const i = this.next;
+      this.next = (this.next + 1) % this.cap;
+      const j = o.jitter ?? 0;
+      this.pos[i * 3] = at.x + (Math.random() - 0.5) * j;
+      this.pos[i * 3 + 1] = at.y + (Math.random() - 0.5) * j * 0.5;
+      this.pos[i * 3 + 2] = at.z + (Math.random() - 0.5) * j;
+      const a = Math.random() * Math.PI * 2;
+      const sp = o.speed * (0.45 + Math.random() * 0.55);
+      let vx = Math.cos(a);
+      let vz = Math.sin(a);
+      if (o.dir && o.aim) {
+        vx = vx * (1 - o.aim) + o.dir.x * o.aim;
+        vz = vz * (1 - o.aim) + o.dir.z * o.aim;
+      }
+      this.vel[i * 3] = vx * sp;
+      this.vel[i * 3 + 1] = (o.up ?? 0.5) * sp * (0.5 + Math.random() * 0.7);
+      this.vel[i * 3 + 2] = vz * sp;
+      this.col.set([this.c.r, this.c.g, this.c.b, o.alpha ?? 1], i * 4);
+      this.size[i] = o.size;
+      this.st.set([0, o.life * (0.7 + Math.random() * 0.5), o.size, o.grow ?? o.size, o.gravity ?? 0, o.drag ?? 1, o.alpha ?? 1], i * 7);
+    }
+    this.live = this.cap;
+  }
+
+  update(dt: number): void {
+    if (!this.live) return;
+    let alive = 0;
+    for (let i = 0; i < this.cap; i++) {
+      const s = i * 7;
+      const life = this.st[s + 1]!;
+      if (life <= 0) continue;
+      const age = (this.st[s] = this.st[s]! + dt);
+      if (age >= life) {
+        this.st[s + 1] = 0;
+        this.col[i * 4 + 3] = 0;
+        continue;
+      }
+      alive++;
+      const t = age / life;
+      const keep = this.st[s + 5]! === 1 ? 1 : this.st[s + 5]! ** dt;
+      const v = i * 3;
+      this.vel[v] = this.vel[v]! * keep;
+      this.vel[v + 1] = this.vel[v + 1]! * keep - this.st[s + 4]! * dt;
+      this.vel[v + 2] = this.vel[v + 2]! * keep;
+      this.pos[v] = this.pos[v]! + this.vel[v]! * dt;
+      // Não atravessa o chão: quica de leve e escorrega.
+      const y = this.pos[v + 1]! + this.vel[v + 1]! * dt;
+      if (y < 0.03 && this.vel[v + 1]! < 0) {
+        this.pos[v + 1] = 0.03;
+        this.vel[v + 1] = -this.vel[v + 1]! * 0.25;
+        this.vel[v] = this.vel[v]! * 0.6;
+        this.vel[v + 2] = this.vel[v + 2]! * 0.6;
+      } else this.pos[v + 1] = y;
+      this.pos[v + 2] = this.pos[v + 2]! + this.vel[v + 2]! * dt;
+      this.size[i] = this.st[s + 2]! + (this.st[s + 3]! - this.st[s + 2]!) * t;
+      this.col[i * 4 + 3] = this.st[s + 6]! * (t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3);
+    }
+    this.live = alive;
+    const g = this.points.geometry;
+    g.attributes.position!.needsUpdate = true;
+    g.attributes.aColor!.needsUpdate = true;
+    g.attributes.aSize!.needsUpdate = true;
+  }
+
+  dispose(): void {
+    this.points.removeFromParent();
+    this.points.geometry.dispose();
+    (this.points.material as THREE.Material).dispose();
+  }
 }
 
 export class CombatFx {
   private readonly floaters: Floater[] = [];
-  private readonly bursts: Burst[] = [];
+  /** Sprites de número livres (reaproveitados: golpe não aloca). */
+  private readonly spare: THREE.Sprite[] = [];
   private readonly comics: Comic[] = [];
   private readonly rockets: Rocket[] = [];
+  /** Luz que soma (faíscas, brasa, fogos, rastro) e fumaça/poeira/confete (alfa normal). */
+  readonly glow: Particles;
+  readonly soft: Particles;
 
-  constructor(private readonly scene: THREE.Scene) {}
+  constructor(private readonly scene: THREE.Scene) {
+    this.glow = new Particles(scene, 2500, true);
+    this.soft = new Particles(scene, 2000, false);
+  }
 
   /** Número de dano preso ao boneco (segue o boneco enquanto sobe). */
   number(anchor: THREE.Object3D, text: string, style: NumberStyle): void {
-    const mat = new THREE.SpriteMaterial({ map: numberTexture(text, style.color), transparent: true, depthTest: false, opacity: style.opacity });
-    const sprite = new THREE.Sprite(mat);
+    const sprite = this.spare.pop() ?? new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: false, toneMapped: false }));
+    sprite.material.map = numberTexture(text, style.color);
+    sprite.material.opacity = style.opacity;
     sprite.renderOrder = 20;
     sprite.scale.set(0.9 * style.size, 0.45 * style.size, 1);
     // Espalha um pouco para números seguidos não ficarem um em cima do outro.
@@ -169,29 +342,34 @@ export class CombatFx {
     this.floaters.push({ sprite, anchor, base, age: 0, drift, size: style.size });
   }
 
-  /** Faíscas saindo do peito do alvo. */
+  /** Faíscas saindo do peito do alvo (e um pouco de poeira no pé, nos golpes fortes). */
   spark(anchor: THREE.Object3D, color: string, count: number): void {
-    const origin = anchor.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 1.25, 0));
-    const pos = new Float32Array(count * 3);
-    const vel = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) {
-      pos.set([origin.x, origin.y, origin.z], i * 3);
-      const a = Math.random() * Math.PI * 2;
-      const up = Math.random() * 0.9 + 0.2;
-      const sp = 3 + Math.random() * 4;
-      vel.set([Math.cos(a) * sp, up * sp, Math.sin(a) * sp], i * 3);
+    anchor.getWorldPosition(_o);
+    _o.y += 1.25;
+    this.glow.emit(count, _o, { color, speed: 6, up: 0.6, life: 0.35, size: 0.12, grow: 0.04, gravity: 18, jitter: 0.2 });
+    if (count >= 14) {
+      _o.y -= 1.2;
+      this.soft.emit(Math.ceil(count / 3), _o, { color: '#b8a58c', speed: 1.6, up: 0.25, life: 0.6, size: 0.35, grow: 1.1, gravity: 0, drag: 0.15, jitter: 0.5, alpha: 0.45 });
     }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const mat = new THREE.PointsMaterial({ color, size: 0.09, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
-    const points = new THREE.Points(geo, mat);
-    this.scene.add(points);
-    this.bursts.push({ points, vel, age: 0, life: BURST_LIFE, gravity: 18, drag: 1 });
+  }
+
+  /** Rastro de golpe pesado: um traço de brasa do atacante até o alvo, no alto do corpo. */
+  trail(from: THREE.Vector3, to: THREE.Vector3, color: string): void {
+    for (let i = 0; i <= 10; i++) {
+      _o.lerpVectors(from, to, i / 10);
+      _o.y += 1.3 + Math.sin((i / 10) * Math.PI) * 0.35;
+      this.glow.emit(1, _o, { color, speed: 0.3, up: 0.2, life: 0.18 + i * 0.015, size: 0.22, grow: 0.05, jitter: 0.05 });
+    }
+  }
+
+  /** Confete na cor do time, estourando para cima e caindo devagar. */
+  confetti(at: THREE.Vector3, colors: readonly string[], n = 90): void {
+    for (const c of colors) this.soft.emit(Math.ceil(n / colors.length), at, { color: c, speed: 9, up: 1.4, life: 2.6, size: 0.16, gravity: 5, drag: 0.35, jitter: 1.2 });
   }
 
   /** Onomatopeia de HQ ("POW!") no ponto, com estalo de escala. */
   comic(pos: THREE.Vector3, word: string, style: ComicStyle, size = 1): void {
-    const mat = new THREE.SpriteMaterial({ map: comicTexture(word, style), transparent: true, depthTest: false, rotation: (Math.random() - 0.5) * 0.35 });
+    const mat = new THREE.SpriteMaterial({ map: comicTexture(word, style), transparent: true, depthTest: false, rotation: (Math.random() - 0.5) * 0.35, toneMapped: false });
     const sprite = new THREE.Sprite(mat);
     sprite.renderOrder = 21;
     sprite.position.copy(pos).add(new THREE.Vector3((Math.random() - 0.5) * 0.8, 0, (Math.random() - 0.5) * 0.4));
@@ -212,24 +390,9 @@ export class CombatFx {
   }
 
   private explodeFirework(at: THREE.Vector3, color: string): void {
-    const count = 110;
-    const pos = new Float32Array(count * 3);
-    const vel = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) {
-      pos.set([at.x, at.y, at.z], i * 3);
-      // Esfera: direção uniforme, velocidade quase igual (anel nítido).
-      const u = Math.random() * 2 - 1;
-      const th = Math.random() * Math.PI * 2;
-      const r = Math.sqrt(1 - u * u);
-      const sp = 11 + Math.random() * 2.5;
-      vel.set([r * Math.cos(th) * sp, u * sp, r * Math.sin(th) * sp], i * 3);
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const mat = new THREE.PointsMaterial({ color, size: 0.9, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
-    const points = new THREE.Points(geo, mat);
-    this.scene.add(points);
-    this.bursts.push({ points, vel, age: 0, life: FIREWORK_LIFE, gravity: 4, drag: 0.25 });
+    // Esfera de brasas (sobe e desce em volta) e um miolo branco que some rápido.
+    this.glow.emit(110, at, { color, speed: 13, up: 0.1, life: 1.8, size: 0.9, grow: 0.3, gravity: 4, drag: 0.25 });
+    this.glow.emit(20, at, { color: '#fff6d8', speed: 4, up: 0, life: 0.4, size: 1.4, grow: 0.2 });
   }
 
   update(dt: number): void {
@@ -288,35 +451,8 @@ export class CombatFx {
       arr[2] = r.from.z + (r.to.z - r.from.z) * e;
       attr.needsUpdate = true;
     }
-    for (let i = this.bursts.length - 1; i >= 0; i--) {
-      const b = this.bursts[i]!;
-      b.age += dt;
-      if (b.age >= b.life) {
-        this.scene.remove(b.points);
-        b.points.geometry.dispose();
-        (b.points.material as THREE.Material).dispose();
-        this.bursts.splice(i, 1);
-        continue;
-      }
-      const attr = b.points.geometry.getAttribute('position') as THREE.BufferAttribute;
-      const arr = attr.array as Float32Array;
-      const keep = b.drag === 1 ? 1 : b.drag ** dt;
-      for (let k = 0; k < arr.length; k += 3) {
-        if (keep !== 1) {
-          b.vel[k]! *= keep;
-          b.vel[k + 1]! *= keep;
-          b.vel[k + 2]! *= keep;
-        }
-        b.vel[k + 1]! -= b.gravity * dt;
-        arr[k]! += b.vel[k]! * dt;
-        arr[k + 1]! += b.vel[k + 1]! * dt;
-        arr[k + 2]! += b.vel[k + 2]! * dt;
-      }
-      attr.needsUpdate = true;
-      // Fogos cintilam antes de apagar.
-      const fade = 1 - b.age / b.life;
-      (b.points.material as THREE.PointsMaterial).opacity = b.life > 1 && fade < 0.4 ? fade * (0.6 + 0.4 * Math.sin(b.age * 60)) : fade;
-    }
+    this.glow.update(dt);
+    this.soft.update(dt);
   }
 
   private disposePoints(p: THREE.Points): void {
@@ -328,19 +464,16 @@ export class CombatFx {
   private removeFloater(i: number): void {
     const f = this.floaters[i]!;
     this.scene.remove(f.sprite);
-    f.sprite.material.map?.dispose();
-    f.sprite.material.dispose();
+    this.spare.push(f.sprite); // a textura fica no cache
     this.floaters.splice(i, 1);
   }
 
   dispose(): void {
     while (this.floaters.length) this.removeFloater(this.floaters.length - 1);
-    for (const b of this.bursts) {
-      this.scene.remove(b.points);
-      b.points.geometry.dispose();
-      (b.points.material as THREE.Material).dispose();
-    }
-    this.bursts.length = 0;
+    for (const sp of this.spare) sp.material.dispose();
+    this.spare.length = 0;
+    this.glow.dispose();
+    this.soft.dispose();
     for (const c of this.comics) {
       this.scene.remove(c.sprite);
       c.sprite.material.dispose();

@@ -1,16 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { addPlayer, botInput, Buttons, createBrain, createCombatData, createMatch, createSim, generateMap, type MatchState, navClear, type PlayerInput, step, stepMatch, waterAt } from '../src';
-import { fighter, inp, run } from './helpers';
+import { fighter, inp, ofType, run } from './helpers';
 
 // Lago de teste: z de 10 a 30; dá pé até 3 m da borda (raso 10..13 e 27..30), fundo no meio.
 const LAGO = { x: 0, z: 20, hw: 50, hd: 10, raso: 3 };
 const collision = { boxes: [], circles: [], halfW: 60, halfD: 60, water: [LAGO] };
 
-function sim(fighters: { id: string; z: number; weapon?: string }[], downed = false) {
+function sim(fighters: { id: string; z: number; weapon?: string }[]) {
   const data = createCombatData();
   const s = createSim(
     fighters.map((f, i) => ({ id: f.id, team: (i % 2) as 0 | 1, pos: { x: 0, z: f.z }, ...(f.weapon ? { weapon: f.weapon } : {}) })),
-    { collision, ...(downed ? { rules: { downed: true } } : {}) },
+    { collision },
     data,
   );
   return { s, data, c: data.constants };
@@ -78,8 +78,8 @@ describe('água: raso, fundo, ar e afogamento', () => {
     expect(calmo.ar).toBe(c.agua.ar);
   });
 
-  it('sem ar perde vida de tempos em tempos (o fôlego não cura) e acaba caído', () => {
-    const { s, data, c } = sim([{ id: 'n', z: 20 }], true);
+  it('sem ar perde vida de tempos em tempos (o fôlego não cura) e acaba nocauteado', () => {
+    const { s, data, c } = sim([{ id: 'n', z: 20 }]);
     const n = fighter(s, 'n');
     run(s, data, 1);
     n.ar = 0;
@@ -87,8 +87,7 @@ describe('água: raso, fundo, ar e afogamento', () => {
     const hp = n.hp;
     run(s, data, 60);
     expect(hp - n.hp).toBeCloseTo((60 / c.agua.drownEvery) * c.agua.drownDamage, 5);
-    run(s, data, 20 * 60);
-    expect(n.state === 'downed' || n.state === 'ko' || n.state === 'dead').toBe(true);
+    expect(ofType(run(s, data, 20 * 60), 'ko')[0]).toMatchObject({ target: 'n', killer: null });
   });
 });
 
@@ -107,8 +106,27 @@ describe('água na cidade', () => {
     expect(map.northZ).toBeGreaterThan(map.halfD + 20);
     // Lagoa da Parangaba e lago do Cocó deixaram de ser parede.
     expect(map.boxes.some((b) => b.kind === 'agua')).toBe(false);
-    // Mar, lagoa (dois retângulos fazem a forma oval) e lago do Cocó.
-    expect(map.water!.length).toBe(4);
+    // Mar, lagoa (dois retângulos fazem a forma oval) e lago do Cocó são fundos; nas piscinas das outras regiões dá pé.
+    expect(map.water!.filter((w) => w.raso < w.hw).length).toBe(4);
+  });
+
+  it('lagoa: a margem é a curva desenhada (a terra dos cantos é seca) e o deque segura quem anda nele', () => {
+    const map = generateMap(42, 'cidade');
+    const [a, b] = map.water!.filter((w) => w.redonda && w.raso === 3);
+    expect(waterAt(map.water, { x: a!.x, z: a!.z })).toBe('fundo');
+    // Cantos dos dois retângulos: eram água na regra, mas no desenho são terra.
+    for (const w of [a!, b!]) for (const sx of [-1, 1]) for (const sz of [-1, 1]) expect(waterAt(map.water, { x: w.x + sx * (w.hw - 0.5), z: w.z + sz * (w.hd - 0.5) })).toBeNull();
+    const cantoCoco = map.water!.find((w) => w.redonda && w.raso === 2)!;
+    expect(waterAt(map.water, { x: cantoCoco.x + cantoCoco.hw - 0.5, z: cantoCoco.z + cantoCoco.hd - 0.5 })).toBeNull();
+
+    const pier = map.decor!.find((d) => d.kind === 'pier' && Math.abs(d.x - a!.x) < a!.hw && Math.abs(d.z - a!.z) < 20)!;
+    const m = createMatch('t', 42, null, 'briga', 'cidade');
+    const p = addPlayer(m, { id: 'p', nick: 'p', team: 0, bot: false });
+    p.pos = { x: pier.x, z: pier.z + pier.d / 2 + 1 };
+    for (let i = 0; i < 150 && p.pos.z > pier.z - pier.d / 2 + 1; i++) stepMatch(m, { p: idle(0, 0, -1) });
+    expect(waterAt(map.water, p.pos)).toBe('fundo'); // debaixo do deque é fundo…
+    expect(p.water).toBeNull(); // …mas em cima dele não se nada
+    expect(p.y).toBeCloseTo(pier.h, 2);
   });
 
   it('carro que entra no fundo afunda (sem sucata) e quem estava dentro sai nadando', () => {
@@ -132,7 +150,8 @@ describe('água na cidade', () => {
 
   it('a rota dos bots não atravessa a Lagoa da Parangaba', () => {
     const map = generateMap(42, 'cidade');
-    expect(navClear(map, { x: -55, z: -59 }, { x: -15, z: -59 })).toBe(false);
+    const { x, z } = map.water!.find((w) => w.redonda && w.raso === 3)!;
+    expect(navClear(map, { x: x - 27, z }, { x: x + 27, z })).toBe(false);
   });
 
   it('bot não entra no fundo atrás de quem está nadando, e quem cai nele nada até a margem', () => {

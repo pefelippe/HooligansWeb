@@ -5,6 +5,8 @@
 export type HitMaterial = 'carne' | 'metal' | 'madeira' | 'vidro' | 'lamina';
 
 export type SoundName =
+  | 'sacar'
+  | 'gunshotRevolver'
   | 'hit'
   | 'heavyHit'
   | 'block'
@@ -21,8 +23,6 @@ export type SoundName =
   | 'shout'
   | 'heal'
   | 'sizzle'
-  | 'downed'
-  | 'revive'
   | 'buy'
   | 'deny'
   | 'weaponBreak'
@@ -54,7 +54,7 @@ export interface SoundOpts {
 }
 
 /** Sons em loop controlados pelo engine (perigo, caído, fúria pronta). */
-export type LoopName = 'alarm' | 'heartbeat' | 'downedBeep' | 'furyHum';
+export type LoopName = 'alarm' | 'heartbeat' | 'furyHum';
 
 /** Volumes separados das opções. */
 export type VolumeKind = 'sfx' | 'music' | 'alert';
@@ -264,6 +264,72 @@ function tone(a: AudioContext, dest: AudioNode, t: number, dur: number, type: Os
   o.stop(t + dur + 0.02);
 }
 
+/** Objeto batido que soa: parciais [Hz, duração s, volume] com um desvio por pancada. */
+function ring(a: AudioContext, d: AudioNode, t: number, partials: readonly (readonly [number, number, number])[], k = 1): void {
+  const v = 0.95 + Math.random() * 0.1;
+  for (const [f, dur, g] of partials) tone(a, d, t, dur, 'sine', f * v, f * v * 0.995, g * k, 0.001);
+}
+
+const shots = new Map<string, AudioBuffer>();
+/**
+ * Estampido desenhado amostra a amostra (uma vez por arma): estalo seco, corpo de ruído que vai fechando do
+ * agudo para o grave, soco de ar, rebatidas no concreto e o mecanismo da arma no fim.
+ */
+export function shotSamples(rate: number, revolver: boolean): Float32Array<ArrayBuffer> {
+  const out = new Float32Array(Math.floor(rate * 1.3));
+  const [punch, body, cut] = revolver ? [0.075, 0.07, 7000] : [0.045, 0.042, 9500];
+  let lp = 0;
+  let lp2 = 0;
+  let phase = 0;
+  for (let i = 0; i < out.length; i++) {
+    const t = i / rate;
+    const n = Math.random() * 2 - 1;
+    const fc = 350 + cut * Math.exp(-t / (body * 0.6));
+    const k = 1 - Math.exp((-2 * Math.PI * fc) / rate);
+    lp += k * (n - lp);
+    lp2 += k * (lp - lp2);
+    phase += (2 * Math.PI * ((revolver ? 42 : 55) + (revolver ? 130 : 190) * Math.exp(-t / 0.018))) / rate;
+    const crack = n * Math.exp(-t / 0.0012) * 1.6;
+    const air = lp2 * (Math.exp(-t / body) * 3.2 + Math.exp(-t / 0.28) * (revolver ? 0.5 : 0.34));
+    out[i] = Math.tanh((crack + air + Math.sin(phase) * Math.exp(-t / punch) * 1.5) * 1.7) * 0.9;
+  }
+  // Rebatidas: parede perto e parede longe, cada vez mais abafadas.
+  for (const [ms, g, soft] of [[61, 0.3, 0.25], [137, 0.2, 0.12], [248, 0.12, 0.07]] as const) {
+    const off = Math.floor((ms / 1000) * rate);
+    let y = 0;
+    for (let i = out.length - 1; i >= off; i--) {
+      y += soft * (out[i - off]! - y);
+      out[i]! += y * g * 2;
+    }
+  }
+  // Mecanismo: ferrolho (dois cliques) ou tambor (um, mais grave).
+  for (const [ms, f, g] of revolver ? ([[210, 1700, 0.16]] as const) : ([[58, 3900, 0.2], [92, 2900, 0.16]] as const)) {
+    const off = Math.floor((ms / 1000) * rate);
+    for (let i = 0; i < rate * 0.02; i++) out[off + i]! += (Math.sin((2 * Math.PI * f * i) / rate) * 0.6 + (Math.random() * 2 - 1) * 0.4) * Math.exp(-i / (rate * 0.004)) * g;
+  }
+  let peak = 0;
+  for (const x of out) peak = Math.max(peak, Math.abs(x));
+  const fade = rate * 0.15;
+  for (let i = 0; i < out.length; i++) out[i]! *= (0.95 / peak) * Math.min(1, (out.length - 1 - i) / fade);
+  return out;
+}
+
+function gunshot(a: AudioContext, d: AudioNode, t: number, revolver: boolean, v: number): void {
+  const key = revolver ? 'revolver' : 'pistola';
+  let buf = shots.get(key);
+  if (!buf) {
+    const s = shotSamples(a.sampleRate, revolver);
+    buf = a.createBuffer(1, s.length, a.sampleRate);
+    buf.copyToChannel(s, 0);
+    shots.set(key, buf);
+  }
+  const src = a.createBufferSource();
+  src.buffer = buf;
+  src.playbackRate.value = v;
+  src.connect(d);
+  src.start(t);
+}
+
 function impact(a: AudioContext, d: AudioNode, t: number, m: HitMaterial, heavy: boolean): void {
   const k = heavy ? 1.4 : 1;
   // Corpo: thump grave sempre presente.
@@ -273,29 +339,36 @@ function impact(a: AudioContext, d: AudioNode, t: number, m: HitMaterial, heavy:
       burst(a, d, t, 0.07 * k, 'bandpass', 1400, 0.5 * k, 0.8);
       break;
     case 'metal':
-      burst(a, d, t, 0.05, 'highpass', 3000, 0.35);
-      tone(a, d, t, 0.35 * k, 'triangle', 1850, 1700, 0.12);
-      tone(a, d, t, 0.3 * k, 'triangle', 2730, 2600, 0.07);
+      // Ferro em osso: batida seca e o "tém" desafinado da barra.
+      burst(a, d, t, 0.015, 'highpass', 3500, 0.5);
+      burst(a, d, t, 0.06, 'bandpass', 1100, 0.45, 0.9);
+      ring(a, d, t, [[612, 0.5, 0.1], [1687, 0.38, 0.09], [3305, 0.24, 0.06], [5460, 0.13, 0.04]], k);
       break;
     case 'madeira':
-      burst(a, d, t, 0.06, 'bandpass', 900, 0.55, 2.5);
-      tone(a, d, t, 0.08, 'square', 420, 260, 0.08);
+      // Taco: "tóc" oco e curto, com o estalo da madeira na frente.
+      burst(a, d, t, 0.012, 'bandpass', 3200, 0.7, 0.8);
+      burst(a, d, t, 0.05, 'bandpass', 800, 0.6, 1.5);
+      ring(a, d, t, [[395, 0.11, 0.34], [905, 0.07, 0.24], [1640, 0.045, 0.14]], k);
       break;
     case 'vidro':
-      burst(a, d, t, 0.25, 'highpass', 4500, 0.35);
-      for (let i = 0; i < 5; i++) tone(a, d, t + i * 0.025, 0.12, 'sine', 3000 + i * 700, 2600 + i * 500, 0.05);
+      // Estouro da garrafa e os cacos caindo, cada um numa hora e num tom.
+      burst(a, d, t, 0.03, 'highpass', 2500, 0.8);
+      burst(a, d, t, 0.22, 'highpass', 5200, 0.3, 0.8);
+      for (let i = 0; i < 12; i++) ring(a, d, t + 0.01 + Math.random() ** 1.6 * 0.4, [[2600 + Math.random() * 4800, 0.05 + Math.random() * 0.09, 0.07 * (1 - i / 16)]]);
       break;
     case 'lamina':
-      burst(a, d, t, 0.12, 'highpass', 5000, 0.35, 0.7, 2500);
-      burst(a, d, t, 0.05, 'bandpass', 1200, 0.3, 1);
+      // Corte: risco fino descendo e a carne logo atrás.
+      burst(a, d, t, 0.09, 'bandpass', 7200, 0.55, 1.6, 2600);
+      burst(a, d, t + 0.025, 0.11, 'bandpass', 950, 0.5, 1.2, 380);
+      ring(a, d, t, [[4150, 0.12, 0.025], [6230, 0.08, 0.018]]);
       break;
   }
 }
 
 /** Máximo de cópias tocando juntas por som (20 bots batendo não viram ruído). Padrão: 3. */
-const LIMIT: Partial<Record<SoundName, number>> = { hit: 6, heavyHit: 4, step: 4, whoosh: 4, firework: 6, gunshot: 4, ko: 2, explosion: 3, furyHit: 4, furyRush: 2, toma: 2, furyKo: 1, healTick: 2 };
+const LIMIT: Partial<Record<SoundName, number>> = { hit: 6, heavyHit: 4, step: 4, whoosh: 4, firework: 6, gunshot: 4, gunshotRevolver: 3, ko: 2, explosion: 3, furyHit: 4, furyRush: 2, toma: 2, furyKo: 1, healTick: 2 };
 /** Duração aproximada de cada som (s) para o limite; padrão 0,35 s. */
-const LEN: Partial<Record<SoundName, number>> = { ko: 1.7, shout: 2.2, explosion: 1.8, firework: 1.6, revive: 1.2, furyReady: 1.4, furyKo: 1.6, relief: 0.9, toma: 0.35, furyStinger3: 0.9 };
+const LEN: Partial<Record<SoundName, number>> = { gunshot: 0.6, gunshotRevolver: 0.8, ko: 1.7, shout: 2.2, explosion: 1.8, firework: 1.6, furyReady: 1.4, furyKo: 1.6, relief: 0.9, toma: 0.35, furyStinger3: 0.9 };
 /** Fim de cada cópia tocando, por som (os arrays crescem só até o limite e são reaproveitados). */
 const live: Partial<Record<SoundName, number[]>> = {};
 
@@ -326,7 +399,7 @@ export function playSound(name: SoundName, o: SoundOpts = {}): void {
   if (vol < 0.02) return;
   const t = a.currentTime;
   if (!admit(name, t)) return;
-  const big = name === 'gunshot' || name === 'explosion' || name === 'firework';
+  const big = name === 'gunshot' || name === 'gunshotRevolver' || name === 'explosion' || name === 'firework';
   const d = out(a, o, big ? 0.35 : 0.08, UI_SOUNDS.has(name) ? busUi : busWorld);
   pk = o.pitch ?? 1;
   try {
@@ -357,10 +430,30 @@ function build(a: AudioContext, name: SoundName, o: SoundOpts, d: AudioNode, t: 
       burst(a, d, t, 0.05, 'highpass', 4000, 0.3);
       break;
     case 'whoosh':
-      burst(a, d, t, 0.14, 'bandpass', 600, 0.25, 1.2, 2200);
+      // Faca corta o ar fino e rápido; o resto é o sopro do braço.
+      if (o.material === 'lamina') burst(a, d, t, 0.11, 'bandpass', 2600, 0.3, 2.2, 6800);
+      else burst(a, d, t, 0.14, 'bandpass', 600, 0.25, 1.2, 2200);
       break;
     case 'bigWhoosh':
       burst(a, d, t, 0.3, 'bandpass', 300, 0.35, 1, 1600);
+      // Barra e taco pesados: um "vum" grave por baixo; a barra ainda zune.
+      if (o.material === 'madeira' || o.material === 'metal') burst(a, d, t + 0.03, 0.26, 'bandpass', 170, 0.6, 2, 520);
+      if (o.material === 'metal') tone(a, d, t + 0.05, 0.2, 'sine', 610, 700, 0.02, 0.06);
+      break;
+    case 'sacar':
+      // Arma na mão: cliques do ferrolho, lâmina saindo, ou a pegada no cabo. Sem material: arma de fogo.
+      if (!o.material) {
+        burst(a, d, t, 0.018, 'bandpass', 2600, 0.5, 3);
+        burst(a, d, t + 0.09, 0.025, 'bandpass', 1900, 0.6, 3);
+        ring(a, d, t + 0.09, [[2380, 0.05, 0.05], [3910, 0.035, 0.03]]);
+      } else if (o.material === 'lamina') {
+        burst(a, d, t, 0.16, 'bandpass', 3400, 0.2, 3, 7600);
+        ring(a, d, t + 0.08, [[4320, 0.4, 0.035], [6510, 0.28, 0.02]]);
+      } else {
+        burst(a, d, t, 0.06, 'bandpass', 700, 0.4, 1.2);
+        if (o.material === 'metal') ring(a, d, t, [[612, 0.25, 0.05], [1687, 0.18, 0.04]]);
+        if (o.material === 'vidro') ring(a, d, t, [[2950, 0.12, 0.05]]);
+      }
       break;
     case 'perfectDodge':
       burst(a, d, t, 0.2, 'bandpass', 2500, 0.25, 1, 600);
@@ -481,15 +574,6 @@ function build(a: AudioContext, name: SoundName, o: SoundOpts, d: AudioNode, t: 
     case 'sizzle':
       burst(a, d, t, 0.6, 'highpass', 3500, 0.12, 0.5);
       break;
-    case 'downed':
-      tone(a, d, t, 0.6, 'sawtooth', 180, 70, 0.12, 0.05);
-      burst(a, d, t, 0.3, 'lowpass', 400, 0.3);
-      break;
-    case 'revive':
-      tone(a, d, t, 0.5, 'triangle', 330, 660, 0.15, 0.05);
-      tone(a, d, t + 0.15, 0.5, 'triangle', 440, 880, 0.12, 0.05);
-      crowd(a, d, t, 1.2, 0.25, 'ah');
-      break;
     case 'buy':
       tone(a, d, t, 0.08, 'square', 1200, 1200, 0.08);
       tone(a, d, t + 0.08, 0.15, 'square', 1800, 1800, 0.08);
@@ -536,17 +620,10 @@ function build(a: AudioContext, name: SoundName, o: SoundOpts, d: AudioNode, t: 
       burst(a, d, t, 0.3, 'highpass', 3000, 0.3);
       tone(a, d, t, 0.2, 'triangle', 900, 300, 0.1);
       break;
-    case 'gunshot': {
-      // Estalo supersônico + corpo saturado + soco grave; a cauda vem do eco.
-      const x = drive(a, d, 4);
-      burst(a, d, t, 0.012, 'highpass', 2500, 1.2);
-      burst(a, x, t, 0.09 * v, 'bandpass', 1100 * v, 1.4, 0.7, 350);
-      burst(a, x, t, 0.18, 'lowpass', 2200, 0.5, 0.7, 300);
-      tone(a, x, t, 0.12, 'sine', 160 * v, 45, 0.9, 0.001);
-      // Mecanismo (cão/ferrolho) logo depois.
-      burst(a, d, t + 0.07, 0.02, 'bandpass', 3800, 0.12, 4);
+    case 'gunshot':
+    case 'gunshotRevolver':
+      gunshot(a, d, t, name === 'gunshotRevolver', v);
       break;
-    }
     case 'explosion': {
       const x = drive(a, d, 6);
       // Frente de choque.
@@ -700,7 +777,7 @@ export function startLoop(name: LoopName, rate = name === 'heartbeat' ? 70 : 1):
     });
   }
   loops[name] = { g, rate, next: t + 0.02, i: 0, oscs };
-  if (name === 'alarm' || name === 'downedBeep') updateDuck();
+  if (name === 'alarm') updateDuck();
   loopTimer ??= setInterval(tickLoops, 25);
 }
 
@@ -715,7 +792,7 @@ export function stopLoop(name: LoopName, fade = 0.3): void {
   l.g.gain.exponentialRampToValueAtTime(0.0001, t + fade);
   if (l.oscs) for (const o of l.oscs) o.stop(t + fade + 0.05);
   setTimeout(() => l.g.disconnect(), (fade + 0.2) * 1000);
-  if (name === 'alarm' || name === 'downedBeep') updateDuck();
+  if (name === 'alarm') updateDuck();
 }
 
 /** Muda o ritmo do loop (bpm do coração; velocidade do alarme). Só guarda o número. */
@@ -732,7 +809,7 @@ export function stopAllLoops(): void {
 /** Alarme tocando: abaixa e abafa o mundo e a música. */
 function updateDuck(): void {
   if (!ctx || !duck || !duckLp) return;
-  const on = !!(loops.alarm || loops.downedBeep);
+  const on = !!loops.alarm;
   const t = ctx.currentTime;
   duck.gain.setTargetAtTime(on ? 0.45 : 1, t, 0.12);
   duckLp.frequency.setTargetAtTime(on ? 900 : 20000, t, 0.12);
@@ -776,9 +853,6 @@ function beat(a: AudioContext, name: LoopName, l: Loop, t: number): number {
       tone(a, d, t, 0.13, 'sine', 68, 40, 0.9, 0.004);
       tone(a, d, t + 0.15, 0.11, 'sine', 58, 36, 0.6, 0.004);
       return 60 / Math.max(30, l.rate);
-    case 'downedBeep':
-      tone(a, d, t, 0.2, 'sine', 660, 660, 0.1, 0.01);
-      return 1.4 / l.rate;
     default:
       return 1;
   }

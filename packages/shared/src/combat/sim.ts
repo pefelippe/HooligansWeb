@@ -11,7 +11,6 @@ import {
   isAirborne,
   isAlive,
   isInvulnerable,
-  isStanding,
   isSwimming,
   timedTransition,
 } from './fsm';
@@ -36,8 +35,6 @@ export interface Sede {
 }
 
 export interface SimRules {
-  /** HP 0 deixa caído (pode ser levantado ou finalizado) em vez de KO direto. */
-  downed?: boolean;
   /** Todo mundo nasce (e renasce) com todas as armas, trocando na roda. */
   allWeapons?: boolean;
 }
@@ -105,8 +102,6 @@ export type SimEvent =
   | { type: 'special'; tick: number; fighter: string; move: string }
   | { type: 'shout'; tick: number; fighter: string; buffed: string[] }
   | { type: 'heal'; tick: number; fighter: string; source: 'curativo' | 'bandagem'; amount: number }
-  | { type: 'downed'; tick: number; target: string; by: string | null }
-  | { type: 'revive'; tick: number; target: string; by: string }
   | { type: 'ko'; tick: number; target: string; killer: string | null; assists: string[] }
   | { type: 'respawn'; tick: number; fighter: string }
   | { type: 'stunbreak'; tick: number; fighter: string }
@@ -116,7 +111,8 @@ export type SimEvent =
   | { type: 'furyStart'; tick: number; fighter: string; hit: string[] }
   | { type: 'furyEnd'; tick: number; fighter: string }
   | { type: 'throw'; tick: number; fighter: string; kind: Throwable['kind'] }
-  | { type: 'explosion'; tick: number; fighter: string; pos: Vec2; hit: string[] }
+  /** `fonte`: canhão do tanque ou helicóptero caindo (sem fonte = bomba). */
+  | { type: 'explosion'; tick: number; fighter: string; pos: Vec2; hit: string[]; fonte?: 'canhao' | 'queda' }
   | { type: 'gas'; tick: number; fighter: string; pos: Vec2 }
   | { type: 'vestBreak'; tick: number; fighter: string }
   /** Arremessado contra carro/parede. */
@@ -180,8 +176,6 @@ export function createFighter(nf: NewFighter, data: CombatData = DEFAULT_COMBAT_
     counterUntil: -1,
     buffUntil: -1,
     lastCombatTick: 0,
-    downedBy: null,
-    reviveTarget: null,
     blockStartTick: NEVER,
     lastBlockEndTick: NEVER,
     parryEligible: false,
@@ -189,6 +183,7 @@ export function createFighter(nf: NewFighter, data: CombatData = DEFAULT_COMBAT_
     protectedUntil: 0,
     weapon,
     durability: freshDurability(data.weapons[weapon]),
+    reserva: {},
     bag: weapon === 'punhos' ? [] : [{ id: 'punhos', durability: null }],
     bleeds: [],
     damagedBy: {},
@@ -275,47 +270,38 @@ function inSedeCore(s: SimState, f: Fighter, data: CombatData): Sede | undefined
   return s.sedes.find((sd) => dist(sd.pos, f.pos) <= (sd.area ? c.sedeCoreRadius : c.sedeRadius));
 }
 
-/** Aliado caído mais próximo ao alcance para levantar. */
-export function downedAllyInRange(s: SimState, f: Fighter, data: CombatData = DEFAULT_COMBAT_DATA): Fighter | undefined {
-  const r = data.constants.downed.reviveRange;
-  let best: Fighter | undefined;
-  let bestD = r;
-  for (const o of s.fighters) {
-    if (o === f || o.team !== f.team || o.state !== 'downed') continue;
-    const d = dist(o.pos, f.pos);
-    if (d <= bestD) {
-      best = o;
-      bestD = d;
-    }
-  }
-  return best;
-}
-
-function enemyNear(s: SimState, f: Fighter, ally: Fighter, data: CombatData): boolean {
-  const r = data.constants.downed.enemyBlockRange;
-  return s.fighters.some((o) => o.team !== f.team && isStanding(o) && (dist(o.pos, f.pos) <= r || dist(o.pos, ally.pos) <= r));
-}
-
-/** Levantar aliado só fora de combate: sem dano recente e sem inimigo perto. */
-export function canRevive(s: SimState, f: Fighter, ally: Fighter, data: CombatData = DEFAULT_COMBAT_DATA): boolean {
-  // lastCombatTick 0 = nunca brigou.
-  const fought = f.lastCombatTick > 0 && s.tick - f.lastCombatTick < data.constants.downed.combatLockTicks;
-  return !fought && !enemyNear(s, f, ally, data);
-}
-
 /** Avança a simulação um tick. Muta `s` e devolve os eventos do tick. */
 export function step(s: SimState, inputs: Readonly<Record<string, PlayerInput | undefined>>, data: CombatData = DEFAULT_COMBAT_DATA, hooks?: StepHooks): SimEvent[] {
   s.tick++;
   const events: SimEvent[] = [];
   // Quem está num carro sai da briga neste tick: não anda, não bate, não apanha, não entra em gás.
   const all = s.fighters;
-  if (all.some((f) => f.vehicle)) s.fighters = all.filter((f) => !f.vehicle);
+  const voando = (f: Fighter) => !!f.voo && !f.vehicle && isAlive(f);
+  for (const f of all) if (voando(f)) fly(s, f, sanitizeInput(inputs[f.id] ?? { ...NEUTRAL_INPUT, aim: f.facing }, f.facing));
+  if (all.some((f) => f.vehicle || voando(f))) s.fighters = all.filter((f) => !f.vehicle && !voando(f));
   try {
     stepFighters(s, inputs, data, events, hooks);
   } finally {
     s.fighters = all;
   }
   return events;
+}
+
+/** Voo do modo dev: sem gravidade nem colisão. Pulo sobe, esquiva desce, correr acelera. */
+function fly(s: SimState, f: Fighter, input: PlayerInput): void {
+  const v = (input.buttons & Buttons.RUN ? 45 : 14) / TICK_RATE;
+  const m = s.collision;
+  const [hw, hd, north] = m ? [m.halfW, m.halfD, m.northZ ?? m.halfD] : [s.arenaHalfSize, s.arenaHalfSize, s.arenaHalfSize];
+  f.pos.x = Math.max(-hw, Math.min(hw, f.pos.x + input.moveX * v));
+  f.pos.z = Math.max(-hd, Math.min(north, f.pos.z + input.moveZ * v));
+  const up = (input.buttons & Buttons.JUMP ? 1 : 0) - (input.buttons & Buttons.DODGE ? 1 : 0);
+  f.y = Math.max(0, Math.min(110, f.y + up * v * 0.8));
+  f.facing = input.aim;
+  f.state = 'idle';
+  f.vel = { x: 0, z: 0 };
+  f.vy = f.ground = 0;
+  f.fallFrom = f.y;
+  f.water = null;
 }
 
 function stepFighters(s: SimState, inputs: Readonly<Record<string, PlayerInput | undefined>>, data: CombatData, events: SimEvent[], hooks?: StepHooks): void {
@@ -355,14 +341,10 @@ function advance(s: SimState, f: Fighter, data: CombatData, events: SimEvent[]):
   f.stateTick++;
   // Pisão: o startup segura no ar até tocar o chão.
   if (f.state === 'attack' && f.move?.def.plunge && isAirborne(f)) f.stateTick = Math.min(f.stateTick, f.move.def.startup);
-  // Caído por tempo demais: sangrou até o fim.
-  if (f.state === 'downed' && f.stateTick >= f.stateDuration) {
-    knockOut(s, f, fighterById(s, f.downedBy), data, events);
-    return;
-  }
   // Cura canalizada em etapas, antes de o estado terminar (assim a última etapa conta).
   // Interrompido por um acerto = fica o que já curou.
   if (f.state === 'healing' && f.stateTick % c.curativo.interval === 0) heal(s, f, c.curativo.amount, 'curativo', data, events);
+  if (f.state === 'reloading' && f.stateTick >= f.stateDuration) fillClip(f, weaponOf(f, data));
   const wasAttack = f.state === 'attack' ? f.move : null;
   timedTransition(f, c);
   if (wasAttack && f.state !== 'attack' && wasAttack.hitIds.length === 0 && wasAttack.segment === 0) {
@@ -386,7 +368,8 @@ function advance(s: SimState, f: Fighter, data: CombatData, events: SimEvent[]):
       translate(f, f.moveDir, c.chargeWalkSpeed * dt);
       break;
     case 'healing':
-      // Dá para aplicar o curativo correndo.
+    case 'reloading':
+      // Dá para aplicar o curativo e recarregar correndo.
       translate(f, f.moveDir, (f.running ? c.runSpeed : c.curativo.walkSpeed) * dt);
       break;
     case 'attack': {
@@ -469,7 +452,7 @@ function land(s: SimState, f: Fighter, g: number, data: CombatData, events: SimE
     const by = lastAttacker(s, f);
     f.hp -= c.fall.damage;
     events.push({ type: 'fall', tick: s.tick, fighter: f.id, damage: c.fall.damage });
-    if (f.hp <= 0) lethal(s, f, by, data, events);
+    if (f.hp <= 0) knockOut(s, f, by, data, events);
     else if (f.state !== 'knockdown') enterState(f, 'knockdown', c.knockdownTicks);
   } else if (f.state === 'idle' && fall >= c.landing.rollMinFall && f.running && Math.hypot(f.moveDir.x, f.moveDir.z) > 0.1) {
     const len = Math.hypot(f.moveDir.x, f.moveDir.z);
@@ -529,6 +512,7 @@ function fighterById(s: SimState, id: string | null): Fighter | null {
  * shortcut: sem economia de armas; quando a loja voltar a vender arma, volta a ser só os punhos.
  */
 export function giveAllWeapons(f: Fighter, data: CombatData = DEFAULT_COMBAT_DATA): void {
+  f.reserva = {};
   f.durability = freshDurability(data.weapons[f.weapon]);
   f.bag = Object.values(data.weapons)
     .filter((w) => w.id !== f.weapon)
@@ -554,7 +538,6 @@ function respawn(s: SimState, f: Fighter, data: CombatData, events: SimEvent[]):
   f.protectedUntil = s.tick + c.spawnProtectionTicks;
   f.lastCombatTick = s.tick;
   f.buffer = null;
-  f.downedBy = null;
   f.curativos = Math.max(f.curativos, c.startCurativos);
   f.bandagens = Math.max(f.bandagens, c.bandagem.start);
   enterState(f, 'idle');
@@ -581,7 +564,7 @@ function processInput(s: SimState, f: Fighter, input: PlayerInput, data: CombatD
   const held = input.buttons;
   f.prevButtons = input.buttons;
   // Nocauteado ou caído: não anda, não gira, não age (só um aliado levanta o caído).
-  if (!isStanding(f)) {
+  if (!isAlive(f)) {
     f.moveDir = { x: 0, z: 0 };
     f.running = false;
     f.aiming = false;
@@ -631,13 +614,24 @@ function processInput(s: SimState, f: Fighter, input: PlayerInput, data: CombatD
   const moving = Math.hypot(input.moveX, input.moveZ) > 0.1;
   // Mirar: só com arma de fogo na mão (não com arremessável); não corre.
   f.aiming = !!(held & Buttons.AIM) && !!weaponOf(f, data).municao && !f.inHand;
-  f.running = (f.state === 'idle' || f.state === 'healing') && moving && !!(held & Buttons.RUN) && !f.aiming && f.stamina >= 1 && s.tick >= f.slowUntil && f.water !== 'raso';
-  if (f.running && f.state === 'healing') {
+  f.running = (f.state === 'idle' || f.state === 'healing' || f.state === 'reloading') && moving && !!(held & Buttons.RUN) && !f.aiming && f.stamina >= 1 && s.tick >= f.slowUntil && f.water !== 'raso';
+  if (f.running && f.state !== 'idle') {
     f.stamina = Math.max(0, f.stamina - c.runStaminaPerTick);
     f.lastStaminaSpendTick = s.tick;
   }
 
+  // Recarga: no R, ou sozinha quando o pente esvazia.
+  if (f.state === 'idle' && grounded && !f.inHand && (pressed & Buttons.RELOAD || f.durability === 0) && canReload(f, weaponOf(f, data))) {
+    enterState(f, 'reloading', weaponOf(f, data).recarga);
+    f.stateTick = 1;
+  }
+
   switch (f.state) {
+    case 'reloading':
+      f.facing = f.running && !f.lockTarget ? Math.atan2(input.moveX, input.moveZ) : desiredYaw;
+      if (f.buffer && tryStart(s, f, f.buffer.action, data, events)) f.buffer = null;
+      else if (held & Buttons.BLOCK && grounded) enterBlock(s, f, data);
+      break;
     case 'idle':
       // Correndo, o corpo vira para onde está indo; andando, para onde mira.
       f.facing = f.running && !f.lockTarget ? Math.atan2(input.moveX, input.moveZ) : desiredYaw;
@@ -645,9 +639,7 @@ function processInput(s: SimState, f: Fighter, input: PlayerInput, data: CombatD
         f.stamina = Math.max(0, f.stamina - c.runStaminaPerTick);
         f.lastStaminaSpendTick = s.tick;
       }
-      if (pressed & Buttons.USE && grounded && tryUse(s, f, data)) {
-        // levantar aliado
-      } else if (f.buffer && tryStart(s, f, f.buffer.action, data, events)) f.buffer = null;
+      if (f.buffer && tryStart(s, f, f.buffer.action, data, events)) f.buffer = null;
       else if (!grounded && moving && f.vy <= 2 && s.collision) {
         // No ar, encostando numa borda ao alcance da mão: sobe sozinho.
         const len = Math.hypot(input.moveX, input.moveZ);
@@ -668,6 +660,14 @@ function processInput(s: SimState, f: Fighter, input: PlayerInput, data: CombatD
       else if (!(held & Buttons.BLOCK)) {
         f.lastBlockEndTick = s.tick;
         enterState(f, 'idle');
+      }
+      break;
+    case 'hitstun':
+      // Escapar do combo: a partir do 2º golpe seguido, o C rola para fora.
+      if (f.buffer?.action === 'dodge' && f.comboHits >= c.escape.afterHits && startDodge(s, f, 'roll', c.escape.staminaCost, c)) {
+        f.buffer = null;
+        f.vel = { x: 0, z: 0 };
+        f.comboHits = 0;
       }
       break;
     case 'blockstun': {
@@ -705,7 +705,7 @@ function processInput(s: SimState, f: Fighter, input: PlayerInput, data: CombatD
       // (para o alvo do magnetismo, se houver: dá para sair de lado e fazer o golpe errar).
       // Arma de tiro (com cooldown) mira na hora, como com alvo travado.
       const pull = !f.lockTarget && m.magnet ? fighterById(s, m.magnet) : null;
-      const turnTo = pull && isStanding(pull) ? yawTo(f.pos, pull.pos) : desiredYaw;
+      const turnTo = pull && isAlive(pull) ? yawTo(f.pos, pull.pos) : desiredYaw;
       if ((f.lockTarget || weaponOf(f, data).cooldown) && phase !== 'recovery') f.facing = desiredYaw;
       else if (f.lockTarget || phase !== 'recovery') f.facing = turnToward(f.facing, turnTo, c.attackTurnRate);
       if (f.buffer) {
@@ -729,30 +729,6 @@ function processInput(s: SimState, f: Fighter, input: PlayerInput, data: CombatD
       if (f.state === 'attack' && phase === 'recovery' && m.def.kind === 'light' && held & Buttons.BLOCK && grounded) enterBlock(s, f, data);
       break;
     }
-    case 'reviving': {
-      const ally = fighterById(s, f.reviveTarget);
-      const ok = ally && ally.state === 'downed' && dist(ally.pos, f.pos) <= c.downed.reviveRange * 1.2 && held & Buttons.USE && !enemyNear(s, f, ally, data);
-      if (!ok || !ally) {
-        f.reviveTarget = null;
-        enterState(f, 'idle');
-        break;
-      }
-      f.facing = yawTo(f.pos, ally.pos);
-      if (f.stateTick >= c.downed.reviveTicks) {
-        ally.hp = c.downed.reviveHp;
-        ally.ar = c.agua.ar; // levantado na beira da água não afoga de novo na hora
-        ally.downedBy = null;
-        ally.protectedUntil = s.tick + c.downed.reviveProtection;
-        ally.lastCombatTick = s.tick;
-        enterState(ally, 'getup', c.getUpTicks);
-        f.money = addMoney(f.money, c.downed.reviveMoney);
-        addRaca(f, c.raca.revive, data);
-        f.reviveTarget = null;
-        enterState(f, 'idle');
-        events.push({ type: 'revive', tick: s.tick, target: ally.id, by: f.id });
-      }
-      break;
-    }
     default:
       break;
   }
@@ -762,8 +738,7 @@ function processInput(s: SimState, f: Fighter, input: PlayerInput, data: CombatD
 function swimInput(f: Fighter, input: PlayerInput): void {
   f.buffer = null;
   f.aiming = false;
-  if (f.state === 'block' || f.state === 'charging' || f.state === 'healing' || f.state === 'reviving') {
-    f.reviveTarget = null;
+  if (f.state === 'block' || f.state === 'charging' || f.state === 'healing' || f.state === 'reloading') {
     enterState(f, 'idle');
   }
   const moving = Math.hypot(input.moveX, input.moveZ) > 0.1;
@@ -772,7 +747,7 @@ function swimInput(f: Fighter, input: PlayerInput): void {
 }
 
 function lockCandidates(s: SimState, f: Fighter, data: CombatData): Fighter[] {
-  return s.fighters.filter((o) => o.team !== f.team && isAlive(o) && o.state !== 'downed' && dist(o.pos, f.pos) <= data.constants.lockOnRange);
+  return s.fighters.filter((o) => o.team !== f.team && isAlive(o) && dist(o.pos, f.pos) <= data.constants.lockOnRange);
 }
 
 /** Alvo do lock-on: o inimigo mais perto da direção da mira (dentro do cone); senão, o mais próximo. */
@@ -799,7 +774,7 @@ function nextLockTarget(s: SimState, f: Fighter, aim: number, data: CombatData):
   return cands.sort((a, b) => cw(a) - cw(b))[0]?.id ?? null;
 }
 
-function weaponOf(f: Fighter, data: CombatData) {
+export function weaponOf(f: Fighter, data: CombatData) {
   // Com o bandeirão nas mãos, só dá para brigar de punhos.
   const w = (f.carrying ? undefined : data.weapons[f.weapon]) ?? data.weapons.punhos;
   if (!w) throw new Error('arma "punhos" ausente dos dados de combate');
@@ -817,27 +792,32 @@ function addRaca(f: Fighter, amount: number, data: CombatData): void {
   f.raca = Math.max(0, Math.min(data.constants.raca.max, f.raca + amount));
 }
 
+/** Acabou de apanhar: sair do combo (bloqueio segurado, fuga) defende, mas não vale como parry nem esquiva perfeita. */
+function justHit(s: SimState, f: Fighter, c: CombatConstants): boolean {
+  return s.tick - f.lastHitTakenTick <= c.parryLockout;
+}
+
 function enterBlock(s: SimState, f: Fighter, data: CombatData): void {
   const c = data.constants;
   // Entrar no bloqueio custa estamina; sem estamina ainda dá para bloquear (e levar guard break).
   f.stamina = Math.max(0, f.stamina - c.blockEnterCost);
   f.lastStaminaSpendTick = s.tick;
-  f.parryEligible = s.tick - f.lastBlockEndTick > c.parryLockout;
+  f.parryEligible = s.tick - f.lastBlockEndTick > c.parryLockout && !justHit(s, f, c);
   enterState(f, 'block');
   f.blockStartTick = s.tick;
 }
 
-/** X: levantar aliado caído. */
-function tryUse(s: SimState, f: Fighter, data: CombatData): boolean {
-  const c = data.constants;
-  const ally = s.rules?.downed ? downedAllyInRange(s, f, data) : undefined;
-  if (ally && canRevive(s, f, ally, data)) {
-    enterState(f, 'reviving', c.downed.reviveTicks);
-    f.stateTick = 1;
-    f.reviveTarget = ally.id;
-    return true;
-  }
-  return false;
+function startDodge(s: SimState, f: Fighter, kind: 'step' | 'roll', cost: number, c: CombatConstants): boolean {
+  if (isAirborne(f) || s.tick < f.dodgeReadyTick || !spendStamina(s, f, cost)) return false;
+  const len = Math.hypot(f.moveDir.x, f.moveDir.z);
+  // Sem direção: para trás.
+  const back = dirFromYaw(f.facing);
+  f.dodgeDir = len > 0.1 ? { x: f.moveDir.x / len, z: f.moveDir.z / len } : { x: -back.x, z: -back.z };
+  f.dodgeKind = kind;
+  f.dodgeReadyTick = s.tick + c.dodge[kind].cooldownTicks;
+  enterState(f, 'dodge');
+  f.stateTick = 1;
+  return true;
 }
 
 /** Rolamento lateral (pular mirando): mesma regra do rolamento do C (fôlego e recarga), sem virar o corpo. */
@@ -865,12 +845,14 @@ function tryStart(s: SimState, f: Fighter, action: BufferedAction, data: CombatD
   const plunging = airborne && f.y - f.ground >= c.plunge.minHeight;
   switch (action) {
     case 'light': {
+      // Pente vazio: com bala na mochila espera a recarga; sem nenhuma, dá coronhada.
+      if (w.municao && !f.durability) return canReload(f, w) ? false : tryStart(s, f, 'heavy', data, events);
       const first = w.moves.light[0];
       if (w.cooldown && s.tick < f.shotReadyTick) return false;
       const ok = first ? startAttack(s, f, first, 0, data) : false;
       if (ok && w.cooldown) f.shotReadyTick = s.tick + w.cooldown;
       // Arma de fogo: gasta a bala no disparo. O tiro em curso continua (o golpe já está em f.move).
-      if (ok && w.municao && f.durability !== null && --f.durability <= 0) breakWeapon(s, f, data, events);
+      if (ok && w.municao && f.durability) f.durability--;
       return ok;
     }
     case 'heavy': {
@@ -937,7 +919,7 @@ function tryStart(s: SimState, f: Fighter, action: BufferedAction, data: CombatD
       f.stateTick = 1;
       const buffed: string[] = [];
       for (const o of s.fighters) {
-        if (o.team !== f.team || !isStanding(o) || dist(o.pos, f.pos) > c.shout.radius) continue;
+        if (o.team !== f.team || !isAlive(o) || dist(o.pos, f.pos) > c.shout.radius) continue;
         o.buffUntil = s.tick + c.shout.buffTicks;
         buffed.push(o.id);
       }
@@ -953,20 +935,9 @@ function tryStart(s: SimState, f: Fighter, action: BufferedAction, data: CombatD
       return true;
     }
     case 'dodge': {
-      if (airborne || s.tick < f.dodgeReadyTick) return false;
       // Correndo: rolamento longo; senão: passo curto e barato. Os dois têm recarga.
       const kind = f.running || f.prevButtons & Buttons.RUN ? 'roll' : 'step';
-      const d = c.dodge[kind];
-      if (!spendStamina(s, f, d.staminaCost)) return false;
-      const len = Math.hypot(f.moveDir.x, f.moveDir.z);
-      // Sem direção: para trás.
-      const back = dirFromYaw(f.facing);
-      f.dodgeDir = len > 0.1 ? { x: f.moveDir.x / len, z: f.moveDir.z / len } : { x: -back.x, z: -back.z };
-      f.dodgeKind = kind;
-      f.dodgeReadyTick = s.tick + d.cooldownTicks;
-      enterState(f, 'dodge');
-      f.stateTick = 1;
-      return true;
+      return startDodge(s, f, kind, c.dodge[kind].staminaCost, c);
     }
   }
 }
@@ -998,7 +969,7 @@ function magnetize(s: SimState, f: Fighter, m: ActiveMove, data: CombatData): vo
   let best: Fighter | undefined;
   let bestD = g.range;
   for (const o of s.fighters) {
-    if (o.team === f.team || !isStanding(o) || !inVerticalReach(f, o, m.def, c)) continue;
+    if (o.team === f.team || !isAlive(o) || !inVerticalReach(f, o, m.def, c)) continue;
     const d = dist(f.pos, o.pos);
     if (d > bestD || Math.abs(angleDiff(yawTo(f.pos, o.pos), f.facing)) > (g.coneDeg * Math.PI) / 180) continue;
     if (s.collision && segmentBoxHit(s.collision.boxes, { x: f.pos.x, y: f.y + 1.2, z: f.pos.z }, { x: o.pos.x, y: o.y + 1.2, z: o.pos.z }) < 1) continue;
@@ -1036,6 +1007,7 @@ function resolveHits(s: SimState, data: CombatData, events: SimEvent[], hooks?: 
       }
     }
     // Tiro: uma bala, um alvo (o mais perto na linha), e só se nenhum obstáculo estiver no caminho.
+    const reachable: Fighter[] = [];
     const shotTarget = m.def.shot ? firstInLine(s, a, m, c.hurtRadius, hooks?.shotView?.(a.id)) : undefined;
     for (const t of s.fighters) {
       if (m.def.shot && t !== shotTarget) continue;
@@ -1049,7 +1021,7 @@ function resolveHits(s: SimState, data: CombatData, events: SimEvent[], hooks?: 
       if (!m.def.shot && !hitboxOverlaps(m.def.hitbox, a.pos, a.facing, t.pos, c.hurtRadius)) continue;
       if (isInvulnerable(t, s.tick, c)) {
         // Esquiva perfeita: o golpe passou pelos i-frames logo no começo da esquiva.
-        if (t.state === 'dodge' && t.stateTick <= c.dodge.perfectWindow && !m.dodgedIds.includes(t.id)) {
+        if (t.state === 'dodge' && t.stateTick <= c.dodge.perfectWindow && !justHit(s, t, c) && !m.dodgedIds.includes(t.id)) {
           m.dodgedIds.push(t.id);
           t.stamina = Math.min(c.maxStamina, t.stamina + c.dodge.perfectStaminaRefund);
           t.counterUntil = s.tick + c.counter.window;
@@ -1058,15 +1030,19 @@ function resolveHits(s: SimState, data: CombatData, events: SimEvent[], hooks?: 
         }
         continue;
       }
-      pending.push({ attacker: a, target: t, move: m });
+      reachable.push(t);
     }
+    // Um golpe pega uma pessoa: a que ele foi buscar, senão a mais perto. Arma longa varre mais (`cleave`).
+    const first = a.lockTarget ?? m.magnet;
+    reachable.sort((x, y) => Number(y.id === first) - Number(x.id === first) || dist(x.pos, a.pos) - dist(y.pos, a.pos));
+    for (const t of reachable.slice(0, Math.max(0, (m.def.cleave?.targets ?? 1) - m.hitIds.length))) pending.push({ attacker: a, target: t, move: m });
   }
   for (const p of pending) applyHit(s, p, data, events);
 }
 
 /** Altura do cano e do peito para o teste de obstáculo do tiro (m). */
-const SHOT_FROM_Y = 1.35;
-const SHOT_TO_Y = 1.2;
+export const SHOT_FROM_Y = 1.35;
+export const SHOT_TO_Y = 1.2;
 
 function firstInLine(s: SimState, a: Fighter, m: ActiveMove, hurtRadius: number, view?: ReadonlyMap<string, Vec2>): Fighter | undefined {
   if (m.hitIds.length) return undefined; // a bala já acertou alguém
@@ -1074,13 +1050,14 @@ function firstInLine(s: SimState, a: Fighter, m: ActiveMove, hurtRadius: number,
   let best: Fighter | undefined;
   for (const t of s.fighters) {
     if (t === a || t.team === a.team || !isAlive(t)) continue;
-    if (!hitboxOverlaps(m.def.hitbox, a.pos, a.facing, at(t), hurtRadius)) continue;
-    if (!best || dist(a.pos, at(t)) < dist(a.pos, at(best))) best = t;
+    const to = at(t);
+    if (!hitboxOverlaps(m.def.hitbox, a.pos, a.facing, to, hurtRadius)) continue;
+    if (best && dist(a.pos, to) >= dist(a.pos, at(best))) continue;
+    // Atrás de parede ou laje (outro andar) não conta: senão taparia o tiro em quem está à vista.
+    if (s.collision && segmentBoxHit(s.collision.boxes, { x: a.pos.x, y: a.y + SHOT_FROM_Y, z: a.pos.z }, { x: to.x, y: t.y + SHOT_TO_Y, z: to.z }) < 1) continue;
+    best = t;
   }
-  if (!best || !s.collision) return best;
-  const to = at(best);
-  const blocked = segmentBoxHit(s.collision.boxes, { x: a.pos.x, y: a.y + SHOT_FROM_Y, z: a.pos.z }, { x: to.x, y: best.y + SHOT_TO_Y, z: to.z }) < 1;
-  return blocked ? undefined : best;
+  return best;
 }
 
 function applyHit(s: SimState, { attacker: a, target: t, move: m }: PendingHit, data: CombatData, events: SimEvent[]): void {
@@ -1091,17 +1068,6 @@ function applyHit(s: SimState, { attacker: a, target: t, move: m }: PendingHit, 
   const facingTarget = relativeAngleDeg(t.pos, t.facing, a.pos) <= c.blockHalfAngleDeg;
   const pushDir = dirFromYaw(yawTo(a.pos, t.pos));
   a.lastCombatTick = t.lastCombatTick = s.tick;
-
-  // Finalização: golpes inimigos tiram da vida de caído; zerou, é KO (crédito de quem derrubou).
-  if (t.state === 'downed') {
-    const dmg = rawDamage(a, t, m, s.tick, data).damage;
-    t.hp -= dmg;
-    t.damagedBy[a.id] = s.tick;
-    a.hitstop = t.hitstop = def.hitstop;
-    events.push({ type: 'hit', tick: s.tick, attacker: a.id, target: t.id, move: def.id, damage: dmg, backstab: false, armored: false, knockdown: false, counter: false });
-    if (t.hp <= 0) knockOut(s, t, fighterById(s, t.downedBy) ?? a, data, events);
-    return;
-  }
 
   if (t.state === 'block' && facingTarget && !def.unblockable) {
     if (def.breaksGuard) {
@@ -1141,7 +1107,7 @@ function applyHit(s: SimState, { attacker: a, target: t, move: m }: PendingHit, 
     } else {
       enterState(t, 'blockstun', def.blockstun);
     }
-    if (t.hp <= 0) lethal(s, t, a, data, events);
+    if (t.hp <= 0) knockOut(s, t, a, data, events);
     return;
   }
 
@@ -1181,7 +1147,7 @@ function applyHit(s: SimState, { attacker: a, target: t, move: m }: PendingHit, 
   events.push({ type: 'hit', tick: s.tick, attacker: a.id, target: t.id, move: def.id, damage: dealt, backstab, armored, knockdown, counter, ...(furyOn ? { furyCombo: a.furyCombo } : {}) });
   wearWeapon(s, a, data, events);
   if (t.hp <= 0) {
-    lethal(s, t, a, data, events);
+    knockOut(s, t, a, data, events);
     return;
   }
   // Os segmentos de um golpe múltiplo contam como um só para o quebra-trava.
@@ -1195,7 +1161,7 @@ function afterHitTaken(s: SimState, t: Fighter, attackerId: string, dealt: numbe
     t.slowUntil = s.tick + c.hitSlow.ticks;
     t.running = false;
     if (newHit) t.comboHits = s.tick - t.lastHitTakenTick <= c.stunBreak.window ? t.comboHits + 1 : 1;
-    if (t.comboHits >= c.stunBreak.hits && isStanding(t)) {
+    if (t.comboHits >= c.stunBreak.hits && isAlive(t)) {
       t.comboHits = 0;
       t.protectedUntil = Math.max(t.protectedUntil, s.tick + t.stateDuration + c.stunBreak.protectTicks);
       events.push({ type: 'stunbreak', tick: s.tick, fighter: t.id });
@@ -1224,7 +1190,7 @@ function activateFury(s: SimState, t: Fighter, data: CombatData, events: SimEven
   if (t.state === 'hitstun' || t.state === 'staggered' || t.state === 'blockstun') enterState(t, 'idle');
   const hit: string[] = [];
   for (const e of s.fighters) {
-    if (e.team === t.team || !isStanding(e) || isInvulnerable(e, s.tick, c)) continue;
+    if (e.team === t.team || !isAlive(e) || isInvulnerable(e, s.tick, c)) continue;
     if (dist(e.pos, t.pos) > c.fury.radius) continue;
     knockAway(e, t.pos, c.fury.knockback, data);
     hit.push(e.id);
@@ -1250,6 +1216,7 @@ export function switchWeapon(f: Fighter, dir: 1 | -1, data: CombatData = DEFAULT
 export function equipItem(f: Fighter, id: string): boolean {
   if (id === 'bomba' || id === 'gas') {
     if ((id === 'bomba' ? f.bombas : f.gases) <= 0) return false;
+    if (f.state === 'reloading') enterState(f, 'idle');
     f.inHand = id;
     return true;
   }
@@ -1260,6 +1227,7 @@ export function equipItem(f: Fighter, id: string): boolean {
   const i = f.bag.findIndex((w) => w.id === id);
   const w = f.bag[i];
   if (!w) return false;
+  if (f.state === 'reloading') enterState(f, 'idle'); // a recarga era da outra arma
   f.bag[i] = { id: f.weapon, durability: f.durability };
   f.weapon = w.id;
   f.durability = w.durability;
@@ -1315,7 +1283,7 @@ function updateThrowables(s: SimState, data: CombatData, events: SimEvent[]): vo
     const hit: string[] = [];
     for (const e of s.fighters) {
       // Esquiva na hora certa (i-frames) e a armadura da Fúria seguram a explosão.
-      if (e.team === p.team || !isStanding(e) || isInvulnerable(e, s.tick, c) || s.tick < e.furyArmorUntil) continue;
+      if (e.team === p.team || !isAlive(e) || isInvulnerable(e, s.tick, c) || s.tick < e.furyArmorUntil) continue;
       if (dist(e.pos, p.to) > c.throwables.bomba.radius) continue;
       knockAway(e, p.to, c.throwables.bomba.knockback, data);
       e.lastCombatTick = s.tick;
@@ -1335,6 +1303,7 @@ function rawDamage(a: Fighter, t: Fighter, m: ActiveMove, tick: number, data: Co
   const c = data.constants;
   const def = m.def;
   let dmg = def.damage * (1 + (def.chargeDamageBonus ?? 0) * m.charge);
+  if (m.hitIds.length > 1) dmg *= def.cleave?.scale ?? 1; // o alvo atual já está na lista
   if (def.shot) dmg *= shotFalloff(def, dist(a.pos, t.pos));
   const backstab = !!def.backstabMultiplier && (!!def.alwaysBackstab || relativeAngleDeg(t.pos, t.facing, a.pos) >= c.backstabMinAngleDeg);
   if (backstab) dmg *= def.backstabMultiplier ?? 1;
@@ -1374,6 +1343,22 @@ function addBleed(t: Fighter, sourceId: string, data: CombatData): void {
 }
 
 /** Durabilidade (ou balas, arma de fogo) de uma arma nova. */
+/** Balas na mochila para esta arma. */
+export function reserveOf(f: Fighter, w: WeaponDef): number {
+  return f.reserva[w.id] ?? w.reserva ?? 0;
+}
+
+function canReload(f: Fighter, w: WeaponDef): boolean {
+  return !!w.municao && (f.durability ?? 0) < w.municao && reserveOf(f, w) > 0;
+}
+
+function fillClip(f: Fighter, w: WeaponDef): void {
+  const has = f.durability ?? 0;
+  const n = Math.min((w.municao ?? 0) - has, reserveOf(f, w));
+  f.durability = has + n;
+  f.reserva[w.id] = reserveOf(f, w) - n;
+}
+
 export function freshDurability(w: WeaponDef | undefined): number | null {
   return w?.durabilidade ?? w?.municao ?? null;
 }
@@ -1406,23 +1391,6 @@ function breakWeapon(s: SimState, f: Fighter, data: CombatData, events: SimEvent
   events.push({ type: 'weaponBreak', tick: s.tick, fighter: f.id, weapon: old.id, into });
 }
 
-/** HP chegou a 0: fica caído (se a regra estiver ligada) ou nocaute direto. */
-function lethal(s: SimState, t: Fighter, killer: Fighter | null, data: CombatData, events: SimEvent[]): void {
-  if (!s.rules?.downed || t.state === 'downed') {
-    knockOut(s, t, killer, data, events);
-    return;
-  }
-  t.hp = data.constants.downed.hp;
-  enterState(t, 'downed', data.constants.downed.ticks);
-  t.downedBy = killer?.id ?? null;
-  t.vel = { x: 0, z: 0 };
-  t.bleeds = [];
-  t.buffer = null;
-  t.lockTarget = null;
-  t.running = false;
-  events.push({ type: 'downed', tick: s.tick, target: t.id, by: killer?.id ?? null });
-}
-
 function knockOut(s: SimState, t: Fighter, killer: Fighter | null, data: CombatData, events: SimEvent[]): void {
   const c = data.constants;
   t.hp = 0;
@@ -1437,7 +1405,6 @@ function knockOut(s: SimState, t: Fighter, killer: Fighter | null, data: CombatD
   t.bleeds = [];
   t.lockTarget = null;
   t.buffer = null;
-  t.downedBy = null;
   t.buffUntil = -1;
   t.counterUntil = -1;
   const assists: string[] = [];
@@ -1464,12 +1431,12 @@ function endOfTick(s: SimState, f: Fighter, data: CombatData, events: SimEvent[]
   const c = data.constants;
   // Fim da fúria (tempo ou nocaute) e do combo dela; roda antes do retorno de quem não está de pé.
   if (f.furyCombo > 0 && s.tick - f.furyComboTick > c.fury.comboWindow) f.furyCombo = 0;
-  if (f.furyArmorUntil > 0 && (s.tick >= f.furyArmorUntil || f.state === 'downed' || f.state === 'ko' || f.state === 'dead')) {
+  if (f.furyArmorUntil > 0 && (s.tick >= f.furyArmorUntil || f.state === 'ko' || f.state === 'dead')) {
     f.furyArmorUntil = 0;
     f.furyCombo = 0;
     events.push({ type: 'furyEnd', tick: s.tick, fighter: f.id });
   }
-  if (!isStanding(f)) return;
+  if (!isAlive(f)) return;
   if (s.clouds?.length && inGas(s, f, data)) {
     const g = c.throwables.gas;
     f.slowUntil = Math.max(f.slowUntil, s.tick + 15);
@@ -1491,7 +1458,7 @@ function endOfTick(s: SimState, f: Fighter, data: CombatData, events: SimEvent[]
     const last = f.bleeds[f.bleeds.length - 1];
     f.bleeds = f.bleeds.filter((b) => b.ticksLeft > 0);
     if (f.hp <= 0) {
-      lethal(s, f, last ? fighterById(s, last.sourceId) : null, data, events);
+      knockOut(s, f, last ? fighterById(s, last.sourceId) : null, data, events);
       return;
     }
   }
@@ -1504,7 +1471,7 @@ function endOfTick(s: SimState, f: Fighter, data: CombatData, events: SimEvent[]
       f.hp -= a.drownDamage;
       f.lastCombatTick = s.tick; // senão o fôlego fora de combate cura o afogamento
       if (f.hp <= 0) {
-        lethal(s, f, null, data, events);
+        knockOut(s, f, null, data, events);
         return;
       }
     }
@@ -1512,10 +1479,10 @@ function endOfTick(s: SimState, f: Fighter, data: CombatData, events: SimEvent[]
 
   const core = inSedeCore(s, f, data);
   const sede = inSede(s, f, data);
-  if (core && core.team !== f.team && s.tick >= f.protectedUntil) {
+  if (core && core.team !== f.team && core.team !== s.collision?.sedeAberta && s.tick >= f.protectedUntil) {
     f.hp -= c.sedeEnemyDamagePerTick;
     if (f.hp <= 0) {
-      lethal(s, f, null, data, events);
+      knockOut(s, f, null, data, events);
       return;
     }
   } else if (sede && sede.team === f.team) {
@@ -1540,7 +1507,7 @@ function endOfTick(s: SimState, f: Fighter, data: CombatData, events: SimEvent[]
 function separate(s: SimState, data: CombatData, events: SimEvent[]): void {
   const minD = data.constants.hurtRadius * 2;
   const fs = s.fighters;
-  const solid = (f: Fighter) => isStanding(f) && f.state !== 'dodge' && f.state !== 'traverse';
+  const solid = (f: Fighter) => isAlive(f) && f.state !== 'dodge' && f.state !== 'traverse';
   for (let i = 0; i < fs.length; i++) {
     const a = fs[i];
     if (!a || !solid(a)) continue;
@@ -1567,7 +1534,7 @@ function separate(s: SimState, data: CombatData, events: SimEvent[]): void {
       f.ground = groundOf(s, f);
       if (f.y < f.ground) f.y = f.ground; // degrau
       // Em cima de algo (sucata, píer) não está na água.
-      f.water = f.y < 0.5 ? waterAt(s.collision.water, f.pos) : null;
+      f.water = f.y < 0.5 && f.ground < 0.1 ? waterAt(s.collision.water, f.pos) : null;
     }
     if (!isAirborne(f)) {
       f.groundedTick = s.tick;
@@ -1586,6 +1553,6 @@ function splat(s: SimState, f: Fighter, data: CombatData, events: SimEvent[]): v
   f.hp -= c.splat.damage;
   if (by) f.damagedBy[by.id] = s.tick;
   events.push({ type: 'splat', tick: s.tick, fighter: f.id, attacker: by?.id ?? null });
-  if (f.hp <= 0) lethal(s, f, by, data, events);
+  if (f.hp <= 0) knockOut(s, f, by, data, events);
   else if (f.state !== 'knockdown') enterState(f, 'staggered', c.splat.stunTicks);
 }

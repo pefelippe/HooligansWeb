@@ -9,7 +9,10 @@ import {
   InputQueue,
   leader,
   MATCH,
+  MORRO,
+  type DevCmd,
   matchBuy,
+  matchDev,
   cleanChat,
   matchEmote,
   matchGarage,
@@ -27,6 +30,7 @@ import {
   type StepHooks,
   type TeamSide,
   ticksLeft,
+  type VehicleKind,
   toMatchInfo,
   toSnapshot,
   type CharacterVisual,
@@ -84,6 +88,8 @@ export interface MatchOptions {
   autoBots?: boolean;
   /** Partida de sala: a fila rápida nunca põe ninguém nela. */
   roomId?: string;
+  /** Fila do morro: as duas torcidas rivais, no mapa pequeno. */
+  morro?: [TeamSide, TeamSide];
 }
 
 /**
@@ -137,11 +143,14 @@ export class GameMatch {
     private readonly onEnd: (m: GameMatch, result: MatchResult) => void,
     opts: MatchOptions = {},
   ) {
-    this.maxPerTeam = opts.maxPerTeam ?? MATCH.teamSize;
+    this.maxPerTeam = opts.maxPerTeam ?? (opts.morro ? MORRO.perTeam : MATCH.teamSize);
     // Fila: a cidade. Sala: o mapa do tamanho da sala.
     this.onSession = opts.onSession;
     // Sala: briga com tempo e meta de placar (objetivo curto). Fila: cidade sem fim, sem meta.
-    this.state = createMatch(
+    // Morro: mapa pequeno, 8 min, placar por KO + tempo no ponto.
+    this.state = opts.morro
+      ? createMatch(id, seed, opts.durationTicks ?? MORRO.durationTicks, 'morro', 'morro', null, opts.morro)
+      : createMatch(
       id,
       seed,
       opts.durationTicks === undefined ? (opts.roomId ? MATCH.durationTicks : null) : opts.durationTicks,
@@ -250,7 +259,7 @@ export class GameMatch {
     const prev = this.clients.get(c.userId);
     if (prev && prev !== c) prev.close(4010, 'conectado em outro lugar');
     this.clients.set(c.userId, c);
-    c.send({ t: 'welcome', you: c.userId, matchId: this.id, team: c.team, tick: this.state.sim.tick, seed: this.seed, mapSize: this.state.map.size });
+    c.send({ t: 'welcome', you: c.userId, matchId: this.id, team: c.team, tick: this.state.sim.tick, seed: this.seed, mapSize: this.state.map.size, mode: this.state.mode, ...(this.state.map.size === 'cidade' ? {} : { teams: [this.state.teams[0]!, this.state.teams[1]!] }) });
     this.broadcastRoster();
     if (this.state.result) c.send({ t: 'matchEnd', result: this.state.result });
     return true;
@@ -313,9 +322,12 @@ export class GameMatch {
     };
   }
 
-  /** "Sair" na cidade sem fim: fecha a sessão, manda o resultado e libera a vaga para um bot. */
+  /**
+   * "Sair" na fila: libera a vaga para um bot na hora (na cidade sem fim, também manda o resultado da sessão).
+   * Na sala a vaga continua reservada: o lobby tem "Voltar para a partida".
+   */
   quit(userId: string): void {
-    if (!this.endless) return;
+    if (this.roomId !== null || !this.playing) return;
     const c = this.clients.get(userId);
     const result = this.endSession(userId);
     if (result) c?.send({ t: 'matchEnd', result });
@@ -379,6 +391,11 @@ export class GameMatch {
   garage(userId: string, kind: 'moto' | 'carro'): void {
     const r = matchGarage(this.state, userId, kind);
     this.clients.get(userId)?.send({ t: 'buyResult', ok: r.ok, item: kind, ...(r.ok ? {} : { reason: r.reason }) });
+  }
+
+  /** Modo dev (o index só chama fora de produção). */
+  dev(userId: string, cmd: DevCmd, kind?: VehicleKind): void {
+    matchDev(this.state, userId, cmd, kind);
   }
 
   buy(userId: string, item: string): void {

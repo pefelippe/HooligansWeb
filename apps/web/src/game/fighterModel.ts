@@ -136,6 +136,8 @@ export interface BodyColors {
   fat: number;
   /** Volume na parte de baixo (0 a 1). */
   bulge: number;
+  /** Músculo 0..1 (marombado): molda peito, ombro, braço e pescoço no shader. */
+  muscle?: number;
   /** Corte das peças pintadas (camisa, parte de baixo, meia, calçado): ver outfitFor. */
   outfit: Outfit;
 }
@@ -243,6 +245,23 @@ const SHAPE_GLSL = `{
     float l = 1.0 - smoothstep(0.9, 1.0, b.y);
     d.xz += vec2(b.x - sx * 0.095, b.z) * (uLegs - 1.0) * l;
     d.x += sx * uFat * 0.05 * l * smoothstep(0.3, 0.75, b.y);
+    // Marombado: V (ombro e dorsal largos, cintura fina), peitoral, trapézio, pescoço e panturrilha.
+    float vup = smoothstep(1.12, 1.34, b.y) * (1.0 - smoothstep(1.42, 1.5, b.y));
+    d.x += sx * uMuscle * 0.055 * vup * smoothstep(0.04, 0.14, ax);
+    d.x -= sx * uMuscle * 0.02 * waist * smoothstep(0.06, 0.13, ax);
+    float pec = smoothstep(1.2, 1.27, b.y) * (1.0 - smoothstep(1.35, 1.42, b.y)) * front * smoothstep(0.01, 0.05, ax) * (1.0 - smoothstep(0.13, 0.18, ax));
+    d.z += uMuscle * 0.055 * pec;
+    d.y += uMuscle * 0.01 * pec;
+    float trap = smoothstep(1.4, 1.46, b.y) * (1.0 - smoothstep(1.53, 1.58, b.y)) * smoothstep(0.03, 0.07, ax) * (1.0 - smoothstep(0.12, 0.18, ax));
+    d.y += uMuscle * 0.035 * trap;
+    d.xz += vec2(b.x, b.z + 0.045) * uMuscle * 0.3 * neck;
+    // Some antes da emenda com o braço (|x| = 0,2): o lado do braço não empurra as costas.
+    float back = vup * smoothstep(0.0, -0.06, b.z) * (1.0 - smoothstep(0.14, 0.2, ax));
+    d.z -= uMuscle * 0.03 * back;
+    float calf = smoothstep(0.18, 0.3, b.y) * (1.0 - smoothstep(0.42, 0.52, b.y)) * smoothstep(0.0, -0.06, b.z);
+    d.z -= uMuscle * 0.045 * calf;
+    float thigh = smoothstep(0.5, 0.62, b.y) * (1.0 - smoothstep(0.82, 0.92, b.y));
+    d.xz += vec2(b.x - sx * 0.095, b.z) * uMuscle * 0.18 * thigh;
   } else {
     // Ombro: continua o empurrão do tronco e some ao longo do braço (sem costura no corte da máscara).
     float t = smoothstep(0.9, 1.02, b.y) * (1.0 - smoothstep(1.4, 1.52, b.y));
@@ -250,6 +269,17 @@ const SHAPE_GLSL = `{
     // Braço gordo em volta do próprio eixo (em x a pose T é o comprimento do braço: empurrar ali estica).
     float upper = smoothstep(0.22, 0.32, ax) * (1.0 - smoothstep(0.45, 0.62, ax));
     d.yz += (b.yz - uArm) * uFat * 0.7 * upper;
+    // Marombado: deltoide, bíceps em bola (pico no meio do braço) e antebraço, em volta do eixo do braço.
+    // O V do tronco continua no ombro com o mesmo valor na emenda (|x| = 0,2) e some ao longo do braço: sem rasgo.
+    float vupA = smoothstep(1.12, 1.34, b.y) * (1.0 - smoothstep(1.42, 1.5, b.y));
+    d.x += sx * uMuscle * 0.055 * vupA * (1.0 - smoothstep(0.2, 0.32, ax));
+    float delt = smoothstep(0.2, 0.25, ax) * (1.0 - smoothstep(0.29, 0.34, ax));
+    float bx2 = (ax - 0.34) / 0.07;
+    float bicep = exp(-bx2 * bx2) * smoothstep(0.2, 0.24, ax);
+    float fore = smoothstep(0.44, 0.5, ax) * (1.0 - smoothstep(0.58, 0.66, ax));
+    d.yz += (b.yz - uArm) * uMuscle * (0.42 * delt + 0.75 * bicep + 0.4 * fore);
+    d.y += uMuscle * 0.03 * delt;
+    d.x += sx * uMuscle * 0.012 * delt;
   }
   transformed += (uBindInv * vec4(d, 0.0)).xyz;
 }`;
@@ -258,7 +288,7 @@ const SHAPE_GLSL = `{
 function shapeVertex(s: THREE.WebGLProgramParametersWithUniforms, u: Record<string, THREE.IUniform>): void {
   Object.assign(s.uniforms, u);
   s.vertexShader = s.vertexShader
-    .replace('#include <common>', '#include <common>\nuniform mat4 uBind, uBindInv;\nuniform float uGirth, uLegs, uBelly, uFat, uBulge;\nuniform vec2 uArm;')
+    .replace('#include <common>', '#include <common>\nuniform mat4 uBind, uBindInv;\nuniform float uGirth, uLegs, uBelly, uFat, uBulge, uMuscle;\nuniform vec2 uArm;')
     .replace('#include <begin_vertex>', `#include <begin_vertex>\n${SHAPE_GLSL}`);
 }
 
@@ -317,6 +347,7 @@ export function bodyMaterial(c: BodyColors): THREE.MeshToonMaterial {
     uBelly: { value: c.belly },
     uFat: { value: c.fat },
     uBulge: { value: c.bulge },
+    uMuscle: { value: c.muscle ?? 0 },
     uArm: { value: new THREE.Vector2(1.38, -0.03) },
     uSkin: { value: c.skin },
     uShorts: { value: c.shorts },
@@ -504,7 +535,7 @@ function armAxis(m: THREE.SkinnedMesh, bind: THREE.Matrix4): THREE.Vector2 {
 /** Folga (m) em volta do boneco para o culling: deitado ou rolando ele se estende ~1 m para o lado. */
 const CULL_PAD = 1.3;
 /** Esfera do boneco em pé, no espaço local da malha, aumentada por CULL_PAD. */
-function fighterSphere(root: THREE.Object3D, m: THREE.SkinnedMesh): THREE.Sphere {
+export function fighterSphere(root: THREE.Object3D, m: THREE.SkinnedMesh): THREE.Sphere {
   root.updateMatrixWorld(true);
   m.computeBoundingSphere();
   const s = m.boundingSphere!.clone();

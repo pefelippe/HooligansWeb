@@ -44,6 +44,27 @@ export function shotLength(from: Vec2, yaw: number, range: number, targets: read
   }
   return best;
 }
+/** Estrela comprida para a frente. */
+const FLASH_GEO = new THREE.OctahedronGeometry(0.2).scale(0.8, 0.8, 1.8);
+/**
+ * Distância em que a mira (linha paralela, `shoulder` m à direita do boneco) cruza o alvo: o tiro sai do boneco
+ * e tem que fechar nesse ponto, senão passa ao lado de quem está longe. Sem ninguém na mira: `fallback`.
+ */
+export function aimDistance(from: Vec2, yaw: number, shoulder: number, targets: readonly Vec2[], range: number, fallback: number): number {
+  const [dx, dz] = [Math.sin(yaw), Math.cos(yaw)];
+  let best = fallback;
+  let off = 1;
+  for (const t of targets) {
+    const ox = t.x - from.x + dz * shoulder;
+    const oz = t.z - from.z - dx * shoulder;
+    const along = ox * dx + oz * dz;
+    const side = Math.abs(ox * dz - oz * dx);
+    if (along < 1 || along > range || side >= off) continue;
+    off = side;
+    best = along;
+  }
+  return best;
+}
 const CAN_GEO = new THREE.CylinderGeometry(0.13, 0.13, 0.32, 10);
 const BOMB_MAT = new THREE.MeshStandardMaterial({ color: 0x3a2a1a, roughness: 0.8 });
 const GAS_CAN_MAT = new THREE.MeshStandardMaterial({ color: 0x9aa36a, roughness: 0.5, metalness: 0.3 });
@@ -72,14 +93,23 @@ export class ThrowFx {
     this.blasts.push({ ball, ring, age: 0 });
   }
 
-  /** Traço do tiro: some em 0,12 s. `range` já cortado na parede e no primeiro alvo (shotLength). */
-  shot(from: Vec2, yaw: number, range: number): void {
+  /** Traço do tiro, do cano até onde a bala parou: some em 0,12 s. */
+  shot(from: THREE.Vector3, to: THREE.Vector3): void {
+    const d = to.clone().sub(from);
+    const yaw = Math.atan2(d.x, d.z);
+    const tilt = -Math.atan2(d.y, Math.hypot(d.x, d.z));
     const line = new THREE.Mesh(TRACER_GEO, new THREE.MeshBasicMaterial({ color: 0xfff2a8, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
-    line.scale.set(1, 1, range);
-    line.position.set(from.x, 1.35, from.z);
-    line.rotation.y = yaw;
+    line.scale.set(1, 1, d.length());
+    line.position.copy(from);
+    line.rotation.set(tilt, yaw, 0, 'YXZ');
     this.scene.add(line);
     this.tracers.push({ line, age: 0 });
+    // Clarão na boca do cano: some junto com o traço.
+    const flash = new THREE.Mesh(FLASH_GEO, new THREE.MeshBasicMaterial({ color: 0xffc24a, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    flash.position.copy(from).addScaledVector(d.normalize(), 0.95);
+    flash.rotation.set(tilt, yaw, Math.random() * Math.PI, 'YXZ');
+    this.scene.add(flash);
+    this.tracers.push({ line: flash, age: 0 });
   }
 
   /** O gás estoura: a nuvem em si chega pelo snapshot. */

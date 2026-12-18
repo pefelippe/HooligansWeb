@@ -1,5 +1,5 @@
 import { type ClientMessage, encodeSnapshot, isTeam, type LobbyClientMessage, type LobbyServerMessage, type MatchResult, type MatchTicketClaims, type RoomTicketClaims, type ServerMessage, type TeamSide } from '@torcidas/shared';
-import { isMatchSize, MATCH, PROTOCOL_VERSION, ROOM, TICK_MS, TICK_RATE, validateVisual } from '@torcidas/shared';
+import { isMatchSize, isQueueMode, MATCH, MORRO, PROTOCOL_VERSION, type QueueMode, ROOM, TICK_MS, TICK_RATE, validateVisual } from '@torcidas/shared';
 import { jwtVerify, SignJWT } from 'jose';
 import { randomInt, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
@@ -58,16 +58,32 @@ function ticketLevel(level: unknown): number {
  * Partida rápida: volta para a partida em que o jogador caiu (vaga reservada); senão uma cidade com
  * vaga no time (com tempo: pelo menos 1 min de jogo); senão cria uma. Partidas de sala ficam de fora.
  */
-function allocate(team: TeamSide, userId: string | null): GameMatch {
-  // Ainda no roster (caiu, ou o servidor nem notou a queda): volta para a mesma partida.
-  if (userId) for (const m of matches.values()) if (m.roomId === null && m.playing && m.state.roster[userId]) return m;
+function allocate(team: TeamSide, userId: string | null, mode: QueueMode): GameMatch {
+  const morro = mode === 'morro';
+  // Ainda no roster (caiu, ou o servidor nem notou a queda): volta para a mesma partida se o modo for o mesmo;
+  // escolheu outro modo, sai de vez da antiga.
+  if (userId)
+    for (const m of matches.values()) {
+      if (m.roomId !== null || !m.playing || !m.state.roster[userId]) continue;
+      if ((m.state.mode === 'morro') === morro) return m;
+      m.quit(userId);
+    }
   for (const m of matches.values()) {
     const left = m.ticksLeft();
-    if (m.roomId === null && m.playing && m.humans(team) < MATCH.teamSize && (left === null || left > Math.min(60 * TICK_RATE, (durationTicks ?? MATCH.durationTicks) / 2))) return m;
+    const total = durationTicks ?? (morro ? MORRO.durationTicks : MATCH.durationTicks);
+    const cap = morro ? MORRO.perTeam : MATCH.teamSize;
+    if (m.roomId === null && m.playing && (m.state.mode === 'morro') === morro && m.state.teams.includes(team) && m.humans(team) < cap && (left === null || left > Math.min(60 * TICK_RATE, total / 2))) return m;
   }
-  const m = new GameMatch(randomUUID(), randomInt(1, 2 ** 31 - 1), (mm, r) => void reportResult(mm, r), { onSession: reportSession, durationTicks: durationTicks ?? null });
+  // Morro: a torcida contra a rival (0×1, 2×3).
+  const pair: [TeamSide, TeamSide] = team % 2 === 0 ? [team, (team + 1) as TeamSide] : [(team - 1) as TeamSide, team];
+  const m = new GameMatch(
+    randomUUID(),
+    randomInt(1, 2 ** 31 - 1),
+    (mm, r) => void reportResult(mm, r),
+    morro ? { morro: pair, ...(durationTicks ? { durationTicks } : {}) } : { onSession: reportSession, durationTicks: durationTicks ?? null },
+  );
   matches.set(m.id, m);
-  console.info(`[game] nova partida ${m.id} (seed ${m.seed})`);
+  console.info(`[game] nova partida ${morro ? 'morro ' : ''}${m.id} (seed ${m.seed})`);
   return m;
 }
 
@@ -107,7 +123,8 @@ function loop() {
     // Partida encerrada some 2 min depois (ou quando todos saem).
     if (m.endedAt !== null && (m.clientCount === 0 || performance.now() - m.endedAt > 120_000)) matches.delete(m.id);
     // Cidade sem fim: some depois de 5 min sem nenhum humano.
-    if (m.endless) {
+    // Morro sem humanos também some (só bots gastando CPU).
+    if (m.endless || m.state.mode === 'morro') {
       if (m.humanCount > 0) m.emptySince = null;
       else if (m.emptySince === null) m.emptySince = performance.now();
       else if (performance.now() - m.emptySince > 5 * 60_000) matches.delete(m.id);
@@ -163,9 +180,9 @@ const http = createServer(async (req, res) => {
   }
   if (req.url === '/internal/allocate' && req.method === 'POST') {
     if (req.headers['x-internal-secret'] !== internalSecret) return json(403, { error: 'proibido' });
-    const body = (await readJson(req).catch(() => ({}))) as { team?: unknown; userId?: unknown };
+    const body = (await readJson(req).catch(() => ({}))) as { team?: unknown; userId?: unknown; mode?: unknown };
     if (!isTeam(body.team)) return json(400, { error: 'time_invalido' });
-    return json(200, { matchId: allocate(body.team, typeof body.userId === 'string' ? body.userId : null).id });
+    return json(200, { matchId: allocate(body.team, typeof body.userId === 'string' ? body.userId : null, isQueueMode(body.mode) ? body.mode : 'cidade').id });
   }
   if (req.url?.startsWith('/internal/rooms')) {
     if (req.headers['x-internal-secret'] !== internalSecret) return json(403, { error: 'proibido' });
@@ -273,6 +290,9 @@ wss.on('connection', (ws) => {
         break;
       case 'garage':
         joined.match.garage(joined.userId, msg.kind === 'carro' ? 'carro' : 'moto');
+        break;
+      case 'dev':
+        if (!isProd) joined.match.dev(joined.userId, msg.cmd, msg.kind);
         break;
       case 'leave':
         joined.match.quit(joined.userId);

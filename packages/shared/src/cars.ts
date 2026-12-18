@@ -1,4 +1,4 @@
-import { attackPhase, type Fighter, isInvulnerable, isStanding } from './combat/fsm';
+import { attackPhase, type Fighter, isAlive, isInvulnerable } from './combat/fsm';
 import { dirFromYaw, dist } from './combat/geometry';
 import { Buttons, type PlayerInput } from './combat/input';
 import { knockAway, type SimEvent } from './combat/sim';
@@ -196,7 +196,7 @@ export const VEHICLE_RULES: Record<VehicleKind, { preco?: number; exigeDominacao
   bicicleta: {},
   van: { preco: 300 },
   tanque: { preco: 1500, exigeDominacao: 'castelao' },
-  helicoptero: { preco: 1000, exigeDominacao: 'terminal' },
+  helicoptero: { preco: 1000, exigeDominacao: 'estacao' },
 };
 
 export type VehicleAllowed = { ok: true; preco: number } | { ok: false; reason: 'sem_dinheiro' | 'sem_dominacao' };
@@ -244,6 +244,8 @@ export interface Car {
   yaw: number;
   /** m/s ao longo da frente (negativo = ré). */
   speed: number;
+  /** Helicóptero: m/s para a direita (deslize lateral, inclinando de lado). */
+  side?: number;
   hp: number;
   color: string;
   /** Quem está em cada assento (0 = motorista). */
@@ -264,6 +266,9 @@ export interface Car {
   gone?: true;
   /** Helicóptero: altura (m) do esqui acima do chão do mundo. */
   y?: number;
+  /** Helicóptero: velocidade vertical (m/s) e de giro (rad/s), com inércia. */
+  vy?: number;
+  spin?: number;
   /** Helicóptero quebrado no ar: cai sem controle e explode no chão. */
   falling?: true;
   /** Tanque: yaw da torre (segue a mira do motorista) e o tick em que o canhão recarrega. */
@@ -346,7 +351,7 @@ export function airborne(w: Pick<CarWorld, 'collision'>, car: Car): boolean {
 export function predictCar(collision: CarWorld['collision'], car: Car, input: PlayerInput | undefined): void {
   const dt = 1 / TICK_RATE;
   if (car.falling) input = undefined; // caindo: sem controle, como no servidor
-  drive(car, input, dt);
+  (vehicleSpec(car.kind).flight ? heliDrive : drive)(car, input, dt);
   fly({ collision }, car, input, dt);
   move({ tick: 0, fighters: [], collision }, car, dt);
 }
@@ -379,7 +384,7 @@ export function stepCars(w: CarWorld, cars: Car[], inputs: Readonly<Record<strin
       else if (!car) f.vehicle = null;
       continue;
     }
-    if (!isStanding(f) || f.carrying || f.water === 'fundo') continue;
+    if (!isAlive(f) || f.carrying || f.water === 'fundo') continue;
     const car = cars
       .filter((c) => !c.deadUntil && !c.wreck && !c.falling && Math.abs(f.y - (c.y ?? 0)) <= 0.3 && c.seats.includes(null) && carDistance(c, f.pos) <= vehicleSpec(c.kind).enterRange)
       .sort((a, b) => carDistance(a, f.pos) - carDistance(b, f.pos))[0];
@@ -399,12 +404,12 @@ export function stepCars(w: CarWorld, cars: Car[], inputs: Readonly<Record<strin
     const S = vehicleSpec(car.kind);
     // Quebrado no ar: ninguém pilota mais.
     const input = car.seats[0] && !car.falling ? inputs[car.seats[0]] : undefined;
-    drive(car, input, dt);
+    (S.flight ? heliDrive : drive)(car, input, dt);
     fly(w, car, input, dt);
     move(w, car, dt);
     const up = !!S.flight && airborne(w, car);
     if (!up && Math.abs(car.speed) > S.runOverSpeed) runOver(w, car, events);
-    if (!up) dentByHits(w, car, events);
+    dentByHits(w, car, events, up); // no ar só o tiro alcança
     if (S.crush && Math.abs(car.speed) > 1) crush(w, car, cars, S.crush);
     if (S.cannon && input) {
       car.turret = input.aim;
@@ -415,7 +420,7 @@ export function stepCars(w: CarWorld, cars: Car[], inputs: Readonly<Record<strin
     if (car.hp <= 0 && up) car.falling = true; // cai e explode quando bater no chão
     else if (car.hp <= 0 || sank) {
       if (car.falling) car.y = floorOf(w, car);
-      if (car.falling) explode(w, cars, car.pos, 5, 10, 0, car.seats[0] ?? car.id, -1, events, car);
+      if (car.falling) explode(w, cars, car.pos, 5, 10, 0, car.seats[0] ?? car.id, -1, events, car, 'queda');
       destroy(w, car, cars, events, sank);
     }
     // Passageiros acompanham o carro.
@@ -500,19 +505,56 @@ function fly(w: Pick<CarWorld, 'collision'>, car: Car, input: PlayerInput | unde
   const F = vehicleSpec(car.kind).flight;
   if (!F) return;
   const b = input?.buttons ?? 0;
-  const vy = car.falling ? -F.fall : b & Buttons.JUMP ? F.climb : b & Buttons.DODGE ? -F.climb : input ? 0 : -F.climb / 2;
+  const want = b & Buttons.JUMP ? F.climb : b & Buttons.DODGE ? -F.climb : input ? 0 : -F.climb / 2;
+  // Subida e descida pegam embalo e param aos poucos (caindo, despenca na hora).
+  const vy = car.falling ? -F.fall : approach(car.vy ?? 0, want, F.climb * 2.5 * dt);
   const floor = floorOf(w, car);
   car.y = Math.max(floor, Math.min(F.maxY, (car.y ?? 0) + vy * dt));
-  if (car.y - floor <= 0.5) car.speed = 0; // perto do chão é pousado (o mesmo limite de `airborne`): não anda nem atropela
+  car.vy = (car.y <= floor && vy < 0) || (car.y >= F.maxY && vy > 0) ? 0 : vy;
+  if (car.y - floor <= 0.5) car.speed = car.side = 0; // perto do chão é pousado (o mesmo limite de `airborne`): não anda nem atropela
+}
+
+const approach = (v: number, t: number, step: number) => (v < t ? Math.min(t, v + step) : Math.max(t, v - step));
+
+/**
+ * Helicóptero com inércia (como no GTA V): o cliente manda em `aim` para onde girar o nariz (Q/E; até 0,6 rad à
+ * frente = giro máximo) e em moveX/moveZ para onde quer ir no mundo. O giro pega embalo, e o embalo do voo fica
+ * no mundo: virar o nariz não vira a velocidade. Subir/descer fica no `fly`.
+ */
+function heliDrive(car: Car, input: PlayerInput | undefined, dt: number): void {
+  const S = vehicleSpec(car.kind);
+  const want = input ? Math.max(-1, Math.min(1, wrap(input.aim - car.yaw) / 0.6)) * S.turnRate : 0;
+  car.spin = approach(car.spin ?? 0, want, S.turnRate * 3 * dt);
+  const f0 = dirFromYaw(car.yaw);
+  const r0 = dirFromYaw(car.yaw - Math.PI / 2);
+  const sd = car.side ?? 0;
+  let vx = f0.x * car.speed + r0.x * sd;
+  let vz = f0.z * car.speed + r0.z * sd;
+  car.yaw = wrap(car.yaw + car.spin * dt);
+  const mx = input?.moveX ?? 0;
+  const mz = input?.moveZ ?? 0;
+  const dx = mx * S.maxSpeed - vx;
+  const dz = mz * S.maxSpeed - vz;
+  const d = Math.hypot(dx, dz);
+  const step = (mx || mz ? S.accel : S.drag) * dt;
+  const k = d > step ? step / d : 1;
+  vx += dx * k;
+  vz += dz * k;
+  const f = dirFromYaw(car.yaw);
+  const r = dirFromYaw(car.yaw - Math.PI / 2);
+  car.speed = vx * f.x + vz * f.z;
+  car.side = vx * r.x + vz * r.z;
 }
 
 /** Anda e bate: dois círculos (frente e traseira) contra o mapa; batida forte amassa. */
 function move(w: CarWorld, car: Car, dt: number): void {
-  if (Math.abs(car.speed) < 1e-3) return;
+  const sd = car.side ?? 0;
+  if (Math.abs(car.speed) < 1e-3 && Math.abs(sd) < 1e-3) return;
   const S = vehicleSpec(car.kind);
   const f = dirFromYaw(car.yaw);
+  const rt = dirFromYaw(car.yaw - Math.PI / 2);
   const from = car.pos;
-  car.pos = { x: car.pos.x + f.x * car.speed * dt, z: car.pos.z + f.z * car.speed * dt };
+  car.pos = { x: car.pos.x + (f.x * car.speed + rt.x * sd) * dt, z: car.pos.z + (f.z * car.speed + rt.z * sd) * dt };
   const front = { x: car.pos.x + f.x * S.bodyOffset, z: car.pos.z + f.z * S.bodyOffset };
   const back = { x: car.pos.x - f.x * S.bodyOffset, z: car.pos.z - f.z * S.bodyOffset };
   // Portão de membros: abre para a torcida de quem dirige (na predição, a do carro).
@@ -526,7 +568,8 @@ function move(w: CarWorld, car: Car, dt: number): void {
     // Fica a parte do movimento que a parede deixou: de frente ~0 (para), raspando ~cos do ângulo.
     const dx = car.pos.x - from.x;
     const dz = car.pos.z - from.z;
-    const keep = Math.max(0, Math.min(1, (dx * f.x + dz * f.z) / (car.speed * dt)));
+    if (sd) car.side = sd * 0.5; // de lado na parede: perde o embalo lateral
+    const keep = Math.abs(car.speed) < 1e-3 ? 1 : Math.max(0, Math.min(1, (dx * f.x + dz * f.z) / (car.speed * dt)));
     const lost = Math.abs(car.speed) * (1 - keep);
     if (lost > 6) car.hp -= (lost - 6) * S.crashDamagePerMs;
     car.speed *= keep;
@@ -544,7 +587,7 @@ function runOver(w: CarWorld, car: Car, events: CarEvent[]): void {
   const driver = car.seats[0] ?? null;
   const team = w.fighters.find((f) => f.id === driver)?.team;
   for (const f of w.fighters) {
-    if (f.vehicle || !isStanding(f) || Math.abs(f.y - (car.y ?? 0)) > 1 || f.state === 'knockdown') continue;
+    if (f.vehicle || !isAlive(f) || Math.abs(f.y - (car.y ?? 0)) > 1 || f.state === 'knockdown') continue;
     if (team !== undefined && f.team === team) continue;
     if (carDistance(car, f.pos) > DEFAULT_COMBAT_DATA.constants.hurtRadius) continue;
     knockAway(f, car.pos, vehicleSpec(car.kind).runOverForce);
@@ -554,17 +597,28 @@ function runOver(w: CarWorld, car: Car, events: CarEvent[]): void {
 }
 
 /** Golpe a pé na fase ativa, com a lataria ao alcance e à frente: amassa uma vez por golpe (bicicleta: derruba o ciclista). */
-function dentByHits(w: CarWorld, car: Car, events: CarEvent[]): void {
+function dentByHits(w: CarWorld, car: Car, events: CarEvent[], up = false): void {
   const S = vehicleSpec(car.kind);
   for (const f of w.fighters) {
-    if (f.vehicle || f.state !== 'attack' || !f.move || Math.abs(f.y - (car.y ?? 0)) > 1.5) continue;
+    if (f.vehicle || f.state !== 'attack' || !f.move) continue;
+    const shot = f.move.def.shot;
+    if (!shot && (up || Math.abs(f.y - (car.y ?? 0)) > 1.5)) continue;
     if (attackPhase(f.move.def, f.stateTick) !== 'active') continue;
     const started = w.tick - f.stateTick;
     if (car.hits[f.id] === started) continue;
-    if (carDistance(car, f.pos) > 1.4) continue;
     const d = dirFromYaw(f.facing);
     const toCar = { x: car.pos.x - f.pos.x, z: car.pos.z - f.pos.z };
-    if (d.x * toCar.x + d.z * toCar.z < 0) continue; // de costas para o carro
+    const along = d.x * toCar.x + d.z * toCar.z;
+    if (along < 0) continue; // de costas para o veículo
+    if (shot) {
+      // Tiro acerta veículo na linha da mira em qualquer altura (é assim que se derruba helicóptero no ar).
+      // shortcut: sem checar parede no meio do caminho nem a altura; trocar por raio 3D se virar abuso.
+      if (along > (f.move.def.hitbox.shape === 'capsule' ? f.move.def.hitbox.to : 0) || Math.abs(d.x * toCar.z - d.z * toCar.x) > S.hw + 0.5) continue;
+      car.hits[f.id] = started;
+      car.hp -= f.move.def.damage;
+      continue;
+    }
+    if (carDistance(car, f.pos) > 1.4) continue;
     car.hits[f.id] = started;
     car.hp -= S.hitDamage;
     if (!S.knockOff) continue;
@@ -599,20 +653,20 @@ function fire(w: CarWorld, tank: Car, cars: readonly Car[], C: NonNullable<Vehic
   for (let t = 0; t < reach; t += 0.5) {
     const p = { x: from.x + d.x * t, z: from.z + d.z * t };
     const car = cars.some((c) => c !== tank && !c.deadUntil && !c.gone && !(vehicleSpec(c.kind).flight && airborne(w, c)) && carDistance(c, p) < 0.2);
-    if (car || w.fighters.some((f) => !f.vehicle && f.team !== team && isStanding(f) && f.y < 2 && dist(f.pos, p) < r)) {
+    if (car || w.fighters.some((f) => !f.vehicle && f.team !== team && isAlive(f) && f.y < 2 && dist(f.pos, p) < r)) {
       reach = t;
       break;
     }
   }
-  explode(w, cars, { x: from.x + d.x * reach, z: from.z + d.z * reach }, C.radius, C.knockback, C.carDamage, driver, team, events, tank);
+  explode(w, cars, { x: from.x + d.x * reach, z: from.z + d.z * reach }, C.radius, C.knockback, C.carDamage, driver, team, events, tank, 'canhao');
 }
 
 /** Estouro (como a bomba): derruba e empurra quem está de pé perto (menos a torcida de quem causou) e amassa veículos no chão. */
-function explode(w: CarWorld, cars: readonly Car[], at: Vec2, radius: number, knockback: number, carDamage: number, by: string, team: number, events: CarEvent[], skip: Car): void {
+function explode(w: CarWorld, cars: readonly Car[], at: Vec2, radius: number, knockback: number, carDamage: number, by: string, team: number, events: CarEvent[], skip: Car, fonte: 'canhao' | 'queda'): void {
   const c = DEFAULT_COMBAT_DATA.constants;
   const hit: string[] = [];
   for (const f of w.fighters) {
-    if (f.vehicle || f.team === team || !isStanding(f) || isInvulnerable(f, w.tick, c) || w.tick < f.furyArmorUntil) continue;
+    if (f.vehicle || f.team === team || !isAlive(f) || isInvulnerable(f, w.tick, c) || w.tick < f.furyArmorUntil) continue;
     if (dist(f.pos, at) > radius) continue;
     knockAway(f, at, knockback);
     f.lastCombatTick = w.tick;
@@ -625,7 +679,7 @@ function explode(w: CarWorld, cars: readonly Car[], at: Vec2, radius: number, kn
       if (carDistance(car, at) <= radius) car.hp -= carDamage;
     }
   }
-  events.push({ type: 'explosion', tick: w.tick, fighter: by, pos: { ...at }, hit });
+  events.push({ type: 'explosion', tick: w.tick, fighter: by, pos: { ...at }, hit, fonte });
 }
 
 /** Quebrou: todo mundo cai fora e fica a sucata no lugar. Fixo do mapa volta novo na vaga depois; o da garagem vira só sucata. */

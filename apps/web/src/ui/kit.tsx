@@ -1,5 +1,5 @@
 import { type TeamSide, type Torcida, torcidaOfTeam } from '@torcidas/shared';
-import type { ReactNode } from 'react';
+import { type ReactNode, useId } from 'react';
 
 // Peças visuais reutilizadas pela home e pelo HUD.
 
@@ -11,18 +11,47 @@ export function Key({ children, wide }: { children: ReactNode; wide?: boolean })
 const INITIALS: Record<string, string> = { cearalove: 'CL', 'lions-do-pici': 'LP', 'bonde-da-jacarecanga': 'BJ', 'galera-de-messejana': 'GM' };
 
 export const SHIELD = 'M4 4H96V60C96 88 74 104 50 112C26 104 4 88 4 60Z';
+/** Escudo do brasão (cantos de cima arredondados, ponta suave), 100 × 112 dentro de 100 × 120. */
+const CREST = 'M14 5H86Q95 5 95 14V58C95 85 76 101 50 110C24 101 5 85 5 58V14Q5 5 14 5Z';
+const CREST_INK = '#1b2a4a';
 
 /** Escudo da torcida: brasão na cor principal, faixa e contorno na secundária, estrela e sigla. */
 export function Badge({ torcida, size = 44 }: { torcida: Torcida; size?: number }) {
   const [a, b] = torcida.cores;
-  const small = size < 30; // pequeno demais para a estrela: contorno mais grosso e sigla maior
+  const small = size < 30; // pequeno: só brasão, contorno e sigla (detalhe vira borrão)
+  const clip = `crest-${useId().replace(/:/g, '')}`;
   return (
-    <svg className="shield" width={size} height={size * 1.16} viewBox="0 0 100 116" aria-hidden="true">
-      <path d={SHIELD} fill={a} />
-      <path d="M4 4H96V28H4Z" fill={b} />
-      {!small && <polygon points="50,9 52,14 57.5,14.3 53.2,17.6 54.6,23 50,20 45.4,23 46.8,17.6 42.5,14.3 48,14" fill={a} />}
-      <path d={SHIELD} fill="none" stroke={b} strokeWidth={small ? 6 : 4} />
-      <text x="50" y={small ? 86 : 82} textAnchor="middle" fontSize={small ? 46 : 42} fill={inkOn(a)} style={{ fontFamily: "Anton, 'Arial Narrow', sans-serif" }}>
+    <svg className="shield" width={size} height={size * 1.2} viewBox="0 0 100 120" aria-hidden="true">
+      <defs>
+        <clipPath id={clip}>
+          <path d={CREST} />
+        </clipPath>
+      </defs>
+      {/* sombra de adesivo */}
+      <path d={CREST} transform="translate(0 5)" fill={CREST_INK} />
+      <path d={CREST} fill={a} />
+      {!small && (
+        <g clipPath={`url(#${clip})`}>
+          <path d="M0 78L100 34V52L0 96Z" fill={b} />
+          <path d="M0 74L100 30V34L0 78ZM0 96L100 52V56L0 100Z" fill={CREST_INK} opacity="0.35" />
+          <ellipse cx="30" cy="18" rx="40" ry="16" fill="#fff" opacity="0.18" />
+        </g>
+      )}
+      {!small && <path d={CREST} fill="none" stroke={b} strokeWidth="3" transform="translate(9 8.6) scale(0.82)" />}
+      <path d={CREST} fill="none" stroke={CREST_INK} strokeWidth={small ? 9 : 6} strokeLinejoin="round" />
+      {!small && <polygon points="50,7 53.2,15 61.8,15.4 55,20.7 57.3,29 50,24.3 42.7,29 45,20.7 38.2,15.4 46.8,15" fill="#ffc61a" stroke={CREST_INK} strokeWidth="2.2" strokeLinejoin="round" />}
+      <text
+        x="50"
+        y={small ? 80 : 76}
+        textAnchor="middle"
+        fontSize={small ? 50 : 40}
+        fill={inkOn(a)}
+        stroke={CREST_INK}
+        strokeWidth={small ? 4 : 6}
+        paintOrder="stroke"
+        strokeLinejoin="round"
+        style={{ fontFamily: "'Lilita One', Anton, sans-serif", letterSpacing: '1px' }}
+      >
         {initialsOf(torcida)}
       </text>
     </svg>

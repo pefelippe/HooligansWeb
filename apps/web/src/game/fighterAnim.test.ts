@@ -145,3 +145,36 @@ describe('chute', () => {
     }
   });
 });
+
+describe('clipes feitos para o torcedor', () => {
+  const own = { ...clip, own: true };
+  const kick = findMove(DEFAULT_COMBAT_DATA, 'chute') as MoveDef;
+  const idle = { ...base, state: 'idle' as const };
+  it('chute toca o próprio clipe, com o impacto no fim do startup, sem perna em código', () => {
+    const p = pickAnim({ ...base, stateTick: kick.startup }, kick, 0, () => own);
+    expect(p.clip).toBe('Kick');
+    expect(p.time).toBeCloseTo(own.impact);
+    expect(p.kick).toBeUndefined();
+  });
+  it('cura enfaixa o braço no tempo da canalização e deixa as pernas andarem', () => {
+    const heal = (stateTick: number, speed = 0) => pickAnim({ ...base, state: 'healing', stateTick, stateDuration: 120 }, undefined, speed, () => own);
+    expect(heal(60)).toMatchObject({ clip: 'Heal', time: own.duration / 2 });
+    expect(heal(60, 2)).toMatchObject({ clip: 'Heal', upper: true, loco: { speed: 2 } });
+  });
+  it('golpe leve alterna a reação; forte é na cabeça e empurrado de lado é lateral', () => {
+    const hit = (stateDuration: number, ctx: object) => pickAnim({ ...base, state: 'hitstun', stateDuration }, undefined, 0, () => own, ctx).clip;
+    expect(hit(12, { hits: 0 })).not.toBe(hit(12, { hits: 1 }));
+    expect(hit(30, { hits: 0 })).toBe('Hit_Head');
+    expect(hit(12, { side: true })).toBe('Hit_Side');
+  });
+  it('pulo segue a velocidade: sai do começo, passa do meio no alto e termina na chegada', () => {
+    const at = (vy: number) => pickAnim({ ...idle, airborne: true }, undefined, 0, () => own, { vy }).time!;
+    expect(at(6.5)).toBeCloseTo(0);
+    expect(at(0)).toBeCloseTo(0.5);
+    expect(at(-6.5)).toBeCloseTo(1);
+    expect(at(-20)).toBeCloseTo(1);
+  });
+  it('passo mais curto, cadência maior (o pé não patina)', () => {
+    expect(locoMix(4, false, () => 1.5).rate).toBeGreaterThan(locoMix(4, false, () => 3).rate);
+  });
+});

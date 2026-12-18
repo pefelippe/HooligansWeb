@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buy, canBuy, cloneSim, DEFAULT_COMBAT_DATA, DEFAULT_CONSTANTS, ECONOMY, FREE_SHOP, shopItems, shotFalloff } from '../src';
+import { buy, canBuy, cloneSim, DEFAULT_COMBAT_DATA, DEFAULT_CONSTANTS, ECONOMY, equipItem, FREE_SHOP, shopItems, shotFalloff } from '../src';
 import { Buttons, duel, FACE_MINUS_Z, FACE_PLUS_Z, fighter, inp, ofType, run, tap } from './helpers';
 
 const { LIGHT, HEAVY, BLOCK, DODGE, SHOVE, KICK, RUN, JUMP } = Buttons;
@@ -402,41 +402,90 @@ describe('loja', () => {
     expect(hits.map((h) => h.target)).toEqual(['b']);
   });
 
+  it('rival no andar de cima, atrás da laje, não tapa o tiro em quem está no mesmo andar', () => {
+    const laje = { x: 0, z: 0, hw: 20, hd: 20, h: 4.48, y0: 4.18, kind: 'laje' as const, color: '#fff' };
+    const { s, data } = duel({ a: { weapon: 'pistola' }, b: { pos: { x: 0, z: 8 } }, collision: { boxes: [laje], circles: [], halfW: 50, halfD: 50 } });
+    s.fighters.push({ ...structuredClone(fighter(s, 'b')), id: 'c', pos: { x: 0, z: 4 }, y: 4.48, ground: 4.48, fallFrom: 4.48 });
+    const hits = ofType(run(s, data, 20, (t) => ({ a: inp(tap(LIGHT, 1, t), FACE_PLUS_Z), b: inp(0, FACE_MINUS_Z), c: inp(0, FACE_MINUS_Z) })), 'hit');
+    expect(hits.map((h) => h.target)).toEqual(['b']);
+  });
+
+  it('pistola: rajada de tiros fracos; revólver: um tiro quase mata e demora para o próximo', () => {
+    const dano = (weapon: string) => {
+      const d = duel({ a: { weapon }, b: { pos: { x: 0, z: 8 } } });
+      return ofType(run(d.s, d.data, 100, (t) => ({ a: inp(t % 2 ? LIGHT : 0, FACE_PLUS_Z) })), 'hit').map((h) => h.damage);
+    };
+    const [p, r] = [dano('pistola'), dano('revolver')];
+    expect(p.length).toBeGreaterThanOrEqual(4);
+    expect(Math.max(...p)).toBeLessThan(20);
+    expect(r).toHaveLength(1);
+    expect(r[0]).toBeGreaterThanOrEqual(85);
+    expect(r[0]).toBeLessThan(DEFAULT_CONSTANTS.maxHp);
+  });
+
+  it('pistola acerta a 45 m e revólver a 65 m', () => {
+    for (const [weapon, z] of [['pistola', 45], ['revolver', 65]] as const) {
+      const far = duel({ a: { weapon }, b: { pos: { x: 0, z } } });
+      expect(ofType(run(far.s, far.data, 20, (t) => ({ a: inp(t === 1 ? LIGHT : 0, FACE_PLUS_Z) })), 'hit'), weapon).toHaveLength(1);
+    }
+  });
+
   it('dano do tiro cai com a distância', () => {
     const def = DEFAULT_COMBAT_DATA.weapons.pistola!.moves.light[0]!;
     expect(shotFalloff(def, 3)).toBe(1);
-    expect(shotFalloff(def, 20)).toBeCloseTo(def.shot!.minScale, 5);
-    expect(shotFalloff(def, 14)).toBeLessThan(1);
+    expect(shotFalloff(def, 50)).toBeCloseTo(def.shot!.minScale, 5);
+    expect(shotFalloff(def, 30)).toBeLessThan(1);
   });
 
-  it('acabou a munição, a pistola sai da mão', () => {
+  it('pente vazio recarrega da mochila; sem bala nenhuma a arma fica e dá coronhada', () => {
+    const { s, data } = duel({ a: { weapon: 'revolver' }, b: { pos: { x: 0, z: 1.2 } } });
+    const a = fighter(s, 'a');
+    const w = data.weapons.revolver!;
+    a.durability = 0;
+    a.reserva.revolver = 5;
+    run(s, data, 2, () => ({}));
+    expect(a.state).toBe('reloading');
+    run(s, data, w.recarga! + 2, () => ({}));
+    expect([a.state, a.durability, a.reserva.revolver]).toEqual(['idle', 5, 0]);
+    a.durability = 0;
+    const ev = run(s, data, 40, (t) => ({ a: inp(t % 2 ? LIGHT : 0, FACE_PLUS_Z) }));
+    expect(a.weapon).toBe('revolver');
+    expect(ofType(ev, 'hit')[0]?.move).toBe(w.moves.heavy.id);
+    // Comprou munição: recarrega sozinho.
+    expect(buy(s, a, 'municao', data).ok).toBe(true);
+    expect(a.reserva.revolver).toBe(16);
+    run(s, data, 200, () => ({}));
+    expect([a.durability, a.reserva.revolver]).toEqual([8, 8]);
+  });
+
+  it('apanhar ou trocar de arma interrompe a recarga sem dar bala', () => {
     const { s, data } = duel({ a: { weapon: 'pistola' }, b: { pos: { x: 0, z: 12 } } });
     const a = fighter(s, 'a');
-    const ammo = data.weapons.pistola?.municao ?? 0;
-    const cd = data.weapons.pistola?.cooldown ?? 0;
-    const ev = run(s, data, ammo * cd + 5, (t) => ({ a: inp(t % cd === 1 ? LIGHT : 0, FACE_PLUS_Z), b: inp(0, FACE_MINUS_Z) }));
-    expect(ofType(ev, 'weaponBreak')).toHaveLength(1);
-    expect(a.weapon).toBe('punhos');
+    a.durability = 3;
+    run(s, data, 5, (t) => ({ a: inp(t === 1 ? Buttons.RELOAD : 0) }));
+    expect(a.state).toBe('reloading');
+    equipItem(a, 'punhos');
+    run(s, data, 200, () => ({}));
+    equipItem(a, 'pistola');
+    expect([a.durability, a.reserva.pistola ?? 40]).toEqual([3, 40]);
   });
 
   it('pistola acerta de longe e só atira de novo depois do intervalo', () => {
     const { s, data } = duel({ a: { weapon: 'pistola' }, b: { pos: { x: 0, z: 12 } } });
     const b = fighter(s, 'b');
-    const shoot = (t: number) => ({ a: inp(t % 20 === 1 ? LIGHT : 0, FACE_PLUS_Z), b: inp(0, FACE_MINUS_Z) });
+    const shoot = (t: number) => ({ a: inp(t % 2 ? LIGHT : 0, FACE_PLUS_Z), b: inp(0, FACE_MINUS_Z) });
     const cd = data.weapons.pistola?.cooldown ?? 0;
-    // Clicando a cada 20 ticks: só um tiro por intervalo.
-    const ev = run(s, data, cd - 10, shoot);
+    // Clicando sem parar: só um tiro por intervalo.
+    const ev = run(s, data, cd - 2, shoot);
     expect(ofType(ev, 'hit')).toHaveLength(1);
     expect(b.hp).toBeLessThan(DEFAULT_CONSTANTS.maxHp);
-    const ev2 = run(s, data, cd, shoot);
+    const ev2 = run(s, data, cd + 2, shoot);
     expect(ofType(ev2, 'hit')).toHaveLength(1);
   });
 
-  it('nocauteado compra de qualquer lugar e renasce com a arma; caído não compra', () => {
+  it('nocauteado compra de qualquer lugar e renasce com a arma', () => {
     const { s, data } = duel({ sedes });
     const a = fighter(s, 'a');
-    a.state = 'downed';
-    expect(canBuy(s, a, 'soqueira', data)).toEqual({ ok: false, reason: 'morto' });
     a.state = 'dead';
     a.money = 500;
     expect(buy(s, a, 'soqueira', data).ok).toBe(true);

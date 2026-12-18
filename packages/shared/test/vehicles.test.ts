@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   addPlayer,
+  DEFAULT_COMBAT_DATA,
   type Box,
   Buttons,
   type Car,
@@ -125,9 +126,9 @@ describe('veículos novos', () => {
     // Pousado não anda.
     for (let i = 0; i < 30; i++) tick(w, cars, { d: idle(0, 0, 1) });
     expect(heli.pos.z).toBeCloseTo(0);
-    // Sobe 1 s (~6 m) e vai para a frente: para na parede do prédio.
+    // Sobe 1 s (pega embalo: ~5 m) e vai para a frente: para na parede do prédio.
     for (let i = 0; i < 60; i++) tick(w, cars, { d: idle(Buttons.JUMP) });
-    expect(heli.y).toBeGreaterThan(5);
+    expect(heli.y).toBeGreaterThan(4.5);
     expect(heli.y).toBeLessThan(roof.h);
     for (let i = 0; i < 180; i++) tick(w, cars, { d: idle(0, 0, 1) });
     expect(heli.pos.z).toBeLessThan(roof.z - roof.hd);
@@ -148,6 +149,44 @@ describe('veículos novos', () => {
     tick(w, cars, { d: idle(Buttons.CAR) }, {});
     expect(d.vehicle).toBeNull();
     expect(d.y).toBeCloseTo(roof.h);
+  });
+
+  it('helicóptero com controles do GTA: gira para o aim, sobe com pulo e anda de lado inclinando', () => {
+    const w = world();
+    const { car: heli } = drive(w, 'helicoptero');
+    for (let i = 0; i < 120; i++) tick(w, [heli], { d: idle(Buttons.JUMP) }); // sobe parado
+    expect(heli.y ?? 0).toBeGreaterThan(5);
+    const z0 = heli.pos.z;
+    for (let i = 0; i < 60; i++) tick(w, [heli], { d: idle(0, 1, 0, 0) }); // inclina para +x (de lado, nariz em +z)
+    expect(heli.pos.x).toBeGreaterThan(3);
+    expect(Math.abs(heli.pos.z - z0)).toBeLessThan(0.5);
+    for (let i = 0; i < 120; i++) tick(w, [heli], { d: idle(0, 0, 0, Math.PI / 2) }); // A/D: nariz para +x
+    expect(Math.abs(heli.yaw - Math.PI / 2)).toBeLessThan(0.05);
+  });
+
+  it('tiro acerta helicóptero no ar (soco não alcança)', () => {
+    const w = world();
+    const { car: heli } = drive(w, 'helicoptero');
+    heli.y = 30;
+    const atirador = createFighter({ id: 'a', team: 1, pos: { x: 0, z: -12 } });
+    atirador.facing = 0; // +z, olhando para o helicóptero
+    const def = DEFAULT_COMBAT_DATA.weapons.pistola!.moves.light[0]!;
+    atirador.state = 'attack';
+    atirador.move = { def, chainIndex: 0, charge: 0, hitIds: [], dodgedIds: [], segment: 0 } as unknown as NonNullable<Fighter['move']>;
+    w.fighters.push(atirador);
+    const hp = heli.hp;
+    for (let i = 0; i < def.startup + def.active + 2; i++) {
+      atirador.stateTick = i;
+      tick(w, [heli], { d: idle(Buttons.JUMP) });
+    }
+    expect(heli.hp).toBe(hp - def.damage); // uma vez por tiro
+    const soco = createFighter({ id: 's', team: 1, pos: { x: 0, z: -1 } });
+    soco.state = 'attack';
+    soco.move = { def: DEFAULT_COMBAT_DATA.weapons.punhos!.moves.light[0]!, chainIndex: 0, charge: 0, hitIds: [], dodgedIds: [], segment: 0 } as unknown as NonNullable<Fighter['move']>;
+    soco.stateTick = soco.move!.def.startup + 1;
+    w.fighters.splice(w.fighters.indexOf(atirador), 1, soco);
+    tick(w, [heli], { d: idle(Buttons.JUMP) });
+    expect(heli.hp).toBe(hp - def.damage);
   });
 
   it('helicóptero: quebrou no ar, cai e explode no chão', () => {
@@ -210,5 +249,26 @@ describe('veículos novos', () => {
     expect(cars.find((c) => c.id === heli.id)).toMatchObject({ kind: 'helicoptero', y: 37.25 });
     expect(cars.find((c) => c.id === tank.id)).toMatchObject({ kind: 'tanque', turret: 1.5 });
     expect(cars.find((c) => c.kind === undefined)).toBeDefined(); // carro não manda o tipo
+  });
+});
+
+describe('helicóptero com inércia', () => {
+  it('girar o nariz não gira o embalo; soltar tudo, vai parando aos poucos', () => {
+    const w = world([]);
+    const { car: heli } = drive(w, 'helicoptero');
+    const cars = [heli];
+    for (let i = 0; i < 120; i++) tick(w, cars, { d: idle(Buttons.JUMP) });
+    for (let i = 0; i < 240; i++) tick(w, cars, { d: idle(0, 0, 1) });
+    const z0 = heli.pos.z;
+    // Gira 90° (Q/E) sem pedir direção: segue indo para +z.
+    for (let i = 0; i < 60; i++) tick(w, cars, { d: { ...idle(), aim: heli.yaw + 0.6 } });
+    expect(Math.abs(heli.spin ?? 0)).toBeGreaterThan(0.5);
+    expect(heli.pos.z - z0).toBeGreaterThan(10);
+    // Solto: o giro e o embalo morrem aos poucos, não na hora.
+    const zSolto = heli.pos.z;
+    tick(w, cars, { d: { ...idle(), aim: heli.yaw } });
+    expect(Math.abs(heli.spin ?? 0)).toBeGreaterThan(0.3);
+    for (let i = 0; i < 30; i++) tick(w, cars, { d: { ...idle(), aim: heli.yaw } });
+    expect(heli.pos.z - zSolto).toBeGreaterThan(5);
   });
 });

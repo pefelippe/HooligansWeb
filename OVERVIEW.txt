@@ -65,7 +65,7 @@ Portas: web :5173, API :3000, game :4000 e combat-lab :5174
 -------------------------------------------------
 - Layout fixo, feito à mão, em packages/shared/src/city.ts: CITY = 700 x 360 m, avenidas
   reais (Beira-Mar, Monsenhor Tabosa…), ruas a cada 60 m, quarteirões de 50x44, marcos
-  (Dragão do Mar, Castelão, Cocó…), 4 sedes de torcida e pontos de dominação.
+  (Dragão do Mar, Castelão, Cocó…), 2 sedes de torcida e 4 dominações.
 - Uma seed sorteia só os detalhes (carros, barracas, altura dos prédios).
   Cliente e servidor geram o MESMO mapa a partir da seed (generateMap), então o mapa não
   trafega pela rede.
@@ -120,8 +120,8 @@ Salas privadas: GET/POST /rooms e /rooms/join na API (routes/rooms.ts) repassam 
   lutadores, o líder adiciona bots e expulsa, e a sala some 5 min depois de vazia.
 Bots (packages/shared/src/bots.ts): máquina de estados (perseguir, atacar, recuar e papéis no
   bandeirão). Completam vagas e servem no teste de carga.
-Torcidas (shared/src/torcidas.ts): Cearalove, Lions do Pici, Bonde da Jacarecanga e Galera de
-  Messejana. O time vem da torcida escolhida no perfil.
+Torcidas (shared/src/torcidas.ts): Cearalove e Lions do Pici (Bonde da
+  Jacarecanga e Galera de Messejana estão aposentadas). O time vem da torcida escolhida no perfil.
 Redis: está no docker-compose, mas o código ainda NÃO usa. Está planejado para escalar a
   fila e as sessões entre vários servidores. Hoje é um único game server, com tudo em
   memória.
@@ -151,7 +151,7 @@ Redis: está no docker-compose, mas o código ainda NÃO usa. Está planejado pa
 - Economia no estilo CS: dinheiro inicial, série de KOs, recompensa (bounty) e bônus de virada.
 - HUD (ui/Game.tsx + hud.css): placar, dominações, minimapa em canvas, feed de KOs, placar no
   Tab e marcadores na tela.
-- Áudio 100% sintetizado em WebAudio, sem arquivos de som: batucada dinâmica (music.ts),
+- Áudio 100% sintetizado em WebAudio, sem arquivos de som: funk com batucada dinâmico (music.ts),
   efeitos por material do golpe (sfx.ts) e sons de menu.
 
 

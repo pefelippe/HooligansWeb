@@ -2,7 +2,7 @@ import {
   type CharacterVisual,
   getTorcida,
   NICK_MAX,
-  TORCIDAS,
+  TORCIDAS_ATIVAS,
   validateNick,
 } from '@torcidas/shared';
 import { useEffect, useRef, useState } from 'react';
@@ -139,7 +139,7 @@ export function EscolhaTorcida({ user, initialNick, initialTorcida, initialVisua
               torcida
             </h1>
             <div className="ob-teams" role="radiogroup" aria-label="Torcida">
-              {TORCIDAS.map((t) => (
+              {TORCIDAS_ATIVAS.map((t) => (
                 <button key={t.id} role="radio" aria-checked={t.id === torcidaId} className={`slant ob-team ${t.id === torcidaId ? 'on' : ''}`} onClick={() => setTorcidaId(t.id)}>
                   <Badge torcida={t} size={48} />
                   <span>
@@ -151,7 +151,7 @@ export function EscolhaTorcida({ user, initialNick, initialTorcida, initialVisua
                 </button>
               ))}
             </div>
-            <p className="hint">Na fila, as quatro torcidas brigam pela cidade. Nas salas, é Cearalove × Lions.</p>
+            <p className="hint">São duas torcidas: Cearalove × Lions do Pici.</p>
           </section>
 
           <section className="stage" aria-label="Prévia do lutador">
@@ -229,7 +229,7 @@ export function EscolhaTorcida({ user, initialNick, initialTorcida, initialVisua
         torcida && (
           <div className="vs-layout">
             <section className="vs-panel" aria-label="Opções do visual">
-              <VisualEditor visual={visual} onChange={setVisual} tab={tab} onTab={setTab} level={level} />
+              <VisualEditor visual={visual} onChange={setVisual} tab={tab} onTab={setTab} level={level} torcida={torcida?.id ?? ''} />
               {error}
               <div className="vs-actions">
                 {onCancel && (

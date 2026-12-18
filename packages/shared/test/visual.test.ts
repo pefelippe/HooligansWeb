@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ALL_UNLOCKS, type CharacterVisual, clampVisual, DEFAULT_VISUAL, lockedKeys, nextUnlocks, randomVisual, UNLOCKS_PLANEJADOS, unlockTable, validateVisual, VISUAL_KEYS, VISUAL_OPTIONS, VISUAL_UNLOCKS, ZOEIRA } from '../src';
+import { ALL_UNLOCKS, type CharacterVisual, clampVisual, DEFAULT_VISUAL, lockedKeys, nextUnlocks, personagemDaTorcida, randomVisual, UNLOCKS_PLANEJADOS, unlockTable, validateVisual, VISUAL_KEYS, VISUAL_OPTIONS, VISUAL_UNLOCKS, ZOEIRA } from '../src';
 
 describe('visual do personagem', () => {
   it('aceita um visual completo e completa o parcial com o padrão', () => {
@@ -57,10 +57,20 @@ describe('visual do personagem', () => {
       expect(randomVisual(seed)).toEqual(v);
     }
     // E varia: com 200 seeds aparecem várias opções de cada item.
-    for (const k of VISUAL_KEYS) {
+    for (const k of VISUAL_KEYS.filter((k) => k !== 'personagem')) {
       const seen = new Set(Array.from({ length: 200 }, (_, i) => randomVisual(i)[k]));
       expect(seen.size).toBeGreaterThan(Math.min(2, VISUAL_OPTIONS[k].length - 1));
     }
+  });
+});
+
+describe('personagens', () => {
+  it('Gei só vale na Cearalove e nunca sai no sorteio', () => {
+    expect(personagemDaTorcida('gei', 'cearalove')).toBe('gei');
+    expect(personagemDaTorcida('gei', 'lions-do-pici')).toBe('barbudo');
+    expect(personagemDaTorcida('trancas', 'lions-do-pici')).toBe('trancas');
+    const seen = new Set(Array.from({ length: 200 }, (_, i) => randomVisual(i).personagem));
+    expect([...seen].sort()).toEqual(['barbudo', 'trancas']);
   });
 });
 

@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { shotLength } from './throwFx';
+import { aimDistance, shotLength } from './throwFx';
+
+describe('aimDistance (a câmera fica no ombro: o tiro converge em quem está na mira)', () => {
+  // Olhando +Z com a câmera no ombro direito (−x): o alvo na linha da câmera está em x = −0,7.
+  const alvo = (x: number, z: number) => aimDistance({ x: 0, z: 0 }, 0, 0.7, [{ x, z }], 50, 25);
+  it('usa a distância do rival na mira; sem ninguém na linha ou fora do alcance, a padrão', () => {
+    expect(alvo(-0.7, 40)).toBeCloseTo(40);
+    expect(alvo(5, 40)).toBe(25);
+    expect(alvo(-0.7, 80)).toBe(25);
+  });
+});
 
 // Atirador na origem olhando +Z (yaw 0).
 describe('shotLength (traço do tiro para no primeiro alvo)', () => {

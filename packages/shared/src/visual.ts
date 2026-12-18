@@ -38,6 +38,12 @@ const COR_TIME = { id: 'time', nome: 'Cor da torcida', cor: 'linear-gradient(135
 
 // Novas opções entram sempre no FIM da lista: o sorteio antigo usa os índices (ver SORTEIO_ANTIGO).
 export const VISUAL_OPTIONS = {
+  /** Corpo inteiro (modelo próprio). O Gei é da Cearalove: ver `personagemDaTorcida`. */
+  personagem: [
+    { id: 'barbudo', nome: 'Barbudo' },
+    { id: 'gei', nome: 'Gei' },
+    { id: 'trancas', nome: 'Mina de tranças' },
+  ],
   pele: [
     { id: 'p0', nome: 'Porcelana', cor: '#fbe3cf' },
     { id: 'p1', nome: 'Muito clara', cor: '#f6d2b0' },
@@ -217,6 +223,7 @@ export const VISUAL_KEYS = Object.keys(VISUAL_OPTIONS) as VisualKey[];
 export const VISUAL_RANGE_KEYS = Object.keys(VISUAL_RANGES) as VisualRangeKey[];
 
 export const DEFAULT_VISUAL: CharacterVisual = {
+  personagem: 'barbudo',
   pele: 'p3',
   cabelo: 'curto',
   corCabelo: 'preto',
@@ -376,7 +383,14 @@ export function randomVisual(seed: number, opts: { zoeira?: boolean } = {}): Cha
   const back = chance(z * 0.6) ? crazy('extra') : null;
   if (back && free('extra')) out.extra = back;
   if (opts.zoeira && chance(0.5)) out.peso = 80 + pickIdx(21); // zoeira gosta de barriga
+  // O Gei não entra no sorteio: só aparece para quem escolhe.
+  out.personagem = chance(0.45) ? 'trancas' : 'barbudo';
   return out as CharacterVisual;
+}
+
+/** Personagem que vale nesta torcida: o Gei é diretoria da Cearalove, nas outras vira o padrão. */
+export function personagemDaTorcida(id: CharacterVisual['personagem'], torcida: string): CharacterVisual['personagem'] {
+  return id === 'gei' && torcida !== 'cearalove' ? DEFAULT_VISUAL.personagem : id;
 }
 
 /** Cor (hex) de uma opção com cor (pele, cabelo, tênis). */

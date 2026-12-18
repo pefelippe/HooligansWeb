@@ -1,9 +1,13 @@
-import { type CharacterVisual, clampVisual, randomVisual, unlockLevel, VISUAL_OPTIONS, VISUAL_RANGES, type VisualKey, type VisualRangeKey } from '@torcidas/shared';
+import { type CharacterVisual, clampVisual, personagemDaTorcida, randomVisual, unlockLevel, VISUAL_OPTIONS, VISUAL_RANGES, type VisualKey, type VisualRangeKey } from '@torcidas/shared';
 import { api } from '../api';
 import type { Framing } from './CharacterPreview';
-import { useRef } from 'react';
+import { ITEM_ICONS } from './itemIcons';
+import { useEffect, useRef, useState } from 'react';
+import { TEM_BONE } from '../game/character';
+import { loadVrmModel, torcedorAtivo } from '../game/vrmFighter';
 
 const LABELS: Record<VisualKey, string> = {
+  personagem: 'Personagem',
   pele: 'Pele',
   cabelo: 'Corte',
   corCabelo: 'Cor do cabelo',
@@ -40,7 +44,7 @@ const ALTURA_PRESETS = [115, 150, 170, 185, 200];
 
 /** Abas do editor; a prévia aproxima no rosto fora da aba do corpo. */
 export const VISUAL_TABS = [
-  { id: 'corpo', nome: 'Corpo', ranges: ['altura', 'peso', 'musculo'], keys: ['pele'], frame: 'body' },
+  { id: 'corpo', nome: 'Corpo', ranges: ['altura', 'peso', 'musculo'], keys: ['personagem', 'pele'], frame: 'body' },
   { id: 'cabelo', nome: 'Cabelo', ranges: [], keys: ['cabelo', 'corCabelo'], frame: 'head' },
   { id: 'rosto', nome: 'Rosto', ranges: [], keys: ['barba', 'corBarba', 'sobrancelha', 'pintura', 'oculos'], frame: 'head' },
   { id: 'cabeca', nome: 'Cabeça', ranges: [], keys: ['chapeu', 'corChapeu'], frame: 'hat' },
@@ -49,6 +53,12 @@ export const VISUAL_TABS = [
   { id: 'maos', nome: 'Mãos', ranges: [], keys: ['mao', 'corMao'], frame: 'hands' },
 ] as const satisfies readonly { id: string; nome: string; ranges: readonly VisualRangeKey[]; keys: readonly VisualKey[]; frame: Framing }[];
 export type VisualTab = (typeof VISUAL_TABS)[number]['id'];
+
+/** O que o torcedor aceita trocar: barba, boné, camisa e corpo são uma malha só, e luva, cachecol e munhequeira não servem nele. */
+const TORCEDOR_KEYS = new Set<VisualKey | VisualRangeKey>(['personagem', 'altura', 'pele', 'chapeu', 'corChapeu', 'oculos', 'pescoco', 'extra', 'corBaixo', 'corTenis']);
+const FORA_DO_TORCEDOR = new Set<string>(['cachecol', 'munhequeira']);
+const TABS_TORCEDOR = VISUAL_TABS.map((t) => ({ ...t, ranges: t.ranges.filter((k) => TORCEDOR_KEYS.has(k)), keys: t.keys.filter((k) => TORCEDOR_KEYS.has(k)) })).filter((t) => t.ranges.length + t.keys.length > 0);
+
 /**
  * Visual da prévia do editor: tira o que cobre a peça que se está mexendo (chapéu no cabelo, camisa na
  * parte de baixo, calçado na meia). Só na prévia; o que se salva é o visual inteiro.
@@ -96,16 +106,30 @@ interface Props {
   onTab: (t: VisualTab) => void;
   /** Nível do jogador: opção acima fica com cadeado; a recém-liberada ganha selo NOVO. */
   level: number;
+  torcida: string;
 }
 
 /** Opções do visual em abas, com sorteio. Controlado: quem usa guarda o rascunho e salva. */
-export function VisualEditor({ visual, onChange, tab, onTab, level }: Props) {
-  const t = VISUAL_TABS.find((x) => x.id === tab)!;
+export function VisualEditor({ visual, onChange, tab, onTab, level, torcida }: Props) {
+  // Qual boneco está em uso só se sabe depois de carregar o modelo.
+  const [torcedor, setTorcedor] = useState(torcedorAtivo);
+  useEffect(() => {
+    let live = true;
+    void loadVrmModel().then(() => live && setTorcedor(torcedorAtivo()));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const personagem = personagemDaTorcida(visual.personagem, torcida);
+  // Boné do modelo não sai, e o Gei tem a pele dele.
+  const serve = (k: VisualKey) => (torcedor ? !((k === 'chapeu' || k === 'corChapeu') && TEM_BONE.has(personagem)) && !(k === 'pele' && personagem === 'gei') : k !== 'personagem');
+  const tabs = (torcedor ? TABS_TORCEDOR : VISUAL_TABS).map((x) => ({ ...x, keys: (x.keys as readonly VisualKey[]).filter(serve) })).filter((x) => x.ranges.length + x.keys.length > 0);
+  const t = tabs.find((x) => x.id === tab) ?? tabs[0]!;
   return (
     <div className="ve">
       <div className="ve-tabs" role="tablist" aria-label="Partes do visual" aria-orientation="vertical">
-        {VISUAL_TABS.map((x) => (
-          <button key={x.id} type="button" role="tab" aria-selected={x.id === tab} className={`slant ${x.id === tab ? 'on' : ''}`} onClick={() => onTab(x.id)}>
+        {tabs.map((x) => (
+          <button key={x.id} type="button" role="tab" aria-selected={x.id === t.id} className={`slant ${x.id === t.id ? 'on' : ''}`} onClick={() => onTab(x.id)}>
             {x.nome}
           </button>
         ))}
@@ -158,12 +182,14 @@ export function VisualEditor({ visual, onChange, tab, onTab, level }: Props) {
             </div>
           );
         })}
-        {t.keys.map((k) => (
+        {t.keys.map((k) => {
+          const icons = ITEM_ICONS[k];
+          return (
           <fieldset key={k} className="vopt">
-            <legend>{LABELS[k]}</legend>
-            <div className={`vchoices ${VISUAL_OPTIONS[k].every((o) => 'cor' in o) ? 'colors' : ''}`}>
-              {VISUAL_OPTIONS[k].map((o) => {
-                const on = visual[k] === o.id;
+            <legend>{torcedor && k === 'corBaixo' ? 'Cor do calção' : LABELS[k]}</legend>
+            <div className={`vchoices ${VISUAL_OPTIONS[k].every((o) => 'cor' in o) ? 'colors' : ''} ${icons ? 'pics' : ''}`}>
+              {VISUAL_OPTIONS[k].filter((o) => (!torcedor || !FORA_DO_TORCEDOR.has(o.id)) && (k !== 'personagem' || personagemDaTorcida(o.id as CharacterVisual['personagem'], torcida) === o.id)).map((o) => {
+                const on = (k === 'personagem' ? personagem : visual[k]) === o.id;
                 const need = unlockLevel(k, o.id);
                 // A opção já salva continua escolhível mesmo acima do nível (a API aceita).
                 const locked = need > level && !on;
@@ -175,15 +201,21 @@ export function VisualEditor({ visual, onChange, tab, onTab, level }: Props) {
                     {tag}
                   </button>
                 ) : (
-                  <button key={o.id} type="button" aria-pressed={on} className={`chip ${on ? 'on' : ''}`} disabled={locked} onClick={pick}>
-                    {o.nome}
+                  <button key={o.id} type="button" aria-pressed={on} className={`chip ${icons ? 'pic' : ''} ${on ? 'on' : ''}`} disabled={locked} onClick={pick}>
+                    {icons?.[o.id] && (
+                      <svg className="chip-pic" viewBox="0 0 48 48" width="44" height="44" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d={icons[o.id]} />
+                      </svg>
+                    )}
+                    <span>{o.nome}</span>
                     {tag}
                   </button>
                 );
               })}
             </div>
           </fieldset>
-        ))}
+          );
+        })}
       </div>
         <p className="vnote">Só visual: altura e peso não mudam alcance, velocidade nem área de acerto.</p>
       </div>

@@ -96,7 +96,7 @@ export class Predictor {
     this.pending = this.pending.filter((p) => p.seq > ackSeq);
     const self = cloneFighter(serverSelf);
     const dummies = others
-      .filter((o) => o.id !== this.selfId && o.state !== 'ko' && o.state !== 'dead' && o.state !== 'downed')
+      .filter((o) => o.id !== this.selfId && o.state !== 'ko' && o.state !== 'dead')
       // Com a altura: inimigo em cima do carro não "cai" dentro da caixa na predição.
       .map((o) => ({ ...createFighter({ id: o.id, team: self.team, pos: o.pos, facing: o.facing }, this.data), y: o.y, ground: o.airborne ? 0 : o.y }));
     this.state = {
@@ -112,7 +112,7 @@ export class Predictor {
     };
     const mine = serverSelf.vehicle ? cars?.find((c) => c.id === serverSelf.vehicle && c.seats[0] === this.selfId && !c.dead) : undefined;
     this.car = mine
-      ? { id: mine.id, kind: mine.kind ?? 'carro', pos: { x: mine.x, z: mine.z }, ...(mine.kind === 'helicoptero' ? { y: mine.y ?? 0, ...(mine.hp <= 0 ? { falling: true as const } : {}) } : {}), yaw: mine.yaw, speed: mine.speed, hp: mine.hp, color: mine.color, seats: [...mine.seats], home: { x: mine.x, z: mine.z, yaw: mine.yaw }, deadUntil: 0, hits: {}, team: self.team }
+      ? { id: mine.id, kind: mine.kind ?? 'carro', pos: { x: mine.x, z: mine.z }, ...(mine.kind === 'helicoptero' ? { y: mine.y ?? 0, ...(mine.hp <= 0 ? { falling: true as const } : {}) } : {}), yaw: mine.yaw, speed: mine.speed, ...(mine.side ? { side: mine.side } : {}), ...(mine.vy ? { vy: mine.vy } : {}), ...(mine.spin ? { spin: mine.spin } : {}), hp: mine.hp, color: mine.color, seats: [...mine.seats], home: { x: mine.x, z: mine.z, yaw: mine.yaw }, deadUntil: 0, hits: {}, team: self.team }
       : null;
     for (const p of this.pending) {
       step(this.state, { [this.selfId]: p.input }, this.data);

@@ -116,26 +116,6 @@ describe('economia de virada', () => {
   });
 });
 
-describe('bots', () => {
-  it('levantam um aliado caído quando não há inimigo perto', () => {
-    const m = createMatch('t', 3);
-    const helper = addPlayer(m, { id: 'bot', nick: 'bot', team: 0, bot: true });
-    const fallen = addPlayer(m, { id: 'caido', nick: 'caido', team: 0, bot: false });
-    addPlayer(m, { id: 'longe', nick: 'longe', team: 1, bot: true }).pos = { x: 30, z: 0 };
-    helper.pos = { x: -20, z: 0 };
-    fallen.pos = { x: -18, z: 0 };
-    fallen.hp = 0;
-    enterState(fallen, 'downed', DEFAULT_CONSTANTS.downed.ticks);
-    const brain = createBrain('bot', 1);
-    let revived = false;
-    for (let t = 0; t < 400 && !revived; t++) {
-      const ev = stepMatch(m, { bot: botInput(m, brain) });
-      revived = ev.some((e) => e.type === 'revive');
-    }
-    expect(revived).toBe(true);
-  });
-});
-
 describe('partida 10×10', () => {
   it('bots brigam, pontuam por KO e a partida termina no tempo', () => {
     const duration = 90 * 60; // 90 s
@@ -157,7 +137,7 @@ describe('partida 10×10', () => {
     expect(m.sim.fighters).toHaveLength(20);
     expect(kos).toBeGreaterThan(0);
     // As mecânicas novas aparecem numa partida só de bots.
-    for (const t of ['downed', 'special', 'heal']) expect(seen, t).toContain(t);
+    for (const t of ['special', 'heal']) expect(seen, t).toContain(t);
     // Placar = nocautes + pontos de controle.
     expect(m.score[0] + m.score[1]).toBe(kos + m.pointScore[0] + m.pointScore[1]);
     expect(ended).toBe(true);
@@ -282,7 +262,7 @@ describe('bandeirão', () => {
     tickN(m, 1);
     a.pos = { x: 0, z: 0 };
     a.hp = 0;
-    enterState(a, 'downed', C.downed.ticks);
+    enterState(a, 'ko');
     let ev = tickN(m, 1);
     expect(ev.some((e) => e.type === 'flagDropped')).toBe(true);
     expect(m.flags[1].state).toBe('dropped');
@@ -297,7 +277,7 @@ describe('bandeirão', () => {
     a.pos = { ...m.flags[1].home };
     tickN(m, 1);
     a.pos = { x: 0, z: 10 };
-    enterState(a, 'downed', C.downed.ticks * 10);
+    enterState(a, 'ko');
     tickN(m, 1);
     expect(m.flags[1].state).toBe('dropped');
     tickN(m, C.flag.returnTicks);
@@ -403,7 +383,8 @@ describe('dominações (briga)', () => {
     expect(b.contested).toBe(true);
     expect(b.progress).toBe(0);
     const x = m.sim.fighters.find((f) => f.id === 'x')!;
-    enterState(x, 'downed', DEFAULT_CONSTANTS.downed.ticks);
+    enterState(x, 'ko');
+    x.koTick = m.sim.tick + 1e6;
     run(m, CONTROL.captureTicks + 2);
     expect(b.owner).toBe(0);
   });

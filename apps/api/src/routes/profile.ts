@@ -1,4 +1,4 @@
-import { applyDaily, dailyChallenges, gameDay, getTorcida, levelFromXp, matchXp, msToNextDay, nickVariants, validateNick, lockedKeys, validateVisual } from '@torcidas/shared';
+import { applyDaily, dailyChallenges, gameDay, getTorcida, isQueueMode, levelFromXp, matchXp, msToNextDay, nickVariants, validateNick, lockedKeys, validateVisual } from '@torcidas/shared';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -85,7 +85,7 @@ export async function profileRoutes(app: FastifyInstance) {
 
   // Fila: por enquanto o game server já tem as vagas preenchidas por bots, então entrar é imediato.
   // TODO(marco 5): filas por torcida no Redis e vários game servers.
-  app.post('/queue', async (req, reply) => {
+  app.post<{ Body: { mode?: unknown } | undefined }>('/queue', async (req, reply) => {
     const user = await requireUser(req);
     if (!user) return reply.code(401).send({ error: 'nao_autenticado' });
     const [p] = await db.select().from(schema.profile).where(eq(schema.profile.userId, user.id));
@@ -95,7 +95,7 @@ export async function profileRoutes(app: FastifyInstance) {
     const res = await fetch(`${env.GAME_INTERNAL_URL}/internal/allocate`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-internal-secret': env.INTERNAL_SECRET },
-      body: JSON.stringify({ team: torcida.team, userId: user.id }),
+      body: JSON.stringify({ team: torcida.team, userId: user.id, mode: isQueueMode(req.body?.mode) ? req.body.mode : 'cidade' }),
     }).catch(() => null);
     if (!res?.ok) return reply.code(503).send({ error: 'servidor_de_jogo_indisponivel' });
     const { matchId } = (await res.json()) as { matchId: string };

@@ -1,6 +1,9 @@
+import { DOMINACOES_MORRO, morroLayout } from './morroMapa';
 import type { TraverseKind } from './combat/fsm';
 import type { TeamSide, TraverseConstants, Vec2, Vec3 } from './combat/types';
 import { generateCity } from './city';
+import { DUPLEX, duplexLayout, duplexPoint, duplexRect, sedeDuplexAt } from './sede';
+import { TORCIDAS } from './torcidas';
 import { nextRandom } from './rng';
 
 // Mapa: estacionamento do Castelão (o estádio fica ao norte, atrás da grade, só de cenário),
@@ -30,13 +33,15 @@ export interface Box {
   y0?: number;
   /** Portão só de membros: esta torcida passa (a pé e de carro); tiro e visão passam para todos (é grade). */
   onlyTeam?: TeamSide;
-  kind: 'carro' | 'onibus' | 'barraca' | 'muro' | 'grade' | 'estadio' | 'galpao' | 'movel' | 'quiosque' | 'barreira' | 'predio' | 'casa' | 'marco' | 'sucata' | 'jangada' | 'agua' | 'banco' | 'laje' | 'portao';
+  kind: 'carro' | 'onibus' | 'barraca' | 'muro' | 'grade' | 'estadio' | 'galpao' | 'movel' | 'quiosque' | 'barreira' | 'predio' | 'casa' | 'marco' | 'sucata' | 'jangada' | 'agua' | 'banco' | 'laje' | 'portao' | 'container' | 'foodtruck' | 'canteiro' | 'bilheteria' | 'som';
   /** Marco da cidade (kind 'marco'): qual peça o cliente desenha. */
-  marco?: 'coluna' | 'catedral' | 'mercado' | 'iracema' | 'dragao' | 'loja' | 'bomba' | 'trave' | 'estacao' | 'teatro' | 'fonte' | 'palco';
+  marco?: 'coluna' | 'catedral' | 'mercado' | 'iracema' | 'dragao' | 'loja' | 'bomba' | 'trave' | 'estacao' | 'teatro' | 'fonte' | 'palco' | 'shopping' | 'cinema' | 'igreja' | 'toboagua';
   /** Só colide (o cliente desenha a peça de outro jeito, ex.: as fatias do estádio oval). */
   hidden?: boolean;
   /** Móvel da sede: qual peça (o cliente desenha; aqui só colide). */
-  movel?: 'sofa' | 'mesa' | 'engradados' | 'balcao' | 'sinuca' | 'bateria' | 'prateleira' | 'tv' | 'armario';
+  movel?: 'sofa' | 'mesa' | 'engradados' | 'balcao' | 'sinuca' | 'bateria' | 'prateleira' | 'tv' | 'pedestal' | 'estante' | 'palete' | 'churrasqueira' | 'toto' | 'luneta' | 'gol';
+  /** Carro estacionado (kind 'carro', modelo do Tripo) ou estilo da torre da orla (kind 'predio', feita em código). */
+  modelo?: 'gol' | 'fiesta' | 'tiggo' | 'civic' | 'picape' | 'kombi' | 'torre-a' | 'torre-b' | 'torre-c';
   /** Cor (hex), só para renderização. */
   color: string;
   /** Galpão: de qual time é a parede. */
@@ -47,7 +52,10 @@ export interface Circle {
   x: number;
   z: number;
   r: number;
-  kind: 'poste' | 'lixeira' | 'coqueiro';
+  kind: 'poste' | 'lixeira' | 'coqueiro' | 'semaforo';
+  /** Semáforo: para onde o braço aponta a luz (yaw de quem olha de frente para ela) e de que via ele é (0 norte-sul, 1 leste-oeste). */
+  yaw?: number;
+  via?: 0 | 1;
 }
 
 export interface Rect {
@@ -91,6 +99,8 @@ export interface ControlPointDef {
   area: Rect[];
   /** Onde fica o nome (no mundo e no minimapa). */
   label: Vec2;
+  /** Morro: é a sede desta torcida. Só vira objetivo da rival, depois de `MORRO.dominacoesParaInvadir` dominações. */
+  sede?: TeamSide;
 }
 
 /** O ponto está dentro da dominação? */
@@ -113,6 +123,7 @@ const DOMINACOES_PEQUENO: ControlPointDef[] = [
 ];
 
 function dominacoesFor(size: MapSize, W: number, D: number): ControlPointDef[] {
+  if (size === 'morro') return DOMINACOES_MORRO.map((d) => ({ ...d, area: d.area.map((r) => ({ ...r })), label: { ...d.label } }));
   if (size === 'pequeno') return DOMINACOES_PEQUENO.map((d) => ({ ...d, area: d.area.map((r) => ({ ...r })), label: { ...d.label } }));
   const kx = W / MAP_SIZES.medio.halfW;
   const kz = D / MAP_SIZES.medio.halfD;
@@ -130,7 +141,7 @@ export interface GameMap {
   halfD: number;
   /** Corredores leste-oeste livres de obstáculo (z): os bots usam para atravessar o mapa. */
   lanes: number[];
-  /** Castelão: oval ao norte, fora da área jogável (só cenário). */
+  /** Castelão: oval ao norte, fora da área jogável (só cenário); na cidade, aberto, no meio do quarteirão dele. */
   stadium: { x: number; z: number; rx: number; rz: number; h: number };
   boxes: Box[];
   circles: Circle[];
@@ -153,16 +164,46 @@ export interface GameMap {
   northZ?: number;
 }
 
-export type Water = Rect & { raso: number };
+/** `redonda`: lagoa de margem curva (os retângulos que se cruzam viram uma só); sem isso, o retângulo reto (mar). */
+export type Water = Rect & { raso: number; redonda?: true };
 export type WaterDepth = 'raso' | 'fundo' | null;
+
+/** Distância (m) até a margem de um retângulo de cantos redondos, positiva dentro. */
+function insideRound(r: Rect, p: Vec2): number {
+  const c = Math.min(r.hw, r.hd) * 0.6;
+  const qx = Math.abs(p.x - r.x) - r.hw + c;
+  const qz = Math.abs(p.z - r.z) - r.hd + c;
+  return c - Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) - Math.min(Math.max(qx, qz), 0);
+}
+
+/** Distância (m) até a margem das lagoas, positiva dentro. A mesma conta do shader (apps/web/src/game/water.ts): mudou lá, muda aqui. */
+export function lagoaDepth(water: readonly Water[], p: Vec2): number {
+  let a = -Infinity;
+  let b = -Infinity;
+  for (const w of water) {
+    if (!w.redonda) continue;
+    const d = insideRound(w, p);
+    if (d > a) [a, b] = [d, a];
+    else if (d > b) b = d;
+  }
+  if (a === -Infinity) return a;
+  const h = Math.max(4 - (a - b), 0) / 4;
+  return a + h * h + 0.22 * Math.sin(p.x * 0.9 + Math.sin(p.z * 0.7)) + 0.18 * Math.sin(p.z * 1.3 + p.x * 0.4) - 0.4;
+}
 
 /** Profundidade da água no ponto: null em terra, raso na faixa da margem, fundo no meio. */
 export function waterAt(water: readonly Water[] | undefined, p: Vec2): WaterDepth {
   if (!water) return null;
   for (const w of water) {
+    if (w.redonda) continue;
     const ex = w.hw - Math.abs(p.x - w.x);
     const ez = w.hd - Math.abs(p.z - w.z);
     if (ex >= 0 && ez >= 0) return Math.min(ex, ez) > w.raso ? 'fundo' : 'raso';
+  }
+  const lagoa = water.find((w) => w.redonda && Math.abs(p.x - w.x) <= w.hw + 1 && Math.abs(p.z - w.z) <= w.hd + 1);
+  if (lagoa) {
+    const d = lagoaDepth(water, p);
+    if (d >= 0) return d > lagoa.raso ? 'fundo' : 'raso';
   }
   return null;
 }
@@ -172,6 +213,7 @@ export function segmentCrossesDeep(water: readonly Water[] | undefined, a: Vec2,
   if (!water) return false;
   const d = { x: b.x - a.x, z: b.z - a.z };
   return water.some((w) => {
+    if (w.raso >= Math.min(w.hw, w.hd)) return false; // dá pé em toda ela: não tem fundo
     const box: Box = { x: w.x, z: w.z, hw: w.hw - w.raso, hd: w.hd - w.raso, h: 1, kind: 'agua', color: '' };
     const span = rayBox(a, d, box, 0.5);
     return !!span && span[0] <= 1 && span[1] >= 0;
@@ -191,10 +233,12 @@ export function shoreFrom(water: readonly Water[] | undefined, p: Vec2): Vec2 | 
   return sides[0]!.to;
 }
 
-export type GroundKind = 'asfalto' | 'calcada' | 'areia' | 'grama' | 'agua' | 'praca' | 'terra' | 'concreto';
+/** `asfalto` é rua (ganha meio-fio e pintura); `patio` é asfalto dentro de um lote (estacionamento). */
+export type GroundKind = 'asfalto' | 'patio' | 'calcada' | 'areia' | 'grama' | 'agua' | 'praca' | 'terra' | 'concreto';
 
 export interface Decor {
-  kind: 'cobertura' | 'toldo' | 'arvore' | 'guarda-sol' | 'pier' | 'faixa-pedestre' | 'placa';
+  /** campinho: grama e linhas de w × d na altura h (as traves são caixas do mapa). */
+  kind: 'campinho' | 'cobertura' | 'toldo' | 'arvore' | 'guarda-sol' | 'pier' | 'faixa-pedestre' | 'placa' | 'espigao' | 'barraca-praia';
   x: number;
   z: number;
   w: number;
@@ -230,12 +274,14 @@ export function isMatchSize(v: unknown): v is MatchSize {
 }
 
 /** Estacionamento em 3 tamanhos (o médio, 150 × 80 m, é o 10×10 original) e a cidade (350 × 180 m). */
-export type MapSize = 'pequeno' | 'medio' | 'grande' | 'cidade';
+/** morro: 200 × 80 m com uma sede de 3 andares em cada ponta e a briga no meio. */
+export type MapSize = 'pequeno' | 'medio' | 'grande' | 'cidade' | 'morro';
 export const MAP_SIZES: Record<MapSize, { halfW: number; halfD: number }> = {
   pequeno: { halfW: 56, halfD: 26 },
   medio: { halfW: 75, halfD: 40 },
   grande: { halfW: 110, halfD: 55 },
-  cidade: { halfW: 350, halfD: 180 },
+  cidade: { halfW: 324, halfD: 337 },
+  morro: { halfW: 100, halfD: 40 },
 };
 
 /** 1×1 e 5×5 no pequeno, 10×10 no médio, 20×20 no grande. */
@@ -246,8 +292,7 @@ export function mapSizeFor(teamSize: number): MapSize {
 /** Galpão: 24 m (x) × 20 m (z), portão grande virado para o centro e um portão em cada lateral. */
 export const GALPAO = { hw: 12, hd: 10, wall: 0.3, height: 6, frontDoor: 7, sideDoor: 4 };
 
-function galpao(team: TeamSide, boxes: Box[], halfW: number): SedeDef {
-  const side = team === 0 ? -1 : 1;
+function galpao(team: TeamSide, side: -1 | 1, boxes: Box[], halfW: number): SedeDef {
   return galpaoAt(team, boxes, side * (halfW - GALPAO.hw - 3), 0, side); // ±60 no médio
 }
 
@@ -294,7 +339,8 @@ export function galpaoAt(team: TeamSide, boxes: Box[], cx: number, cz: number, s
   };
 }
 
-export function generateMap(seed: number, size: MapSize = 'medio'): GameMap {
+/** `teams`: as duas torcidas do estacionamento (oeste, leste). A cidade tem as sedes fixas e ignora. */
+export function generateMap(seed: number, size: MapSize = 'medio', teams: readonly [TeamSide, TeamSide] = [0, 1]): GameMap {
   if (size === 'cidade') return generateCity(seed);
   const rng = { seed };
   const rand = () => nextRandom(rng);
@@ -318,12 +364,33 @@ export function generateMap(seed: number, size: MapSize = 'medio'): GameMap {
   boxes.push({ x: -W - 0.5, z: 0, hw: 0.5, hd: D + 1, h: 2.5, kind: 'muro', color: '#7b7f86' });
   boxes.push({ x: W + 0.5, z: 0, hw: 0.5, hd: D + 1, h: 2.5, kind: 'muro', color: '#7b7f86' });
 
-  const sedes: [SedeDef, SedeDef] = [galpao(0, boxes, W), galpao(1, boxes, W)];
+  const morro = size === 'morro';
+  const decor: Decor[] = [];
+  const ground: NonNullable<GameMap['ground']> = [];
+  // Morro: duplex de 58 × 44 m encostado em cada ponta, galpão para fora e o portão virado para o meio.
+  // Dos veículos da sede, só um carro e uma moto por torcida: o resto sobra num mapa deste tamanho.
+  const carSpawns: NonNullable<GameMap['carSpawns']> = [];
+  const duplexLot = (side: -1 | 1): Rect => ({ x: side * (W - 1 - DUPLEX.minLen / 2), z: 0, hw: DUPLEX.minLen / 2, hd: DUPLEX.minDep / 2 });
+  const sedes: [SedeDef, SedeDef] = morro
+    ? [sedeDuplexAt(teams[0], { boxes, decor, ground, carSpawns }, duplexLot(-1), -1), sedeDuplexAt(teams[1], { boxes, decor, ground, carSpawns }, duplexLot(1), 1)]
+    : [galpao(teams[0], -1, boxes, W), galpao(teams[1], 1, boxes, W)];
   // As ruas e os quiosques das laterais ficam só nos mapas maiores.
   const small = size === 'pequeno';
   const PX = small ? 16 : Math.round((28 * W) / 75);
   const sides = small ? [] : [-PX, PX];
   const controlPoints = dominacoesFor(size, W, D);
+  const lanes = [-(D - 18), 0, D - 18];
+  if (morro) {
+    morroLayout({ boxes, circles, decor, ground });
+    // Invasão: a entrada do galpão, do portão até perto de onde a torcida nasce.
+    for (const sd of sedes) {
+      const L = duplexLayout(sd.duplex!.hw * 2, sd.duplex!.hd * 2);
+      const area = duplexRect(sd.duplex!, sd.side, L.galpao.d0 + 1, L.spawn.d - 6, L.gate.e0 - 4, L.gate.e1 + 4);
+      controlPoints.push({ id: `sede-${sd.team}`, nome: `Sede ${TORCIDAS[sd.team]!.nome}`, curto: 'Sede', area: [area], label: duplexPoint(sd.duplex!, sd.side, L.galpao.d0 + 4, L.ec), sede: sd.team });
+    }
+    const leves = carSpawns.filter((c) => c.kind === 'carro' || c.kind === 'moto');
+    return { seed, size, halfW: W, halfD: D, lanes, stadium: { x: 0, z: D + 52, rx: 62, rz: 45, h: 24 }, boxes, circles, sedes, controlPoints, spots, decor, ground, carSpawns: leves };
+  }
   /** Canteiros da avenida (antigas praças): sem poste, coqueiro ou barraca no meio. */
   const inPlaza = (x: number, z: number, pad = 1.5) => [-PX, 0, PX].some((px) => Math.hypot(x - px, z) < 6 + pad);
   /** Até onde vão as fileiras: antes da frente dos galpões (x = ±48). */
@@ -335,7 +402,7 @@ export function generateMap(seed: number, size: MapSize = 'medio'): GameMap {
   // Carros (comprimento no eixo Z); vagas vazias viram passagens.
   const addCar = (x: number, z: number) => {
     spots.push({ x, z });
-    if (rand() < 0.35) return;
+    if (rand() < 0.15) return;
     boxes.push({ x: x + (rand() - 0.5) * 0.3, z: z + (rand() - 0.5) * 0.4, hw: 0.95, hd: 2.2, h: 1.45, kind: 'carro', color: pick(CAR_COLORS) });
   };
   const carRow = (x0: number, x1: number, z: number) => {
@@ -375,12 +442,14 @@ export function generateMap(seed: number, size: MapSize = 'medio'): GameMap {
 
   // Avenida: postes e coqueiros nos canteiros (fora das praças e longe das caixas).
   const nearBox = (x: number, z: number, pad: number) => boxes.some((b) => Math.abs(b.x - x) < b.hw + pad && Math.abs(b.z - z) < b.hd + pad);
-  for (let x = -(rowEnd - 3); x <= rowEnd - 3; x += 12) if (!inPlaza(x, 0)) circles.push({ x, z: 0, r: 0.25, kind: 'poste' });
-  for (let x = -(rowEnd - 3); x <= rowEnd - 3; x += 9) {
-    for (const z of [-5, 5]) if (!inPlaza(x, z, 2) && !nearBox(x, z, 1)) circles.push({ x, z, r: 0.35, kind: 'coqueiro' });
+  // Poste no canteiro, entre dois coqueiros e alternando de lado: a pista fica livre.
+  for (let k = 14, s = 1; k <= rowEnd - 3; k += 10, s = -s) {
+    for (const x of [-k, k]) if (!inPlaza(x, s * 5, 1) && !nearBox(x, s * 5, 0.5)) circles.push({ x, z: s * 5, r: 0.25, kind: 'poste' });
   }
-  // Coqueiros na esplanada, entre as grades e a bilheteria.
-  for (const x of [-10, -3, 3, 10]) circles.push({ x, z: D - 14, r: 0.35, kind: 'coqueiro' });
+  // Coqueiros só nos canteiros, aos pares e iguais dos dois lados.
+  for (let k = 9; k <= rowEnd - 3; k += 10) {
+    for (const x of [-k, k]) for (const z of [-5, 5]) if (!inPlaza(x, z, 2) && !nearBox(x, z, 1)) circles.push({ x, z, r: 0.35, kind: 'coqueiro' });
+  }
   // Postes do estacionamento e lixeiras, fora dos corredores.
   for (let x = -rowEnd + 4; x <= rowEnd - 4; x += 16) circles.push({ x, z: -(D - 2), r: 0.25, kind: 'poste' });
   for (let i = 0; i < 16; i++) {
@@ -389,7 +458,6 @@ export function generateMap(seed: number, size: MapSize = 'medio'): GameMap {
     if (!inPlaza(x, z) && !nearBox(x, z, 0.8)) circles.push({ x, z, r: 0.45, kind: 'lixeira' });
   }
 
-  const lanes = [-(D - 18), 0, D - 18];
   const stadium = { x: 0, z: D + 26, rx: (58 * W) / 75, rz: 20, h: 24 };
   return { seed, size, halfW: W, halfD: D, lanes, stadium, boxes, circles, sedes, controlPoints, spots };
 }
@@ -519,7 +587,10 @@ export const BODY_H = 1.8;
 const clears = (b: Box, y: number) => b.h <= y + STEP_UP || (b.y0 ?? 0) >= y + BODY_H;
 
 /** O que a simulação precisa do mapa: colisão, bordas e água. */
-export type Solids = Pick<GameMap, 'boxes' | 'circles' | 'halfW' | 'halfD' | 'water' | 'northZ'>;
+export type Solids = Pick<GameMap, 'boxes' | 'circles' | 'halfW' | 'halfD' | 'water' | 'northZ'> & {
+  /** Sede invadida: o portão dela caiu (qualquer um passa) e ela não dá mais dano. */
+  sedeAberta?: TeamSide | undefined;
+};
 
 /** Colisão da simulação a partir do mapa (mesmo objeto no servidor e na predição). */
 export function mapCollision(map: GameMap): Solids {
@@ -550,7 +621,7 @@ export function resolveCircleCollision(pos: Vec2, radius: number, map: Solids, y
   for (let k = 0; k < cand.length; k++) {
     const i = cand[k]!;
     const b = map.boxes[i]!;
-    if (clears(b, y) || (b.onlyTeam !== undefined && b.onlyTeam === team)) continue;
+    if (clears(b, y) || (b.onlyTeam !== undefined && (b.onlyTeam === team || b.onlyTeam === map.sedeAberta))) continue;
     // Descarte rápido: longe da caixa.
     if (Math.abs(pos.x - b.x) > b.hw + radius || Math.abs(pos.z - b.z) > b.hd + radius) continue;
     const cx = Math.max(b.x - b.hw, Math.min(b.x + b.hw, pos.x));

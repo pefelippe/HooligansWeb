@@ -25,13 +25,13 @@ function advantage(bit: number, block: boolean) {
 describe('ritmo (vantagem de frame)', () => {
   const lightStartup = () => duel().data.weapons.punhos!.moves.light[0]!.startup;
 
-  it('leve: vantagem pequena no acerto e seguro na defesa (não dá para punir com outro leve)', () => {
+  it('leve: quem para no 1º soco perde a vez, mas não dá para punir com outro leve, nem na defesa', () => {
     const hit = advantage(Buttons.LIGHT, false);
     const blk = advantage(Buttons.LIGHT, true);
     expect(hit.kind).toBe('hit');
     expect(blk.kind).toBe('block');
-    expect(hit.adv).toBeGreaterThan(0);
-    expect(hit.adv).toBeLessThan(lightStartup()); // não vira combo infinito de leve reiniciado
+    expect(hit.adv).toBeLessThan(0); // não vira combo infinito de leve reiniciado
+    expect(-hit.adv).toBeLessThan(lightStartup());
     expect(-blk.adv).toBeLessThan(lightStartup());
   });
 

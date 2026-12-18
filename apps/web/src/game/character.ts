@@ -6,6 +6,7 @@ import {
   type FighterSnapshot,
   findMove,
   type MoveDef,
+  personagemDaTorcida,
   randomVisual,
   type TeamSide,
   torcidaOfTeam,
@@ -16,9 +17,11 @@ import {
 import * as THREE from 'three';
 import { type AnimPick, type Motion, pickAnim } from './fighterAnim';
 import { bodyMaterial, fighterAsset, hairAsset, outfitFor, SkinnedFighter, sleeveFor } from './fighterModel';
-import { buildBack, buildGlasses, buildHands, buildHat, buildNeck, HAT_HIDES_HAIR, type WardrobeCtx } from './wardrobe';
-import { vrmAsset, VrmFighter } from './vrmFighter';
-import { outlineMaterial, toonMaterial } from './toon';
+import { buildBack, buildGlasses, buildHands, buildHat, buildNeck, HAT_HIDES_HAIR, type Mountable, type WardrobeCtx } from './wardrobe';
+import type { RiderPose } from './carViews';
+import { torcedorAtivo, vrmAsset, VrmFighter } from './vrmFighter';
+import { allyOutline, outlineMaterial, toonMaterial } from './toon';
+import { weaponGeometry } from './weaponModels';
 
 // Boneco humano procedural com juntas (quadril/joelho, ombro/cotovelo). A pose alvo é
 // função pura do estado da simulação (estado, stateTick, frame data) e as juntas
@@ -44,7 +47,10 @@ function bodyShape(v: CharacterVisual) {
     girth: 0.92 + peso * 0.28 + musculo * 0.1 + fat * 0.3,
     legs: 0.92 + peso * 0.22 + musculo * 0.12 + fat * 0.3,
     fat,
-    arms: 0.86 + musculo * 0.36 + peso * 0.1,
+    // O osso do braço escala por igual (comprimento junto): pouco aqui; o volume do músculo vem do shader.
+    arms: 0.9 + musculo * 0.08 + peso * 0.1,
+    /** 0 até "médio", cresce até 1 no marombado: peito, ombro, bíceps e pescoço no shader. */
+    muscle: Math.max(0, (musculo - 0.3) / 0.7),
     head: 1 + Math.max(0, (170 - v.altura) / 200),
     /** Barriga a partir de "fortinho" (0 a 1). */
     belly: Math.max(0, (peso - 0.55) / 0.45),
@@ -52,6 +58,12 @@ function bodyShape(v: CharacterVisual) {
   };
 }
 /** Grupo da cabeça e da mão presos aos ossos do glTF (afinado por screenshot). */
+/** Cabeça e tronco do torcedor, em relação ao boneco para que as peças foram medidas. */
+const TORCEDOR_HEAD = { offset: new THREE.Vector3(0, 0, 0), scale: 1.25 };
+/** Boné já vem no modelo: chapéu do catálogo não encaixa. */
+export const TEM_BONE = new Set<CharacterVisual['personagem']>(['barbudo', 'gei']);
+const PELE_GEI = new THREE.Color('#c68642');
+const TORCEDOR_FIT = { girth: 1.35, belly: 0.3, fat: 0.3 };
 const HEAD_FIT = { offset: new THREE.Vector3(0, 0, 0), scale: 1 };
 
 /**
@@ -80,6 +92,13 @@ const FACE_GLTF: Face = {
   jaw: new THREE.Vector3(0.078, 0.07, 0.105),
   painted: true,
 };
+/** Cabeça do torcedor: rosto mais à frente (medido na tela, antes da escala de TORCEDOR_HEAD). */
+const FACE_TORCEDOR: Face = { ...FACE_GLTF, eye: { y: 0.035, z: 0.135 } };
+/** Cabeça dos outros personagens, medida nos vértices do osso Head (também antes da escala). `oculos`: tamanho da lente. */
+const FACES: Partial<Record<CharacterVisual['personagem'], Face & { oculos: number }>> = {
+  gei: { ...FACE_GLTF, c: new THREE.Vector3(0, 0.2, 0.01), r: new THREE.Vector3(0.185, 0.2, 0.185), eye: { y: 0.172, z: 0.23 }, oculos: 1.9 },
+  trancas: { ...FACE_GLTF, c: new THREE.Vector3(0, 0.15, 0.004), r: new THREE.Vector3(0.142, 0.147, 0.146), eye: { y: 0.133, z: 0.152 }, oculos: 1.5 },
+};
 // Boneco procedural de reserva (crânio de raio 0.11 a 0.11 do pescoço).
 const FACE_PROC: Face = {
   c: new THREE.Vector3(0, 0.11, 0),
@@ -93,6 +112,7 @@ const FACE_PROC: Face = {
 // Mão do glTF (espaço do osso hand_r): +Y vai para os dedos, +Z para o lado do polegar/indicador,
 // -X é a palma. Os clipes deixam o punho sempre fechado; o buraco do punho fica aqui.
 const GRIP_HOLE = new THREE.Vector3(-0.025, 0.09, 0);
+const clamp1 = (v: number) => Math.max(-1, Math.min(1, v));
 const basis = (x: THREE.Vector3Tuple, y: THREE.Vector3Tuple, z: THREE.Vector3Tuple) =>
   new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(...x), new THREE.Vector3(...y), new THREE.Vector3(...z)));
 /** Orientação da arma (+Z = lâmina/cano) no espaço da mão do glTF. */
@@ -104,7 +124,8 @@ const SKINNED_GRIP: Record<string, THREE.Quaternion> = {
   // Soqueira atravessada sobre os nós dos dedos.
   soqueira: basis([0, 0, 1], [1, 0, 0], [0, 1, 0]),
   // Cabo no punho descendo para o mindinho, cano para frente dos dedos.
-  gun: basis([-1, 0, 0], [0, 0, 1], [0, 1, 0]),
+  // Na mira a mão fica 11° para cima: o cano desce isso para apontar reto.
+  gun: basis([-1, 0, 0], [0, 0, 1], [0, 1, 0]).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.19)),
 };
 
 interface Pose {
@@ -162,12 +183,19 @@ function hash(s: string): number {
 
 // Sombreamento em 3 faixas (estilo desenho). Uma textura só para todos os bonecos.
 const mat = toonMaterial;
+const _tilt = new THREE.Quaternion();
+const WEAPON_OUTLINE = outlineMaterial(0x12141b, true);
 
 // Compartilhados entre bonecos: inimigo com contorno vinho, você e aliados com contorno escuro.
 /** Cortes que têm malha modelada no hair.glb (os outros continuam procedurais). */
 const HAIR_MODEL: Partial<Record<CharacterVisual['cabelo'], string>> = { curto: 'Hair_SimpleParted', coque: 'Hair_Buns', longo: 'Hair_Long' };
-const OUTLINE_ALLY = outlineMaterial(0x0b0d12);
-const OUTLINE_ENEMY = outlineMaterial(0x8f1426);
+/** Contorno de inimigo: vermelho vivo, igual para todas as torcidas rivais. */
+const WHITE = new THREE.Color(0xffffff);
+const OUTLINE_ENEMY = 0xe0182d;
+/** Cascas de contorno das peças soltas (cabelo, acessórios), uma por cor. */
+const OUTLINES = new Map<number, THREE.MeshBasicMaterial>();
+const outlineFor = (hex: number) => OUTLINES.get(hex) ?? OUTLINES.set(hex, outlineMaterial(hex)).get(hex)!;
+
 /** Aro de luz na silhueta: frio e discreto nos aliados, vermelho no inimigo (o traço é quase preto nos dois). */
 // Aliado: rim azul-claro (mesma família do nick) para destacar camisa escura do fundo.
 const RIM_ALLY = new THREE.Color(0.3, 0.42, 0.58);
@@ -254,11 +282,11 @@ const _gm = new THREE.Matrix4();
 const _gw = new THREE.Matrix4();
 const THROW_SECS = 0.45;
 /** Provocação (id do servidor) → clipe. */
-const EMOTE_CLIP: Record<string, string> = { danca: 'Dance_Loop', bracos: 'Idle_FoldArms_Loop', nao: 'Idle_No_Loop', sim: 'Yes', papo: 'Idle_Talking_Loop', coceira: 'Zombie_Scratch' };
+export const EMOTE_CLIP: Record<string, string> = { danca: 'Dance_Loop', bracos: 'Idle_FoldArms_Loop', nao: 'Idle_No_Loop', sim: 'Yes', papo: 'Idle_Talking_Loop', coceira: 'Zombie_Scratch' };
 /** Aterrissagem do pulo (s). */
 const LAND_SECS = 0.4;
 /** Estados em pé e no controle: pernas seguem o passo e a cabeça olha o alvo. */
-const UPRIGHT = new Set(['idle', 'attack', 'charging', 'block', 'blockstun', 'shout', 'healing']);
+const UPRIGHT = new Set(['idle', 'attack', 'charging', 'block', 'blockstun', 'shout', 'healing', 'reloading']);
 /** Estrela de 5 pontas (contorno preto atrás) para o "tonto" de HQ. */
 const STAR_GEO = (() => {
   const sh = new THREE.Shape();
@@ -278,7 +306,11 @@ const _cy = new THREE.Quaternion();
 /** Bandeira no prumo: só um pouco afastada das costas. */
 const _ct = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.12);
 
+/** Distância (m) da câmera a partir da qual o lutador perde contorno e sombra. */
+const LOD_FAR = 60;
+
 export class CharacterView {
+  private far = false;
   readonly root = new THREE.Group();
   private readonly yawG = new THREE.Group();
   private readonly fallG = new THREE.Group();
@@ -342,6 +374,11 @@ export class CharacterView {
   private airT = 0;
   private landT = 0;
   private landClip = 'Jump_Land';
+  private vy = 0;
+  private lastY: number | undefined;
+  private hits = 0;
+  private hitSide = false;
+  private hitTick = Infinity;
   private weaponId = '';
   private breath: number;
   /** Sobrancelhas de nanquim (glTF): `side` +1 = esquerda do boneco (+X). */
@@ -376,6 +413,8 @@ export class CharacterView {
     const v = visual ?? randomVisual(visualSeed(id));
     this.breath = (h % 100) / 10;
     const t = torcidaOfTeam(team);
+    // Leitura da briga: aliado contornado na cor da torcida, inimigo em vermelho.
+    this.outlineBase = allied ? allyOutline(t.cores) : OUTLINE_ENEMY;
     this.shirtColor = new THREE.Color(t.cores[0]);
     const trim = new THREE.Color(t.cores[1]);
     const skin = mat(visualColor('pele', v.pele));
@@ -396,21 +435,39 @@ export class CharacterView {
     this.jerseyTex = jerseyTexture(t.cores[0], t.cores[1], (h % 98) + 1, nick);
     this.jerseyMat = asset
       ? bodyMaterial(
-          { skin: skin.color, shorts: shorts.color, socks: socks.color, shoes: shoes.color, trim, jersey: this.jerseyTex, sleeve: sleeveFor(v.camisa), stripes: v.camisa === 'listrada', shirtless: v.camisa === 'semCamisa', paint: v.pintura, paintA: this.shirtColor, paintB: trim, hair: hair.color, beardColor: beard.color, beard: v.barba, scalp: v.cabelo === 'careca' ? 'nenhum' : v.cabelo === 'calvo' ? 'coroa' : 'todo', girth: shape.girth, legs: shape.legs, belly: shape.belly, fat: shape.fat, bulge: v.volume / 100, outfit: outfitFor(v, shorts.color) },
+          { skin: skin.color, shorts: shorts.color, socks: socks.color, shoes: shoes.color, trim, jersey: this.jerseyTex, sleeve: sleeveFor(v.camisa), stripes: v.camisa === 'listrada', shirtless: v.camisa === 'semCamisa', paint: v.pintura, paintA: this.shirtColor, paintB: trim, hair: hair.color, beardColor: beard.color, beard: v.barba, scalp: v.cabelo === 'careca' ? 'nenhum' : v.cabelo === 'calvo' ? 'coroa' : 'todo', girth: shape.girth, legs: shape.legs, belly: shape.belly, fat: shape.fat, muscle: shape.muscle, bulge: v.volume / 100, outfit: outfitFor(v, shorts.color) },
         )
       : Object.assign(mat(0xffffff), { map: this.jerseyTex });
-    this.allMats.push(skin, this.shirtMat, this.jerseyMat, trimMat, shorts, socks, shoes, hair, eyeMat);
+    this.allMats.push(this.weaponMat, skin, this.shirtMat, this.jerseyMat, trimMat, shorts, socks, shoes, hair, eyeMat);
     if (beard !== hair) this.allMats.push(beard);
     const { scale, build } = shape;
     // Regata: ombro e braço de fora (pele) em vez da manga da camisa.
     const sleeve = v.camisa === 'regata' ? skin : this.shirtMat;
 
-    const vrm = asset ? vrmAsset() : null;
+    const personagem = personagemDaTorcida(v.personagem, t.id);
+    const vrm = asset ? vrmAsset(personagem) : null;
     if (vrm) {
       // Lutador anime (VRoid): cabelo, rosto e roupa vêm do modelo; o time pinta a camisa.
-      const sk = new VrmFighter(vrm, this.shirtColor);
+      const sk = new VrmFighter(vrm, this.shirtColor, trim, { pele: personagem === 'gei' ? PELE_GEI : skin.color, calcao: shorts.color, tenis: shoes.color, ...(personagem === 'barbudo' ? {} : { listra: trim }) });
       this.skinned = sk;
-      this.outlineBase = allied ? OUTLINE_ALLY.color.getHex() : OUTLINE_ENEMY.color.getHex();
+      if (torcedorAtivo()) {
+        // Barba, boné e roupa são do modelo; óculos, pescoço, mãos e costas entram por cima.
+        const wardrobe = this.wardrobeCtx(trimMat);
+        sk.mount('Head', this.head, sk.restPos('Head').add(TORCEDOR_HEAD.offset), new THREE.Quaternion());
+        this.head.scale.setScalar(TORCEDOR_HEAD.scale);
+        const rosto = FACES[personagem] ?? { ...FACE_TORCEDOR, oculos: 1 };
+        // A lente tem tamanho fixo: monta num rosto menor e aumenta o conjunto.
+        const k = rosto.oculos;
+        const oculos = new THREE.Group();
+        for (const o of buildGlasses(v, { ...rosto, r: rosto.r.clone().divideScalar(k), c: rosto.c.clone().divideScalar(k), eye: { y: rosto.eye.y / k, z: rosto.eye.z / k } }, wardrobe)) oculos.add(o);
+        oculos.scale.setScalar(k);
+        this.head.add(oculos, ...(TEM_BONE.has(personagem) ? [] : buildHat(v, rosto, wardrobe)));
+        buildNeck(v, sk, wardrobe, TORCEDOR_FIT);
+        // Costas mais largas que as do boneco das peças: o que vai nelas recua para não afundar.
+        const costas: Mountable = { mount: (b, o, p, q) => sk.mount(b, o, p, q), restPos: (b) => sk.restPos(b).add(new THREE.Vector3(0, 0, b === 'pelvis' ? 0 : -0.1)) };
+        if (v.extra !== 'cachecol' && v.extra !== 'munhequeira') this.buildExtra(v, costas, TORCEDOR_FIT.girth, t.cores[0], trim);
+        buildBack(v, costas, wardrobe, TORCEDOR_FIT);
+      }
       sk.mount('spine_03', this.vest, sk.restPos('spine_03').add(new THREE.Vector3(0, 0.0, 0.02)), new THREE.Quaternion());
       const vestMat = mat(0x3d4630);
       this.allMats.push(vestMat);
@@ -420,8 +477,21 @@ export class CharacterView {
       vest.castShadow = true;
       this.vest.add(vest);
       this.vest.visible = false;
-      sk.bone('hand_r')?.add(this.handR);
-      this.handR.position.copy(GRIP_HOLE);
+      if (!sk.mountFist(this.handR)) {
+        sk.bone('hand_r')?.add(this.handR);
+        this.handR.position.copy(GRIP_HOLE);
+      }
+      // Bandagem no antebraço esquerdo (só aparece na cura).
+      const [elbow, wrist] = [sk.restPos('lowerarm_l'), sk.restPos('hand_l')];
+      const arm = wrist.clone().sub(elbow);
+      const faixaMat = mat(0xf5f1e6);
+      this.allMats.push(faixaMat);
+      const faixa = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.115, arm.length() * 0.55, 14), faixaMat);
+      const holder = new THREE.Group();
+      holder.add(faixa);
+      sk.mount('lowerarm_l', holder, elbow.addScaledVector(arm, 0.62), new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), arm.clone().normalize()));
+      faixa.visible = false;
+      this.faixa = faixa;
       this.grip.matrixAutoUpdate = false;
       this.grip.add(this.weapon);
       this.root.add(this.grip);
@@ -429,7 +499,6 @@ export class CharacterView {
       this.yawG.add(sk.object);
       this.yawG.scale.setScalar(scale);
     } else if (asset) {
-      this.outlineBase = allied ? OUTLINE_ALLY.color.getHex() : OUTLINE_ENEMY.color.getHex();
       this.outlineMat = outlineMaterial(this.outlineBase, true);
       // Tronco, pernas e barriga são moldados no shader do corpo; o boneco em si não alarga
       // (alargar tudo esticava a cabeça e virava um ovo).
@@ -621,7 +690,7 @@ export class CharacterView {
 
     // Contorno: cópia da peça com as faces de trás, inflada pela normal (a arma, criada depois, fica sem).
     // O corpo glTF tem casca própria (SkinnedFighter); aqui entram cabelo, barba e acessórios.
-    const outlineMat = allied ? OUTLINE_ALLY : OUTLINE_ENEMY;
+    const outlineMat = outlineFor(this.outlineBase);
     const parts: THREE.Mesh[] = [];
     // Raio no mundo: peças de cabelo são esferas de raio 1 encolhidas (cachos, cavanhaque).
     this.root.updateMatrixWorld(true);
@@ -695,7 +764,7 @@ export class CharacterView {
   }
 
   /** Extra do visual (cachecol, munhequeiras, bandeira nas costas), nas cores do time, preso aos ossos. */
-  private buildExtra(v: CharacterVisual, sk: SkinnedFighter, girth: number, primary: string, trim: THREE.Color): void {
+  private buildExtra(v: CharacterVisual, sk: Mountable, girth: number, primary: string, trim: THREE.Color): void {
     if (v.extra === 'nenhum') return;
     const main = mat(primary);
     const second = mat(trim);
@@ -998,6 +1067,10 @@ export class CharacterView {
   riding = 0;
   /** Onde a cabeça olha (o alvo travado), ou null. */
   lookAt: { x: number; z: number } | null = null;
+  /** Ângulo vertical da mira (rad, positivo = para baixo). Só o do próprio jogador é conhecido; os outros miram reto. */
+  aimPitch = 0;
+  /** Giro dos braços que deixa o cano em `aimPitch` (corrigido quadro a quadro pelo cano de verdade). */
+  private aimArms = 0;
 
   /**
    * Ajustes por cima do clipe: pernas para o lado do passo (mirando/travado, o tronco fica no alvo),
@@ -1047,10 +1120,26 @@ export class CharacterView {
   }
 
   /** Põe o boneco no banco da moto, virado para onde ela aponta (depois do update do quadro). */
-  placeOn(pos: THREE.Vector3, yaw: number): void {
-    this.root.position.copy(pos);
-    this.visYaw = yaw;
-    this.yawG.rotation.y = yaw;
+  /** Monta na moto ou bicicleta: quadril no banco, mãos no guidão e pés no apoio. Chame depois de `update`. */
+  placeOn(r: RiderPose): void {
+    this.root.position.copy(r.hip);
+    this.visYaw = r.yaw;
+    this.yawG.quaternion.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, r.yaw).multiply(_tilt.setFromEuler(r.tilt));
+    const s = this.skinned;
+    if (!(s instanceof VrmFighter)) {
+      this.root.position.y -= 0.7;
+      return;
+    }
+    this.root.updateMatrixWorld(true);
+    const hip = s.bone('pelvis')?.getWorldPosition(new THREE.Vector3());
+    if (hip) this.root.position.add(r.hip).sub(hip);
+    this.root.updateMatrixWorld(true);
+    s.lean(r.lean);
+    const local = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyQuaternion(this.yawG.quaternion);
+    s.reach('arm_l', r.hands[0], local(1, -0.6, -0.3));
+    s.reach('arm_r', r.hands[1], local(-1, -0.6, -0.3));
+    s.reach('leg_l', r.feet[0], local(0.35, 0.4, 1));
+    s.reach('leg_r', r.feet[1], local(-0.35, 0.4, 1));
   }
 
   /** Marca este boneco como o alvo travado do jogador. */
@@ -1058,91 +1147,34 @@ export class CharacterView {
     this.locked = on;
   }
 
+  /** Bandagem enrolada no antebraço durante a cura (só no boneco com esqueleto redirecionado). */
+  private faixa: THREE.Mesh | null = null;
+  private readonly weaponMat = Object.assign(mat(0xffffff), { vertexColors: true });
+
   private setWeapon(id: string): void {
     if (id === this.weaponId) return;
     this.weaponId = id;
-    for (const c of [...this.weapon.children]) {
-      this.weapon.remove(c);
-      if (c instanceof THREE.Mesh) c.geometry.dispose();
-    }
-    if ((!data.weapons[id] && id !== 'bomba' && id !== 'gas') || id === 'punhos') return;
-    const metal = mat(0xc8d0dc);
-    const wood = mat(0x9c6b3c);
-    const dark = mat(0x222222);
-    const glass = mat(0x2a9d8f);
-    glass.transparent = true;
-    glass.opacity = 0.75;
-    this.allMats.push(metal, wood, dark, glass);
-    // Cilindro ao longo do +Z local da arma, saindo da mão.
-    const along = (len: number, r1: number, r2: number, m: THREE.Material, offset = 0) => {
-      const g = new THREE.CylinderGeometry(r2, r1, len, 10);
-      g.rotateX(Math.PI / 2);
-      g.translate(0, 0, offset + len / 2);
-      const mesh = new THREE.Mesh(g, m);
-      mesh.castShadow = true;
-      this.weapon.add(mesh);
-    };
-    // Com o antebraço pendurado, a arma aponta para frente; com o braço estendido, aponta para o alvo.
-    this.weapon.rotation.x = Math.PI / 2 - 0.3;
-    switch (id) {
-      case 'soqueira': {
-        const ring = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.03, 0.05), metal);
-        ring.position.set(0, 0.0, 0.05);
-        this.weapon.add(ring);
-        this.weapon.rotation.x = 0;
-        break;
-      }
-      case 'garrafa':
-        along(0.09, 0.02, 0.02, glass, -0.04);
-        along(0.16, 0.038, 0.038, glass, 0.05);
-        break;
-      case 'caco':
-        along(0.09, 0.02, 0.02, glass, -0.04);
-        along(0.08, 0.05, 0.03, glass, 0.05);
-        break;
-      case 'faca':
-        along(0.1, 0.018, 0.018, dark, -0.05);
-        along(0.17, 0.022, 0.004, metal, 0.05);
-        break;
-      case 'punhal':
-        along(0.11, 0.018, 0.018, dark, -0.05);
-        along(0.24, 0.02, 0.003, metal, 0.06);
-        break;
-      case 'cassetete':
-        along(0.6, 0.025, 0.025, dark, -0.08);
-        break;
-      case 'taco':
-        along(0.85, 0.02, 0.045, wood, -0.1);
-        break;
-      case 'barra':
-        along(0.95, 0.018, 0.018, metal, -0.15);
-        break;
-      case 'bomba':
-      case 'gas': {
-        // Lata na mão (bomba de pavio ou granada de gás).
-        this.weapon.rotation.x = 0;
-        const can = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.14, 10), id === 'bomba' ? wood : metal);
-        can.position.set(0, -0.02, 0.03);
-        this.weapon.add(can);
-        break;
-      }
-      case 'pistola':
-      case 'revolver': {
-        // Cano para a frente da mão, cabo descendo.
-        this.weapon.rotation.x = 0;
-        const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.05, 0.2), dark);
-        barrel.position.set(0, 0.02, 0.07);
-        const grip = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.1, 0.045), dark);
-        grip.position.set(0, -0.03, -0.01);
-        grip.rotation.x = -0.25;
-        this.weapon.add(barrel, grip);
-        break;
-      }
-    }
+    this.weapon.clear();
+    const geo = weaponGeometry(id);
+    if (!geo) return;
+    const mesh = new THREE.Mesh(geo, this.weaponMat);
+    mesh.castShadow = true;
+    const borda = new THREE.Mesh(geo, WEAPON_OUTLINE);
+    // Geometria guardada entre lutadores: o dispose do boneco não mexe nela.
+    mesh.userData.shared = borda.userData.shared = true;
+    this.weapon.add(mesh, borda);
+    // Lâmina, bastão: com o antebraço pendurado aponta para frente; com o braço estendido, para o alvo.
+    const reta = ['soqueira', 'bomba', 'gas', 'curativo', 'pistola', 'revolver'].includes(id);
+    this.weapon.rotation.x = reta ? 0 : Math.PI / 2 - 0.3;
     // As rotações acima são do antebraço procedural; no glTF a arma segue o osso da mão.
     if (this.skinned) {
-      const kind = id === 'soqueira' ? 'soqueira' : id === 'bomba' || id === 'gas' ? 'can' : id === 'pistola' || id === 'revolver' ? 'gun' : 'melee';
+      const kind = id === 'soqueira' ? 'soqueira' : ['bomba', 'gas', 'curativo'].includes(id) ? 'can' : id === 'pistola' || id === 'revolver' ? 'gun' : 'melee';
       this.weapon.quaternion.copy(SKINNED_GRIP[kind]!);
+      // Soqueira: do buraco do punho para cima dos nós dos dedos.
+      const nos = kind === 'soqueira' && torcedorAtivo() ? 0.035 : 0;
+      this.weapon.position.set(nos, nos, 0);
+      // A mão do torcedor é bem maior que a do boneco das armas: as pequenas sumiam dentro dela.
+      this.weapon.scale.setScalar(torcedorAtivo() && !['taco', 'barra', 'cassetete'].includes(id) ? 2 : 1);
     }
   }
 
@@ -1320,6 +1352,7 @@ export class CharacterView {
         break;
       }
       case 'healing':
+      case 'reloading':
         // Enfaixando o antebraço.
         p.shL = -0.9;
         p.elL = -1.2;
@@ -1329,37 +1362,6 @@ export class CharacterView {
         p.headX = 0.35;
         p.spineX = 0.2;
         break;
-      case 'reviving':
-        // Ajoelhado puxando o aliado.
-        p.hipL = -1.4;
-        p.kneeL = 1.5;
-        p.hipR = 0.25;
-        p.kneeR = 1.9;
-        p.pelvisY = -0.45;
-        p.shL = p.shR = -0.9 + Math.sin(t * 0.25) * 0.15;
-        p.elL = p.elR = -0.3;
-        p.spineX = 0.45;
-        p.headX = 0.2;
-        break;
-      case 'downed': {
-        // De bruços, rastejando com os braços.
-        const crawl = Math.sin(this.walkPhase * 1.6);
-        p.fall = Math.PI / 2 - 0.12;
-        crisp = true;
-        p.shL = -2.9 + crawl * 0.5;
-        p.shR = -2.9 - crawl * 0.5;
-        p.elL = p.elR = -0.4;
-        p.shLz = 0.3;
-        p.shRz = -0.3;
-        p.hipL = 0.1 + crawl * 0.3;
-        p.hipR = 0.1 - crawl * 0.3;
-        p.kneeL = p.kneeR = 0.4;
-        p.headX = -0.6;
-        p.spineX = 0;
-        p.spineY = 0;
-        p.pelvisY = 0;
-        break;
-      }
       case 'getup': {
         const k = 1 - Math.min(1, t / Math.max(1, f.stateDuration));
         p.fall = -k * (Math.PI / 2 - 0.08);
@@ -1593,14 +1595,14 @@ export class CharacterView {
     const [tilt, lift] =
       s === 'attack' || s === 'charging' || s === 'shout' ? [0.5, -0.004]
       : hurt ? [-0.45, 0.009]
-      : s === 'downed' || s === 'ko' || s === 'dead' ? [-0.3, 0.005]
+      : s === 'ko' || s === 'dead' ? [-0.3, 0.005]
       : s === 'block' ? [0.3, -0.002]
       : [0.12, 0];
     const k = 1 - Math.exp(-dt * 18);
     this.browTilt += (tilt - this.browTilt) * k;
     this.browLift += (lift - this.browLift) * k;
     if (this.skinned instanceof VrmFighter)
-      this.skinned.setMood(s === 'attack' || s === 'charging' || s === 'shout' ? 'angry' : hurt ? 'surprised' : s === 'downed' || s === 'ko' || s === 'dead' ? 'sad' : 'neutral');
+      this.skinned.setMood(s === 'attack' || s === 'charging' || s === 'shout' ? 'angry' : hurt ? 'surprised' : s === 'ko' || s === 'dead' ? 'sad' : 'neutral');
     for (const b of this.brows) {
       b.mesh.rotation.z = b.side * (this.browTilt + this.browBase);
       b.mesh.position.y = this.browLift;
@@ -1615,7 +1617,7 @@ export class CharacterView {
       obj.quaternion.slerp(_cq.multiply(_cy), 0.6);
     }
     // Tonto: estrelas girando sobre a cabeça (caído, no chão ou nocauteado).
-    this.stars.visible = s === 'knockdown' || s === 'downed' || s === 'ko' || s === 'guardbreak';
+    this.stars.visible = s === 'knockdown' || s === 'ko' || s === 'guardbreak';
     const headBone = this.stars.visible ? this.skinned?.bone('Head') : undefined;
     if (headBone) {
       headBone.getWorldPosition(_sp);
@@ -1630,12 +1632,18 @@ export class CharacterView {
     this.skinned?.object.scale.set(side, this.squash, side);
   }
 
+  /** Centro do punho que segura a arma, no mundo. */
+  gripWorld(): THREE.Vector3 {
+    return this.handR.getWorldPosition(new THREE.Vector3());
+  }
+
   private syncGrip(): void {
     this.handR.updateWorldMatrix(true, false);
     this.handR.matrixWorld.decompose(_gp, _gq, _gs);
     _gs.setScalar(this.yawG.scale.x);
     this.root.updateWorldMatrix(true, false);
     this.grip.matrix.copy(_gm.copy(this.root.matrixWorld).invert()).multiply(_gw.compose(_gp, _gq, _gs));
+    this.grip.matrixWorldNeedsUpdate = true; // matriz escrita à mão: sem isto quem lê o cano no mesmo quadro pega a pose velha
   }
 
   playThrow(): void {
@@ -1644,7 +1652,7 @@ export class CharacterView {
 
   update(f: FighterSnapshot, camera: THREE.Camera, dt: number): void {
     // Água: no raso a água cobre as canelas; nadando, o corpo deita na superfície; parado no fundo, só a cabeça fica de fora.
-    const swimming = f.water === 'fundo' && f.state !== 'downed' && f.state !== 'ko' && f.state !== 'dead';
+    const swimming = f.water === 'fundo' && f.state !== 'ko' && f.state !== 'dead';
     const stroking = swimming && this.speedEma > 0.5;
     const ease = 1 - Math.exp(-dt * 6);
     this.sink += ((f.water === 'raso' ? 0.35 : !f.water ? 0 : stroking ? 0.2 : swimming ? 1.15 : 0.3) - this.sink) * ease;
@@ -1660,10 +1668,16 @@ export class CharacterView {
     this.yawG.rotation.order = 'YXZ';
     this.yawG.rotation.y = this.visYaw;
     this.yawG.rotation.x = this.swimTilt;
+    this.yawG.rotation.z = 0; // a moto deixa o corpo inclinado
     // Anel no chão: com Euler XYZ, +Y local aponta para dirFromYaw(facing) quando z = facing + PI.
     this.guard.rotation.set(-Math.PI / 2, 0, f.facing + Math.PI);
     this.guard.position.y = 0.04 - (f.airborne ? f.y : 0);
-    this.setWeapon(f.inHand ?? f.weapon);
+    this.setWeapon(this.riding ? 'punhos' : f.state === 'healing' ? 'curativo' : (f.inHand ?? f.weapon));
+    if (this.faixa) {
+      // A faixa cresce no antebraço conforme a canalização.
+      this.faixa.visible = f.state === 'healing' && f.stateTick > 12;
+      if (this.faixa.visible) this.faixa.scale.y = Math.min(1, f.stateTick / Math.max(1, f.stateDuration) + 0.1);
+    }
     this.vest.visible = f.colete > 0;
     this.breath += dt * 2.2;
 
@@ -1686,6 +1700,14 @@ export class CharacterView {
       }
     }
     this.lastPos.set(f.pos.x, f.pos.z);
+    if (dt > 0) this.vy += ((f.y - (this.lastY ?? f.y)) / dt - this.vy) * (1 - Math.exp(-dt * 30));
+    this.lastY = f.y;
+    // Golpe novo: o atordoamento começou (ou recomeçou).
+    if (f.state === 'hitstun' && f.stateTick < this.hitTick) {
+      this.hits++;
+      this.hitSide = this.speedEma > 0.3 && Math.abs(this.velLocal.x) > 0.75;
+    }
+    this.hitTick = f.state === 'hitstun' ? f.stateTick : Infinity;
 
     if (this.skinned) {
       const info = (n: string) => this.skinned?.info(n) ?? { duration: 1, impact: 0.4 };
@@ -1708,12 +1730,21 @@ export class CharacterView {
         : this.throwT > 0 && f.state === 'idle' ? { clip: THROW_CLIP, time: info(THROW_CLIP).duration * (1 - this.throwT / THROW_SECS), speed: 1, ...walking }
         : f.emote && f.state === 'idle' && EMOTE_CLIP[f.emote] ? { clip: EMOTE_CLIP[f.emote]!, speed: 1 }
         : this.landT > 0 && f.state === 'idle' && !f.airborne ? { clip: this.landClip, time: Math.min(info(this.landClip).duration, (LAND_SECS - this.landT) * 1.6), speed: 1 }
-        : pickAnim(f, findMove(data, f.move), this.speedEma, info);
+        : pickAnim(f, findMove(data, f.move), this.speedEma, info, { vy: this.vy, hits: this.hits, side: this.hitSide });
       // Longe da câmera os ajustes procedurais não aparecem: poupa 80 lutadores na cidade.
       const near = camera.position.distanceToSquared(this.root.position) < 25 * 25;
-      this.skinned.apply(pick, dt, swimming || this.riding || !near ? undefined : this.motionFor(f, dt));
+      const motion = swimming || this.riding || !near ? undefined : this.motionFor(f, dt);
+      const mirando = !!motion && !f.inHand && (f.aiming || (f.state === 'attack' && !!findMove(data, f.move)?.shot));
+      if (!mirando) this.aimArms *= Math.exp(-dt * 12);
+      if (motion) motion.aim = this.aimArms;
+      this.skinned.apply(pick, dt, motion);
       this.face(f, dt);
       this.syncGrip();
+      if (mirando) {
+        this.weapon.updateWorldMatrix(true, false);
+        const desce = -Math.asin(clamp1(_sp.set(0, 0, 1).transformDirection(this.weapon.matrixWorld).y));
+        this.aimArms = Math.max(-1.4, Math.min(1.4, this.aimArms + (this.aimPitch - desce) * (1 - Math.exp(-dt * 18))));
+      }
     } else {
       const { p: target, crisp, roll } = this.targetPose(f, this.speedEma);
       const k = 1 - Math.exp(-dt * (crisp ? 30 : 14));
@@ -1746,7 +1777,7 @@ export class CharacterView {
 
     // Indicadores de estado.
     const flash = f.hitstop > 0 && (f.state === 'hitstun' || f.state === 'knockdown');
-    this.shirtMat.color.copy(flash ? new THREE.Color(0xffffff) : this.shirtColor);
+    this.shirtMat.color.copy(flash ? WHITE : this.shirtColor);
     this.shirtMat.emissive.set(
       f.armored ? 0x5b21b6 : f.counter ? 0x8a6a00 : f.state === 'staggered' || f.state === 'guardbreak' ? 0x5a3d00 : 0x000000,
     );
@@ -1758,7 +1789,18 @@ export class CharacterView {
       this.jerseyMat.emissive.set(f.state === 'staggered' || f.state === 'guardbreak' ? 0x3a2800 : 0x000000);
       this.outlineMat.color.setHex(f.armored ? 0xb06cff : f.counter ? 0xffc300 : this.outlineBase);
     } else this.jerseyMat.emissive.copy(this.shirtMat.emissive);
-    for (const o of this.outlines) o.visible = !f.invulnerable;
+    // Longe (helicóptero, outra rua): sem casca de contorno nem sombra; metade dos triângulos e nada que se veja a 60 m.
+    const far = camera.position.distanceToSquared(this.root.position) > LOD_FAR * LOD_FAR;
+    if (far !== this.far) {
+      this.far = far;
+      this.root.traverse((o) => {
+        if (!(o instanceof THREE.Mesh)) return;
+        o.userData.cast ??= o.castShadow;
+        o.castShadow = !far && (o.userData.cast as boolean);
+      });
+      if (this.outlineMat) this.outlineMat.visible = !far;
+    }
+    for (const o of this.outlines) o.visible = !f.invulnerable && !far;
     this.aura.visible = f.buffed && f.state !== 'ko' && f.state !== 'dead';
     if (this.aura.visible) this.aura.material.opacity = 0.3 + Math.sin(this.breath * 3) * 0.15;
     this.aura.position.y = 0.03 - (f.airborne ? f.y : 0);
@@ -1820,7 +1862,9 @@ function makeLabel(text: string, color: string): THREE.Sprite {
     ctx.fillText(text, 128, 32);
   }
   const tex = new THREE.CanvasTexture(c);
-  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+  tex.colorSpace = THREE.SRGBColorSpace;
+  // Letreiro é interface: fora do tone mapping, a cor sai como desenhada.
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true, toneMapped: false }));
   s.scale.set(1.6, 0.4, 1);
   s.renderOrder = 12;
   return s;
