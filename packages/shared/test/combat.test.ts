@@ -382,7 +382,7 @@ describe('loja', () => {
     const { s, data } = duel();
     const b = fighter(s, 'b');
     expect(buy(s, b, 'colete', data).ok).toBe(true);
-    expect(canBuy(s, b, 'colete', data)).toEqual({ ok: false, reason: 'limite' });
+    expect(canBuy(b, 'colete', data)).toEqual({ ok: false, reason: 'limite' });
     run(s, data, 12, (t) => ({ a: inp(tap(LIGHT, 1, t), FACE_PLUS_Z), b: inp(0, FACE_MINUS_Z) }));
     const lost = DEFAULT_CONSTANTS.maxHp - b.hp;
     expect(lost).toBeGreaterThan(0);
@@ -495,7 +495,7 @@ describe('loja', () => {
 
   it('punhos e caco não são vendidos', () => {
     const { s, data } = duel({ sedes, a: { pos: { x: -20, z: 0 } } });
-    expect(canBuy(s, fighter(s, 'a'), 'caco', data)).toEqual({ ok: false, reason: 'item_inexistente' });
+    expect(canBuy(fighter(s, 'a'), 'caco', data)).toEqual({ ok: false, reason: 'item_inexistente' });
   });
 });
 

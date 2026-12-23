@@ -1,3 +1,5 @@
+import { DEFAULT_COMBAT_DATA, type FighterSnapshot, findMove, type Vec2, yawTo } from '@torcidas/shared';
+
 // Regras puras do feedback de vida e fúria (testadas sem navegador) e a opção "reduzir flashes".
 
 /** "Você está morrendo": 0 = ok, 1 = perigo, 2 = crítico. */
@@ -19,6 +21,15 @@ export function heartBpm(hp: number, max: number): number {
 /** Combo da fúria: sobe meio tom por acerto (o 1º no tom normal), até o 8º. */
 export function comboPitch(combo: number): number {
   return 2 ** ((Math.max(1, Math.min(8, combo)) - 1) / 12);
+}
+
+/** Pesado de um rival vindo em você (carregando ou no começo do golpe, perto e de frente): dá tempo de bloquear ou esquivar. */
+export function pesadoVindo(f: Pick<FighterSnapshot, 'state' | 'stateTick' | 'move' | 'pos' | 'facing'>, me: Vec2): boolean {
+  const def = findMove(DEFAULT_COMBAT_DATA, f.move);
+  if (f.state !== 'charging' && !(f.state === 'attack' && def?.kind === 'heavy' && f.stateTick <= def.startup)) return false;
+  if (Math.hypot(me.x - f.pos.x, me.z - f.pos.z) > 4) return false;
+  const a = yawTo(f.pos, me) - f.facing;
+  return Math.cos(a) > 0.5; // até 60° para cada lado
 }
 
 const FLASH_KEY = 'torcidas:menos-flash';

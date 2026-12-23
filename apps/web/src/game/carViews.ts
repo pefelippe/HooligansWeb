@@ -4,6 +4,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { type CarMotion, newCarMotion, stepCarMotion } from './carMotion';
 import { type CombatFx } from './fx';
 import { toonMaterial } from './toon';
+import { corViva } from './carrosCartoon';
 import { lateral, loadVeiculos, partesTripo, TRIPO_KINDS } from './veiculosTripo';
 import { at, car, crestMaterial, mergeMeshes, shade, std, TAILLIGHT_MAT, tube } from './scene';
 
@@ -399,36 +400,46 @@ const TANK_BELT = () =>
     [-1.2, 1.2].flatMap((x) => [box(0.44, 0.9, 4.3, x, 0.5, 0), wheel(0.45, 0.44, x, 0.5, -2.15), wheel(0.45, 0.44, x, 0.5, 2.15)]),
   )!);
 
+/** Escudo colado nos dois lados de `em`, com `tam` de escala. */
+function escudos(em: THREE.Group, team: TeamSide | undefined, y: number, z: number, tam: number): void {
+  const e = new THREE.Group();
+  crests(e, team, (lateral(em, y, z) + 0.015) / tam, y / tam, z / tam);
+  e.scale.setScalar(tam);
+  em.add(e);
+}
+
+/** Carro da torcida: as peças vêm em metros, e a vista ainda multiplica por VEHICLE_SCALE. */
+function carro(p: Record<string, THREE.Group>, team?: TeamSide): { g: THREE.Group; parts: Parts } {
+  const k = 1 / VEHICLE_SCALE;
+  const corpo = new THREE.Group().add(p.corpo!) as THREE.Group;
+  const wheels = new THREE.Group();
+  const [steer, spin]: [THREE.Object3D[], THREE.Object3D[]] = [[], []];
+  const [raio, zf, zt] = [p.roda_fe!.position.y, p.roda_fe!.position.z, p.roda_te!.position.z];
+  for (const nome of ['roda_fe', 'roda_fd', 'roda_te', 'roda_td']) {
+    const w = p[nome]!;
+    const pivot = new THREE.Group();
+    pivot.position.copy(w.position).multiplyScalar(k);
+    w.position.set(0, 0, 0);
+    w.scale.setScalar(k);
+    pivot.add(w);
+    wheels.add(pivot);
+    spin.push(w);
+    if (nome.startsWith('roda_f')) steer.push(pivot);
+  }
+  escudos(corpo, team, 0.95, 0, 0.7);
+  corpo.scale.setScalar(k); // depois do escudo, que mede a lateral em metros
+  return { g: new THREE.Group().add(corpo, wheels) as THREE.Group, parts: { steer, spin, wheels, wheelRadius: raio * k, wheelbase: (zf - zt) * k } };
+}
+
 /** Modelo do Tripo com as partes que se mexem; null enquanto (ou se) não carregou. */
 function tripoModel(kind: VehicleKind, color: string, team?: TeamSide): { g: THREE.Group; parts: Parts } | null {
   // Tanque: verde-oliva puxado para a cor da torcida, como no modelo de código.
-  const p = partesTripo(kind, kind === 'tanque' ? new THREE.Color('#4f5a2e').lerp(new THREE.Color(color), 0.15) : new THREE.Color(color));
+  const p = partesTripo(kind, kind === 'carro' ? corViva(color) : kind === 'tanque' ? new THREE.Color('#4f5a2e').lerp(new THREE.Color(color), 0.15) : new THREE.Color(color));
   if (!p?.corpo) return null;
+  if (kind === 'carro') return carro(p, team);
   const g = new THREE.Group();
   g.add(p.corpo);
-  const escudo = (em: THREE.Group, y: number, z: number, tam: number) => {
-    const e = new THREE.Group();
-    crests(e, team, (lateral(em, y, z) + 0.015) / tam, y / tam, z / tam);
-    e.scale.setScalar(tam);
-    em.add(e);
-  };
-  if (kind === 'carro') {
-    const wheels = new THREE.Group();
-    const [steer, spin]: [THREE.Object3D[], THREE.Object3D[]] = [[], []];
-    for (const k of ['roda_fe', 'roda_fd', 'roda_te', 'roda_td']) {
-      const w = p[k]!;
-      const pivot = new THREE.Group();
-      pivot.position.copy(w.position);
-      w.position.set(0, 0, 0);
-      pivot.add(w);
-      wheels.add(pivot);
-      spin.push(w);
-      if (k.startsWith('roda_f')) steer.push(pivot);
-    }
-    g.add(wheels);
-    escudo(p.corpo, 0.78, -0.1, 0.6);
-    return { g, parts: { steer, spin, wheels, wheelRadius: 0.385, wheelbase: 2.45 } };
-  }
+  const escudo = (em: THREE.Group, y: number, z: number, tam: number) => escudos(em, team, y, z, tam);
   if (kind === 'moto') {
     const [f, t, garfo] = [p.roda_f!, p.roda_t!, p.garfo!];
     const fork = forkGroup([garfo.position.x, garfo.position.y, garfo.position.z], [f.position.x, f.position.y, f.position.z]);
@@ -632,7 +643,7 @@ export class CarViews {
   }
 
   /** Fumaça, poeira, marca de pneu e faísca de cada veículo neste frame (só com `fx`). */
-  private vehicleFx(c: CarInfo, kind: VehicleKind, g: THREE.Group, dt: number): void {
+  private vehicleFx(c: CarInfo, kind: VehicleKind, dt: number): void {
     const fx = this.fx;
     let l = this.last.get(c.id);
     if (!l) this.last.set(c.id, (l = { x: c.x, z: c.z, speed: c.speed, emit: 0, kick: 0 }));
@@ -750,7 +761,7 @@ export class CarViews {
         this.scene.add(g);
       }
       g.visible = !c.dead;
-      this.vehicleFx(c, kind, g, dt);
+      this.vehicleFx(c, kind, dt);
       // Já vem interpolado entre snapshots no mesmo instante dos lutadores (net.ts, lerpCars).
       g.position.set(c.x, c.y ?? 0, c.z);
       g.rotation.y = c.yaw;

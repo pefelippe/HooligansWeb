@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addPlayer, AV_HW, AVENIDAS, CALCADA, botInput, cityBlocks, cityPlace, createBrain, createMatch, generateMap, groundHeight, inDominacao, MATCH, navClear, navWaypoint, type PlayerInput, resolveCircleCollision, RUAS_NS, stepMatch, type Vec2 } from '../src';
+import { addPlayer, AVENIDAS, CALCADA, botInput, cityBlocks, cityPlace, createBrain, createMatch, generateMap, groundHeight, inDominacao, MATCH, navClear, navWaypoint, type PlayerInput, resolveCircleCollision, RUA_HW, RUAS_NS, stepMatch, type Vec2 } from '../src';
 
 const SEEDS = [1, 42, 99991];
 
@@ -161,7 +161,7 @@ describe('ruas', () => {
         expect(map.boxes.filter((b) => hits(b, faixa)).map((b) => b.kind)).toEqual([]);
         for (const d of map.controlPoints) for (const r of d.area) expect(hits(r, faixa), d.id).toBe(false);
         expect(ruas.some((r) => hits(r, faixa))).toBe(false);
-        const pista = { x: q.x + dx * (q.hw + CALCADA + AV_HW), z: q.z + dz * (q.hd + CALCADA + AV_HW) };
+        const pista = { x: q.x + dx * (q.hw + CALCADA + RUA_HW), z: q.z + dz * (q.hd + CALCADA + RUA_HW) };
         expect(ruas.some((r) => hits(r, { ...pista, hw: 0, hd: 0 }))).toBe(true);
       }
   });

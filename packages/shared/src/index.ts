@@ -12,6 +12,7 @@ export * from './combat/economy';
 export * from './combat/sim';
 export * from './combat/shop';
 export * from './map';
+export { BANCOS_MORRO, CALCADA_MORRO, CANTEIRO, naQuadra, type Quadra, quadrasMorro } from './morroMapa';
 export * from './match';
 export * from './xp';
 export * from './bots';

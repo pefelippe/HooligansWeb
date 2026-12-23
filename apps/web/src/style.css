@@ -51,13 +51,6 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(198, 255, 
 
 .meter { position: relative; height: 10px; background: rgba(255, 255, 255, 0.08); border-radius: 3px; overflow: hidden; }
 .meter > i { display: block; height: 100%; border-radius: 3px; transition: width .12s linear; }
-.meter > em { position: absolute; top: 0; bottom: 0; width: 2px; background: rgba(255, 255, 255, 0.55); }
-.meter > span { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); font: 700 11px var(--ui); text-shadow: 0 1px 2px #000; }
-.meter.hp { height: 18px; }
-.meter.hp > i { background: var(--hp); }
-.meter.st { height: 12px; }
-.meter.st > span { font-size: 9px; letter-spacing: 0.08em; text-transform: uppercase; }
-.meter.st > i { background: var(--st); }
 
 .banner { padding: 10px 12px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--line); }
 .banner.danger { color: #ffd6da; background: rgba(255, 77, 94, 0.12); border-color: rgba(255, 77, 94, 0.35); }

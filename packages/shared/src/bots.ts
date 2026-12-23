@@ -2,7 +2,7 @@ import { attackPhase, type Fighter, isAirborne, isAlive } from './combat/fsm';
 import { dist, yawTo } from './combat/geometry';
 import { Buttons, type PlayerInput } from './combat/input';
 import { BANDAGEM, BOMBA, canBuy, CURATIVO, GAS } from './combat/shop';
-import { inSede, reserveOf } from './combat/sim';
+import { inSede, reserveOf, temArmaDoMapa } from './combat/sim';
 import type { TeamSide, Vec2 } from './combat/types';
 import { DEFAULT_COMBAT_DATA } from './combat/weapons';
 import { type ControlPointDef, findTraverse, inDominacao, inRect, type Rect, shoreFrom, waterAt } from './map';
@@ -138,7 +138,7 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
   // Compra na sede: arma quando está de punhos, depois um curativo se sobrar dinheiro.
   if (inMySede && self.weapon === 'punhos') {
     for (const w of brain.wishlist) {
-      if (canBuy(s, self, w).ok) {
+      if (canBuy(self, w).ok) {
         matchBuy(m, self.id, w);
         break;
       }
@@ -158,7 +158,9 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
   }
 
   // Modo.
-  if (self.hp < 30 && self.curativos === 0) brain.mode = 'recuar';
+  // Na invasão ninguém recua: a sede de quem ataca fica do outro lado do mapa, e a de quem defende não cura.
+  if (s.collision?.sedeAberta !== undefined) brain.mode = brain.mode === 'recuar' ? 'perseguir' : brain.mode;
+  else if (self.hp < 30 && self.curativos === 0) brain.mode = 'recuar';
   else if (brain.mode === 'recuar' && self.hp >= 85) brain.mode = 'perseguir';
 
   // Alvo: inimigo vivo mais próximo, fora da sede dele.
@@ -167,8 +169,8 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
   let target = enemies.find((f) => f.id === brain.targetId);
   if (!target || s.tick % 30 === 0) {
     target = enemies
-      // Na briga, não fica caçando quem está na própria sede; no bandeirão, a sede rival é o objetivo.
-      .filter((f) => m.mode === 'bandeirao' || inSede(s, f)?.team !== f.team)
+      // Na briga, não fica caçando quem está na própria sede; no bandeirão e na invasão, a sede rival é o objetivo.
+      .filter((f) => m.mode === 'bandeirao' || f.team === s.collision?.sedeAberta || inSede(s, f)?.team !== f.team)
       .sort((a, b) => dist(a.pos, self.pos) - dist(b.pos, self.pos))[0];
     brain.targetId = target?.id ?? null;
   }
@@ -281,10 +283,16 @@ function decide(m: MatchState, brain: BotBrain): PlayerInput {
     }
   }
 
+  // Arma melhor no chão, perto e sem rival em cima: desvia para pegar (na invasão, não).
+  if (m.armas.length && s.collision?.sedeAberta === undefined && nearestEnemyD > 4 && !temArmaDoMapa(self)) {
+    const arma = m.armas.find((a) => s.tick >= a.volta && dist(a.pos, self.pos) < 12);
+    if (arma) return { ...moveTo(arma.pos), aim: yawTo(self.pos, arma.pos), buttons: Buttons.RUN };
+  }
+
   // ------------------------------------------------------------ pontos de controle (briga)
   // Caçadores seguem caçando; o resto disputa as dominações: só para para brigar com quem encostar
-  // ou com inimigo dentro do lugar (que impede a captura).
-  if (m.mode !== 'bandeirao' && m.points.length && brain.role !== 'cacador' && brain.mode !== 'recuar') {
+  // ou com inimigo dentro do lugar (que impede a captura). No morro, com um ponto só, todos vão para ele.
+  if (m.mode !== 'bandeirao' && m.points.length && (m.morro || brain.role !== 'cacador') && brain.mode !== 'recuar') {
     const goal = pointGoal(m, self.team, mySede, brain.pointPref);
     if (goal) {
       const justHit = s.tick - self.lastCombatTick < 45;

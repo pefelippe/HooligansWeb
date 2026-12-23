@@ -1,5 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { comboPitch, heartBpm, perigo } from './feedback';
+import { comboPitch, heartBpm, perigo, pesadoVindo } from './feedback';
+
+describe('pesado vindo', () => {
+  // Rival na origem virado para +z; você 2 m à frente dele.
+  const rival = { state: 'charging' as const, stateTick: 3, move: 'taco.h', pos: { x: 0, z: 0 }, facing: 0 };
+  const eu = { x: 0, z: 2 };
+  it('avisa carregando ou no começo do golpe, perto e de frente', () => {
+    expect(pesadoVindo(rival, eu)).toBe(true);
+    expect(pesadoVindo({ ...rival, state: 'attack' }, eu)).toBe(true);
+  });
+  it('não avisa golpe leve, já solto, de costas ou longe', () => {
+    expect(pesadoVindo({ ...rival, state: 'attack', move: 'taco.l1' }, eu)).toBe(false);
+    expect(pesadoVindo({ ...rival, state: 'attack', stateTick: 40 }, eu)).toBe(false);
+    expect(pesadoVindo({ ...rival, facing: Math.PI }, eu)).toBe(false);
+    expect(pesadoVindo(rival, { x: 0, z: 6 })).toBe(false);
+  });
+});
 
 describe('perigo (você está morrendo)', () => {
   it('entra abaixo de 30% e só sai acima de 35%', () => {

@@ -1,4 +1,4 @@
-import { AVENIDAS, cityBlocks, RUAS_NS, type CharacterVisual, createFighter, DEFAULT_VISUAL, createMatch, createSim, DEFAULT_COMBAT_DATA, duplexLayout, duplexPoint, EMOTES, findMove, type TeamSide, toMatchInfo, TORCIDAS, toSnapshot } from '@torcidas/shared';
+import { AVENIDAS, cityBlocks, RUAS_NS, type CharacterVisual, createFighter, DEFAULT_VISUAL, createMatch, createSim, DEFAULT_COMBAT_DATA, DUPLEX, duplexLayout, duplexPoint, EMOTES, findMove, type TeamSide, toMatchInfo, TORCIDAS, toSnapshot } from '@torcidas/shared';
 import * as THREE from 'three';
 import { CarViews } from './carViews';
 import { CombatFx } from './fx';
@@ -7,10 +7,11 @@ import { createRenderer, NEAR } from './engine';
 import { pixelRatioFor } from './quality';
 import { aplicarHora, bakeEnvironment, followSun, SHADOW_FOOT, horaFixa, SHADOW_HELI, setShadowArea } from './sky';
 import { ControlPoints } from './points';
-import { buildScene, dropGates } from './scene';
+import { buildScene } from './scene';
 import { loadVeiculos } from './veiculosTripo';
 import { loadVrmModel, vrmAsset, VrmFighter } from './vrmFighter';
 import { outlineMaterial, toonMaterial } from './toon';
+import { ArmasChao } from './armasChao';
 import { weaponGeometry } from './weaponModels';
 import { waterTime } from './water';
 
@@ -232,14 +233,15 @@ export async function runShot(name: string, frames = 120): Promise<void> {
   shots.orlaOeste = { cam: new THREE.Vector3(map.halfW - 20, 45, map.halfD - 150), look: new THREE.Vector3(map.halfW - 120, 10, map.halfD - 30) };
   if (tr) shots.torres = { cam: new THREE.Vector3(tr.x + 30, 12, tr.z + 40), look: new THREE.Vector3(tr.x - 10, 25, tr.z) };
   // Sede por andar: fachada, depósito, recreação e a vista do mirante.
-  const sl = duplexLayout(sd.duplex!.hw * 2, sd.duplex!.hd * 2);
+  // A base do morro não tem duplex: estas câmeras só valem na cidade.
+  const lote = sd.duplex ?? { ...sd.area, hw: DUPLEX.minLen / 2, hd: DUPLEX.minDep / 2 };
+  const sl = duplexLayout(lote.hw * 2, lote.hd * 2);
   const na = (d: number, y: number, e: number) => {
-    const p = duplexPoint(sd.duplex!, sd.side, d, e);
+    const p = duplexPoint(lote, sd.side, d, e);
     return new THREE.Vector3(p.x, y, p.z);
   };
   const { galpao: sg, ec: se } = sl;
   shots.morroFora = { cam: na(sg.d0 - 24, 5, se + 14), look: na(sg.d0 + 8, 5, se) };
-  shots.morroFundo = { cam: na(sg.d0 - 8, 15, -14), look: na(sg.d0 + 16, 3, se) };
   shots.morroDeposito = { cam: na(sg.d0 + 3, 6.6, sg.e1 - 12), look: na(sg.d1 - 4, 5, se - 8) };
   shots.morroLazer = { cam: na(sg.d0 + 1, 13.5, sg.e1 - 1), look: na(sg.d1 - 8, 8.5, se - 8) };
   shots.morroMirante = { cam: na(sg.d0 + 6, 12, se - 10), look: na(sg.d1 - 4, 11, sg.e1 - 4) };
@@ -278,8 +280,8 @@ export async function runShot(name: string, frames = 120): Promise<void> {
   }
   if (dragao) shots.ruaTudo = { cam: new THREE.Vector3(0, 100, -330), look: new THREE.Vector3(0, 0, -200), heli: true };
   // Busto da sede, de perto e sem lutadores na frente.
-  const bl = duplexLayout(sd.duplex!.hw * 2, sd.duplex!.hd * 2).busto;
-  const bp = duplexPoint(sd.duplex!, sd.side, bl.d, bl.e);
+  const bl = duplexLayout(lote.hw * 2, lote.hd * 2).busto;
+  const bp = duplexPoint(lote, sd.side, bl.d, bl.e);
   shots.busto = { cam: new THREE.Vector3(bp.x - sd.side * 4, 2.3, bp.z + 1.6), look: new THREE.Vector3(bp.x, 1.5, bp.z) };
   // Golpes lado a lado no momento do impacto: jab, direto, gancho, chute, bloqueio e parado.
   shots.golpes = { cam: new THREE.Vector3(0, 1.8, -12.6), look: new THREE.Vector3(0, 1, -18) };
@@ -293,33 +295,41 @@ export async function runShot(name: string, frames = 120): Promise<void> {
   shots.muro = { cam: new THREE.Vector3(-14, 2.4, -map.halfD + 13), look: new THREE.Vector3(4, 3, -map.halfD) };
   shots.portao = { cam: new THREE.Vector3(sd.area.x - sd.side * 47, 2.6, sd.area.z), look: new THREE.Vector3(sd.area.x, 2, sd.area.z) };
   // Morro: saindo do portão da sede, os carros de perto, o Castelão pela avenida e do alto.
-  // Invasão: portão rival no chão (de fora) e a marcação dentro da sede.
+  // Invasão: a base rival aberta, de fora e de dentro.
   if (name.startsWith('morroInvasao')) {
     const r = map.sedes[1]!;
     const p = (d: number, y: number, e: number) => {
-      const q = duplexPoint(r.duplex!, r.side, d, e);
-      return new THREE.Vector3(q.x, y, q.z);
+      return new THREE.Vector3(r.area.x + r.side * (d - r.area.hw), y, r.area.z + r.side * e);
     };
-    shots.morroInvasao = { cam: p(-13, 3.2, se + 3), look: p(8, 1, se) };
-    shots.morroInvasaoDentro = { cam: p(sg.d0 - 3, 2.6, se + 2), look: p(sg.d0 + 10, 1.4, se) };
+    shots.morroInvasao = { cam: p(-13, 3.2, 3), look: p(8, 1, 0) };
+    shots.morroInvasaoDentro = { cam: p(3, 2.6, 6), look: p(16, 1.4, 0) };
     const i = map.controlPoints.findIndex((c) => c.sede === 1);
     match.morro!.active = i;
     Object.assign(match.points[i]!, { owner: 1, capTeam: 1, progress: 0.6 });
   }
-  shots.morro = { cam: new THREE.Vector3(-46, 3, 0), look: new THREE.Vector3(0, 2, 1) };
-  shots.morroCarros = { cam: new THREE.Vector3(-13, 2.2, -8), look: new THREE.Vector3(-22, 0.8, -14) };
-  shots.morroEstadio = { cam: new THREE.Vector3(-4, 2.4, 12), look: new THREE.Vector3(6, 6, 46) };
-  shots.morroAlto = { cam: new THREE.Vector3(0, 60, -62), look: new THREE.Vector3(0, 0, 8), heli: true };
+  shots.morro = { cam: new THREE.Vector3(-72, 3, -104), look: new THREE.Vector3(-20, 6, -40) };
+  shots.morroOeste = { cam: new THREE.Vector3(62, 5, -62), look: new THREE.Vector3(84, 1, -32) };
+  shots.morroGramado = { cam: new THREE.Vector3(-26, 5, -8), look: new THREE.Vector3(4, 3, 2) };
+  shots.morroRuas = { cam: new THREE.Vector3(14, 28, -102), look: new THREE.Vector3(60, 0, -58), heli: true };
+  shots.morroFora = { cam: new THREE.Vector3(20, 5, 66), look: new THREE.Vector3(-4, 8, 36), heli: true };
+  shots.morroCadeiras = { cam: new THREE.Vector3(6, 2, -14), look: new THREE.Vector3(12, 2.4, -24) };
+  shots.morroEntrada = { cam: new THREE.Vector3(-88, 2.6, -3), look: new THREE.Vector3(-110, 2.6, 1) };
+  shots.morroVagas = { cam: new THREE.Vector3(33, 4, -83), look: new THREE.Vector3(10, 3, -50) };
+  shots.morroBairro = { cam: new THREE.Vector3(60, 55, -60), look: new THREE.Vector3(150, 0, -150), heli: true };
+  shots.morroTunel = { cam: new THREE.Vector3(-3, 3, -66), look: new THREE.Vector3(0, 3, -40) };
+  shots.morroAlto = { cam: new THREE.Vector3(0, 125, -145), look: new THREE.Vector3(0, 0, -20), heli: true };
+  shots.morroCamp = { cam: new THREE.Vector3(-66, 4, 5), look: new THREE.Vector3(-100, 2, 0) };
+  shots.morroCampAlto = { cam: new THREE.Vector3(-66, 22, 28), look: new THREE.Vector3(-104, 0, 0) };
+  shots.morroCampDentro = { cam: new THREE.Vector3(-102, 2.6, -3), look: new THREE.Vector3(-72, 2, 0) };
+  shots.morroCeu = { cam: new THREE.Vector3(-20, 2, -90), look: new THREE.Vector3(-60, 24, -108) };
+  shots.morroCeuNorte = { cam: new THREE.Vector3(0, 2, -100), look: new THREE.Vector3(10, 22, -20) };
+  shots.morroBorda = { cam: new THREE.Vector3(-99, 5, 60), look: new THREE.Vector3(-60, 6, -20) };
   // Fundo da tela inicial (public/menu/fundo-<modo>.webp): a Arena, o centro e a praia, na altura de quem está na rua.
   shots.cidadeMenu = { cam: new THREE.Vector3(-13, 1.9, -24), look: new THREE.Vector3(-9, 5.2, 14) };
   shots.orlaMenu = { cam: new THREE.Vector3(-34, 2.2, map.halfD - 8), look: new THREE.Vector3(-4, 4.6, map.halfD + 1) };
   // Os lugares do mapa rápido, na altura de quem chega neles.
-  shots.morroPraca = { cam: new THREE.Vector3(-25, 4, -9), look: new THREE.Vector3(0, 2, 1) };
-  shots.morroFeirinha = { cam: new THREE.Vector3(-16, 4.5, -20), look: new THREE.Vector3(3, 1.5, -34) };
-  shots.morroBilheteria = { cam: new THREE.Vector3(-13, 4.5, 19), look: new THREE.Vector3(2, 2, 36) };
-  shots.morroTrucks = { cam: new THREE.Vector3(-40, 4, 7), look: new THREE.Vector3(-24, 1.5, 16) };
-  shots.morroLadoNorte = { cam: new THREE.Vector3(-52, 5, 25), look: new THREE.Vector3(-74, 1, 36) };
-  shots.morroLadoSul = { cam: new THREE.Vector3(-49, 5, -24), look: new THREE.Vector3(-70, 1, -33) };
+  shots.morroArma = { cam: new THREE.Vector3(-4, 2.6, 9), look: new THREE.Vector3(0, 1, 15.5) };
+  shots.morroFundo = { cam: new THREE.Vector3(-60, 8, 154), look: new THREE.Vector3(10, 3, 140) };
   shots.morroMenu = { cam: new THREE.Vector3(1, 1.9, -13), look: new THREE.Vector3(1, 5.2, 30) };
   shots.arsenal = { cam: new THREE.Vector3(0, 20.2, -14.8), look: new THREE.Vector3(0, 20.1, -18) };
   for (const n of ['movimento', 'movimento2', 'movimento3']) shots[n] = { cam: new THREE.Vector3(0, 21, -10.5), look: new THREE.Vector3(0, 21, -18) };
@@ -416,6 +426,7 @@ export async function runShot(name: string, frames = 120): Promise<void> {
         scene.add(v.object);
       }
   }
+  if (name.startsWith('morro')) new ArmasChao(scene).update(match.armas.map((a) => ({ arma: a.arma, ...a.pos })), 600);
   // `arsenal`: todas as armas soltas, de perto.
   if (name === 'arsenal')
     for (const [i, id] of [...Object.keys(DEFAULT_COMBAT_DATA.weapons).filter((w) => w !== 'punhos'), 'bomba', 'gas', 'curativo'].entries()) {
@@ -473,7 +484,6 @@ export async function runShot(name: string, frames = 120): Promise<void> {
       v.update(snaps[i]!, camera, dt);
     }
     cars.update(info.cars, dt);
-    if (name.startsWith('morroInvasao')) dropGates(scene, 1, 1);
     points.update(info.points, performance.now(), camera.position);
     waterTime.value = 12;
     renderer.render(scene, camera);

@@ -5,7 +5,6 @@ import {
   type Hitbox,
   hasArmor,
   isInvulnerable,
-  moveTotalFrames,
   type SimState,
 } from '@torcidas/shared';
 import * as THREE from 'three';
@@ -179,11 +178,4 @@ export function updateFighterView(v: FighterView, f: Fighter, s: SimState, data:
   } else {
     v.hitbox.visible = false;
   }
-}
-
-export function frameInfo(f: Fighter): { label: string; total: number; frame: number } | null {
-  if (f.state === 'attack' && f.move) {
-    return { label: f.move.def.id, total: moveTotalFrames(f.move.def), frame: f.stateTick };
-  }
-  return null;
 }

@@ -1,4 +1,4 @@
-import { type TeamSide, type Torcida, torcidaOfTeam } from '@torcidas/shared';
+import { type Torcida } from '@torcidas/shared';
 import { type ReactNode, useId } from 'react';
 
 // Peças visuais reutilizadas pela home e pelo HUD.
@@ -58,8 +58,6 @@ export function Badge({ torcida, size = 44 }: { torcida: Torcida; size?: number 
   );
 }
 
-export const Crest = Badge;
-
 export const initialsOf = (t: Torcida) => INITIALS[t.id] ?? t.nome.slice(0, 2);
 
 /** Cor clara da torcida para luzes e faixas (o preto da Cearalove sumiria no fundo escuro). */
@@ -78,20 +76,12 @@ function luma(hex: string): number {
   return (0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255;
 }
 
-export function teamOf(team: TeamSide): Torcida {
-  return torcidaOfTeam(team);
-}
-
-/** Barra com valor e rótulo. */
-export function Meter({ value, max, kind, label, marks = [] }: { value: number; max: number; kind: string; label?: ReactNode; marks?: number[] }) {
+/** Barra com valor. */
+export function Meter({ value, max, kind }: { value: number; max: number; kind: string }) {
   const pct = Math.max(0, Math.min(100, (value / max) * 100));
   return (
     <div className={`meter ${kind}`}>
       <i style={{ width: `${pct}%` }} />
-      {marks.map((m) => (
-        <em key={m} style={{ left: `${(m / max) * 100}%` }} />
-      ))}
-      {label !== undefined && <span>{label}</span>}
     </div>
   );
 }

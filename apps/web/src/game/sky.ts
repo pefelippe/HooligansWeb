@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
+import { addCeu, type Ceu } from './ceu';
 import { waterLight } from './water';
 
 // Céu e hora do dia: um ciclo completo a cada CICLO_S, pelo relógio do servidor (todos na partida veem a mesma hora).
@@ -150,6 +151,7 @@ export interface SkyRig {
   sun: THREE.DirectionalLight;
   hemi: THREE.HemisphereLight;
   sky: Sky;
+  ceu: Ceu;
   /** Janelas e letreiros (emissive segue `windowGlow`). */
   janelas: THREE.MeshToonMaterial[];
   /** Luz dos postes: intensidade de noite. */
@@ -179,10 +181,11 @@ export function buildSky(scene: THREE.Scene): SkyRig {
     uBrilho: { value: hora.brilho },
     uNuvem: { value: hora.nuvem },
     uNoite: { value: 0 },
+    uSol: { value: 1 },
     uLuz: { value: new THREE.Vector3(0, 1, 0) },
   });
   sky.material.fragmentShader = sky.material.fragmentShader
-    .replace('uniform float showSunDisc;', 'uniform float showSunDisc;\nuniform vec3 uZenite, uHorizonte, uBrilho, uNuvem, uLuz;\nuniform float uNoite;')
+    .replace('uniform float showSunDisc;', 'uniform float showSunDisc;\nuniform vec3 uZenite, uHorizonte, uBrilho, uNuvem, uLuz;\nuniform float uNoite, uSol;')
     .replace(
       '// Clouds',
       `float up = clamp( direction.y, 0.0, 1.0 );
@@ -193,11 +196,15 @@ export function buildSky(scene: THREE.Scene): SkyRig {
       h += dot( h, h.yzx + 33.33 );
       float estrela = step( 0.996, fract( ( h.x + h.y ) * h.z ) ) * smoothstep( 0.45, 0.1, length( fract( grade ) - 0.5 ) );
       texColor += estrela * uNoite * smoothstep( 0.03, 0.3, up ) * vec3( 0.7, 0.8, 1.0 );
-      texColor += uBrilho * ( 0.35 * pow( luz, 24.0 ) + 1.6 * smoothstep( 0.9975, 0.9985, luz ) );`,
+      // Sol: disco quase branco, coroa e o clarão em volta. A lua é um modelo (ceu.ts): aqui fica só o halo dela.
+      texColor += uBrilho * ( 0.35 * pow( luz, 24.0 ) + 0.5 * pow( luz, 400.0 ) );
+      texColor += uSol * step( 0.001, uBrilho.r ) * mix( uBrilho, vec3( 1.0 ), 0.6 ) * 3.0 * smoothstep( 0.9982, 0.9988, luz );`,
     )
     .replace('cloudColor *= max( dayFactor, 0.03 );', 'cloudColor *= max( dayFactor, 0.03 ) * uNuvem;');
   scene.add(sky);
-  return { hora, sun, hemi, sky, janelas: [], postes: [], brilhos: [] };
+  // Com as nuvens de modelo, as do shader viram só um véu alto.
+  sky.material.uniforms.cloudCoverage!.value = 0.2;
+  return { hora, sun, hemi, sky, ceu: addCeu(scene, sky.material.uniforms), janelas: [], postes: [], brilhos: [] };
 }
 
 /** Põe a cena na hora `t` (0..1). Barato: roda a cada frame. */
@@ -220,7 +227,13 @@ export function aplicarHora(rig: SkyRig, scene: THREE.Scene, renderer: THREE.Web
   scene.environmentIntensity = h.envIntensity;
   const u = rig.sky.material.uniforms;
   u.uNoite!.value = h.noite;
-  skyDirection(h.disco, astro.azimuth, u.uLuz!.value as THREE.Vector3);
+  const luz = skyDirection(h.disco, astro.azimuth, u.uLuz!.value as THREE.Vector3);
+  u.uSol!.value = astro === SOL ? 1 : 0;
+  const { nuvens, lua, luaMat } = rig.ceu;
+  nuvens.rotation.y = t * 0.8; // vento: `t` cresce sem voltar a zero, então não há salto na virada do dia
+  lua.position.copy(luz).multiplyScalar(3500);
+  luaMat.opacity = astro === LUAR ? THREE.MathUtils.clamp((h.noite - 0.7) / 0.3, 0, 1) : 0;
+  lua.visible = luaMat.opacity > 0;
   waterLight.value.setRGB(1 - 0.84 * h.noite, 1 - 0.8 * h.noite, 1 - 0.68 * h.noite);
   for (const m of rig.janelas) m.emissiveIntensity = h.windowGlow;
   for (const p of rig.postes) p.luz.intensity = p.max * h.noite;

@@ -1,15 +1,17 @@
-import { barracaPecas, type Box, type Circle, BUSTO, DRAGAO, GRAMADO, TUNEL, PILAR_SHOPPING_Z, PILARES_SHOPPING, type Decor, DUPLEX, duplexLayout, duplexPoint, GALPAO, type GameMap, type GroundKind, nextRandom, type SedeDef, type TeamSide, TORCIDAS } from '@torcidas/shared';
+import { BANCOS_MORRO, CALCADA_MORRO, CANTEIRO, naQuadra, quadrasMorro, barracaPecas, type Box, type Circle, BUSTO, DRAGAO, TUNEL, PILAR_SHOPPING_Z, PILARES_SHOPPING, type Decor, DUPLEX, duplexLayout, duplexPoint, GALPAO, type GameMap, type GroundKind, nextRandom, type SedeDef, type TeamSide, TORCIDAS } from '@torcidas/shared';
 import * as THREE from 'three';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { initialsOf, inkOn } from '../ui/kit';
 import { buildSky, type SkyRig } from './sky';
+import { addCadeiras, beira, cortadas, corteTunel, degraus, fileiras, PE, topo } from './arquibancada';
+import { BASE_ESTADIO, fachadaAberta, trechosDe } from './fachada';
 import { casaKit, predioKit } from './facades';
 import { muralSede, muroSede, telaMural } from './sedeMural';
 import { barracaComida, bilheteria, canteiro, container, foodtruck, paredao } from './ruaPecas';
 import { leafMaterial } from './vegetation';
-import { addEstacionados } from './veiculosTripo';
+import { addEstacionados } from './carrosCartoon';
 import { toonifyScene } from './toon';
 import { lagoaMaterial, seaMaterial } from './water';
 
@@ -34,76 +36,77 @@ export function buildScene(map: GameMap, myTeam?: number): { scene: THREE.Scene;
     world.add(borderWalls(map));
   } else {
     if (map.size === 'morro') {
-      world.add(borderWalls(map));
-      poleWires(world, map.circles.filter((c) => c.kind === 'poste'));
+      world.add(gradeDoEstacionamento(map), entorno(map), ...onibusNaRua(map).map(onibusNome));
+      patioPintado(world, map);
       const pisos = map.ground!.filter((r) => r.kind !== 'asfalto');
       const niveis = groundLevels(pisos);
       pisos.forEach((r, i) => floorPlane(world)(r.x, r.z, r.hw, r.hd, (niveis[i]! + 1) * LAYER, floorMat(r.kind)));
     }
     /** Comprimento da avenida: de um portão de sede ao outro. */
-    const avenida = map.size === 'morro' ? (map.halfW - 1 - DUPLEX.minLen) * 2 : map.halfW * 2 - 56;
-    /** Trechos da avenida em x: no morro ela para na calçada da praça. */
-    const trechos: [number, number][] = map.size === 'morro' ? [[-avenida / 2, -15.5], [15.5, avenida / 2]] : [[-avenida / 2, avenida / 2]];
-    // Asfalto.
+    const avenida = map.halfW * 2 - 56;
+    // Asfalto: até passar do Castelão e da borda.
+    const fundo = map.size === 'morro' ? map.halfD + 130 : STADIUM.z + STADIUM.rz + 10;
+    const largura = map.size === 'morro' ? fundo * 2 : map.halfW * 2 + 40;
     const asphalt = new THREE.Mesh(
-      // Vai até o Castelão, que fica atrás da grade norte.
-      new THREE.PlaneGeometry(map.halfW * 2 + 40, (STADIUM.z + STADIUM.rz + 10) * 2),
-      new THREE.MeshStandardMaterial({ color: 0xffffff, map: asphaltTexture(map.halfW * 2 + 40, (STADIUM.z + STADIUM.rz + 10) * 2), roughness: 0.95 }),
+      new THREE.PlaneGeometry(largura, fundo * 2),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, map: asphaltTexture(largura, fundo * 2), roughness: 0.95 }),
     );
     asphalt.rotation.x = -Math.PI / 2;
     asphalt.receiveShadow = true;
     world.add(asphalt);
 
-    // Faixas das vagas (linhas brancas) e faixa amarela do corredor.
+    // Faixas das vagas (linhas brancas; no morro, vagasPintadas) e faixa amarela do corredor.
     const lineMat = new THREE.MeshBasicMaterial({ color: 0xd9d9d9 });
     const lineGeo = new THREE.PlaneGeometry(0.1, 4.8);
     const lines = new THREE.InstancedMesh(lineGeo, lineMat, map.spots.length + 64);
     const rot = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
     let n = 0;
-    for (const s of map.spots) {
+    for (const s of map.size === 'morro' ? [] : map.spots) {
       m4.compose(new THREE.Vector3(s.x - 1.35, 2 * LAYER, s.z), rot, new THREE.Vector3(1, 1, 1));
       lines.setMatrixAt(n++, m4);
     }
     lines.count = n;
     world.add(lines);
     const laneMat = new THREE.MeshBasicMaterial({ color: 0xe0b23a });
-    for (const [a, b] of trechos)
-      for (const z of [-3.5, 3.5]) {
-        const l = new THREE.Mesh(new THREE.PlaneGeometry(b - a, 0.15), laneMat);
-        l.rotation.x = -Math.PI / 2;
-        l.position.set((a + b) / 2, 2 * LAYER, z);
-        world.add(l);
-      }
+    if (map.size !== 'morro') for (const z of [-3.5, 3.5]) {
+      const l = new THREE.Mesh(new THREE.PlaneGeometry(avenida, 0.15), laneMat);
+      l.rotation.x = -Math.PI / 2;
+      l.position.set(0, 2 * LAYER, z);
+      world.add(l);
+    }
 
-    // Esplanada do Castelão (concreto mais claro) e canteiros de grama da avenida.
+    // Esplanada do Castelão (concreto mais claro) e canteiros de grama da avenida. O morro é só estacionamento.
     const espW = 30;
     const esplanada = new THREE.Mesh(new THREE.PlaneGeometry(espW, STADIUM.z - 8.5), std(0x55585e, 0.95, 0));
     esplanada.rotation.x = -Math.PI / 2;
     esplanada.position.set(STADIUM.x, LAYER, (STADIUM.z + 8.5) / 2);
     esplanada.receiveShadow = true;
     if (map.size !== 'morro') world.add(esplanada);
-    for (const [a, b] of trechos) for (const z of [-5, 5]) {
-      const meio = (a + b) / 2;
-      const grass = new THREE.Mesh(new THREE.PlaneGeometry(b - a, 1.8), std(0x4c8a38, 1, 0));
+    if (map.size !== 'morro') for (const z of [-5, 5]) {
+      const grass = new THREE.Mesh(new THREE.PlaneGeometry(avenida, 1.8), std(0x4c8a38, 1, 0));
       grass.rotation.x = -Math.PI / 2;
-      grass.position.set(meio, 2 * LAYER, z);
+      grass.position.set(0, 2 * LAYER, z);
       grass.receiveShadow = true;
       world.add(grass);
       for (const s of [-0.95, 0.95]) {
-        const guia = new THREE.Mesh(new THREE.BoxGeometry(b - a, 0.14, 0.16), std(0xd9d2c4, 0.9, 0));
-        guia.position.set(meio, 0.07, z + s);
+        const guia = new THREE.Mesh(new THREE.BoxGeometry(avenida, 0.14, 0.16), std(0xd9d2c4, 0.9, 0));
+        guia.position.set(0, 0.07, z + s);
         guia.receiveShadow = true;
         world.add(guia);
       }
     }
   }
-  world.add(castelao(STADIUM, [map.sedes[0]!.team, map.sedes[1]!.team], map.size === 'cidade'));
+  world.add(castelao(STADIUM, [map.sedes[0]!.team, map.sedes[1]!.team], map.size === 'cidade' || map.size === 'morro'));
 
   // Sedes: piso do galpão tingido com as cores da torcida e faixa na borda.
   map.sedes.forEach((sd) => {
     const team = sd.team; // o índice não é o time no morro (2×3)
     const t = TORCIDAS[team];
     if (!t) return;
+    if (sd.patio) {
+      world.add(baseDecor(sd));
+      return;
+    }
     if (sd.duplex) {
       world.add(duplexDecor(sd, team as TeamSide, team === myTeam));
       return;
@@ -135,10 +138,10 @@ export function buildScene(map: GameMap, myTeam?: number): { scene: THREE.Scene;
     // Portão de membros: desenhado com a sede (aberto ou fechado para quem olha).
     if (box.hidden || box.kind === 'portao') continue;
     // Morro: o muro da borda (borderWalls) já cobre estes limites; desenhar os dois no mesmo plano pisca.
-    if (map.size === 'morro' && (Math.abs(box.x) > map.halfW || box.z < -map.halfD)) continue;
+    if (map.size === 'morro' && (Math.abs(box.x) > map.halfW || Math.abs(box.z) > map.halfD)) continue;
     // Pedalinho e cruz da lagoa: modelos do Tripo (addLagoa). A jangada da praia continua em caixa.
     if (naLagoa(map, box)) continue;
-    if (box.modelo && box.kind === 'carro') continue; // carro estacionado da cidade: modelo do Tripo (addEstacionados)
+    if (box.modelo && box.kind === 'carro') continue; // carro estacionado da cidade: addEstacionados
     const g = new THREE.Group();
     // Peça do andar de cima (laje, parede, guarda-corpo): sobe para a base e desenha só a altura dela.
     const y0 = box.y0 ?? 0;
@@ -155,7 +158,7 @@ export function buildScene(map: GameMap, myTeam?: number): { scene: THREE.Scene;
         g.add(b.hw < 1.5 ? bancoPraca(b) : marco(b));
         break;
       case 'onibus':
-        g.add(bus(b.hw, b.hd, b.h, b.color));
+        g.add(bus(b));
         break;
       case 'quiosque':
         g.add(barracaComida(b));
@@ -270,20 +273,28 @@ export function buildScene(map: GameMap, myTeam?: number): { scene: THREE.Scene;
     rig.brilhos.push({ obj: flare, mat: flareMat, max: 1 });
   }
 
-  // Os portões do morro caem na invasão (dropGates): ficam fora da fusão.
-  const portoes = map.size === 'morro' ? world.getObjectsByProperty('name', 'portao-sede') : [];
-  for (const p of portoes) scene.attach(p);
   mergeStatic(world, scene);
   addBusto(scene, map);
   addMoveisTripo(scene, map);
   addLagoa(scene, map);
   const dragao = map.boxes.find((b) => b.marco === 'dragao');
   if (dragao) addModelo(scene, 'dragao', [{ x: dragao.x - DRAGAO.x, y: groundTop, z: dragao.z - DRAGAO.z, rot: Math.PI / 2 }], (size) => DRAGAO.lado / size.x);
-  addEstacionados(scene, map.boxes);
+  addEstacionados(scene, map.size === 'morro' ? [...map.boxes, ...onibusNaRua(map)] : map.boxes);
   // Espigões: modelo do Tripo esticado até o decor.
   addModelo(scene, 'espigao', espigoes(map).map((d) => ({ x: d.x, y: -0.9, z: d.z, rot: Math.PI / 2, tam: new THREE.Vector3(d.d, d.h + 0.9, d.w) })) /* o modelo é comprido em x */, () => 1, 2.2);
   luzesSemaforo(scene, map.circles);
-  addArvores(scene, map);
+  addArvores(scene, map.size === 'morro' ? { ...map, decor: arvoresDaRua(map) } : map);
+  if (map.size === 'morro' || map.size === 'cidade') {
+    addCadeiras(scene, STADIUM, [map.sedes[0]!.team, map.sedes[1]!.team]);
+    // Refletores do Tripo em volta do vão, virados para o campo.
+    const REF = 20;
+    addModelo(scene, 'refletor', Array.from({ length: REF }, (_, i) => {
+      const a = ((i + 0.5) / REF) * Math.PI * 2;
+      const [x, z] = [Math.sin(a) * STADIUM.rx * (beira(STADIUM) + 0.05), Math.cos(a) * STADIUM.rz * (beira(STADIUM) + 0.05)];
+      return { x: STADIUM.x + x, y: STADIUM.h + 0.7, z: STADIUM.z + z, rot: Math.atan2(-x, -z) + REFLETOR_GIRO };
+    }), (size) => 4.2 / Math.max(size.x, size.z), 1.5);
+  }
+  if (map.size === 'morro') addModelo(scene, 'banco-reservas', BANCOS_MORRO.map((b) => ({ x: b.x, y: 0, z: b.z, rot: (b.z < 0 ? 0 : Math.PI) + BANCO_GIRO })), (size) => 7.4 / Math.max(size.x, size.z));
   toonifyScene(scene);
   // O que muda com a hora: janelas, letreiros e a luz dos postes.
   scene.traverse((o) => {
@@ -365,11 +376,136 @@ function cityGround(world: THREE.Group, map: GameMap): void {
   curbs(world, roads);
   roadMarkings(world, roads);
   drains(world, roads);
-  // Vagas pintadas dos estacionamentos: uma linha de cada lado de cada vaga.
-  const lados = new Map(map.spots.flatMap((s) => [-1.6, 1.6].map((dx): [string, [number, number, number, number]] => [`${(s.x + dx).toFixed(1)}|${s.z}`, [s.x + dx, s.z, 0.12, 6]])));
-  flatInstances(world, [...lados.values()], std(0xe4e2da, 0.8, 0), groundTop);
+  vagasPintadas(world, map.spots, groundTop);
   poleWires(world, map.circles.filter((c) => c.kind === 'poste'));
 }
+
+/** Vagas pintadas dos estacionamentos: uma linha de cada lado de cada vaga. */
+function vagasPintadas(world: THREE.Group, spots: GameMap['spots'], y: number): void {
+  const lados = new Map(spots.flatMap((s) => [-1.6, 1.6].map((dx): [string, [number, number, number, number]] => [`${(s.x + dx).toFixed(1)}|${s.z}`, [s.x + dx, s.z, 0.12, 6]])));
+  flatInstances(world, [...lados.values()], std(0xe4e2da, 0.8, 0), y);
+}
+/**
+ * Estacionamento do morro: corredores de asfalto, vagas de concreto claro, calçada com meio-fio no meio de
+ * cada quadra, em volta do estádio e junto da grade, e canteiro nas pontas.
+ * O meio-fio é a única parte alta: ninguém afunda o pé na calçada.
+ */
+function patioPintado(world: THREE.Group, map: GameMap): void {
+  type Ret = [number, number, number, number];
+  const S = map.stadium;
+  const quadras = quadrasMorro(S);
+  const piso = floorPlane(world);
+  const vaga = floorMat('concreto').clone(); // concreto claro e quente, como o do Castelão
+  (vaga as THREE.MeshStandardMaterial).color.setRGB(1.5, 1.4, 1.22);
+  const [calcada, grama] = [floorMat('calcada'), floorMat('grama')];
+  const [Y, TINTA] = [2 * LAYER, 4 * LAYER];
+  const M = 7; // meia-largura da quadra: calçada e uma vaga de cada lado
+  const brancas: Ret[] = [];
+  const guias: Ret[] = [];
+  const linhas: Ret[] = [];
+  const setas: { x: number; z: number; rot: number }[] = [];
+  for (const q of quadras) {
+    /** Retângulo da quadra (comprimento × largura) no mapa. */
+    const ret = (u: number, v: number, lu: number, lv: number): Ret => {
+      const { x, z } = naQuadra(q.lado, u, v);
+      return q.lado ? [x, z, lv, lu] : [x, z, lu, lv];
+    };
+    const chao = (u: number, v: number, lu: number, lv: number, mat: THREE.Material) => {
+      const [x, z, w, d] = ret(u, v, lu, lv);
+      piso(x, z, w / 2, d / 2, Y, mat);
+    };
+    const [cu, lu] = [(q.u0 + q.u1) / 2, q.u1 - q.u0];
+    const [a, b] = [q.u0 - CANTEIRO, q.u1 + CANTEIRO];
+    chao(cu, q.v, b - a, CALCADA_MORRO * 2, calcada);
+    for (const s of [-1, 1]) {
+      const meio = q.v + (s * (CALCADA_MORRO + M)) / 2;
+      const lv = M - CALCADA_MORRO;
+      chao(cu, meio, lu, lv, vaga);
+      for (let i = 0; i <= q.vagas; i++) linhas.push(ret(q.u0 + (i * lu) / q.vagas, meio, 0.12, lv));
+      guias.push(ret(cu, q.v + s * CALCADA_MORRO, lu, 0.18));
+      for (const [u, fora] of [[q.u0 - CANTEIRO / 2, a], [q.u1 + CANTEIRO / 2, b]] as const) {
+        chao(u, meio, CANTEIRO, lv, grama);
+        guias.push(ret(fora, meio, 0.18, lv), ret(2 * u - fora, meio, 0.18, lv), ret(u, q.v + s * M, CANTEIRO + 0.18, 0.18), ret(u, q.v + s * CALCADA_MORRO, CANTEIRO, 0.18));
+      }
+    }
+    // Corredor ao lado: uma mão só, com uma seta a cada 25 m.
+    const v = q.v + Math.sign(q.v) * 10;
+    const volta = (Math.floor(Math.abs(q.v) / 20) % 2 ? 1 : -1) * Math.sign(q.v) < 0;
+    for (let u = a + 12; u < b; u += 25) setas.push({ ...naQuadra(q.lado, u, v), rot: (volta ? Math.PI : 0) + (q.lado ? -Math.PI / 2 : 0) });
+  }
+  flatInstances(world, linhas, std(0xe4e2da, 0.8, 0), TINTA);
+
+  // Calçada em volta do estádio, com meio-fio.
+  const anel = (r0: number, y0: number, r1: number, y1: number, mat: THREE.Material) => {
+    const geo = new THREE.LatheGeometry([new THREE.Vector2(r0, y0), new THREE.Vector2(r1, y1)], 96);
+    // Lathe escala pelo raio; aqui a largura é em metros nos dois eixos do oval.
+    const p = geo.attributes.position as THREE.BufferAttribute;
+    const uv = geo.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < p.count; i++) {
+      const r = Math.hypot(p.getX(i), p.getZ(i));
+      const [c, s] = [p.getX(i) / r, p.getZ(i) / r];
+      p.setX(i, c * (S.rx + r));
+      p.setZ(i, s * (S.rz + r));
+      uv.setXY(i, p.getX(i) / 4, p.getZ(i) / 4);
+    }
+    geo.computeVertexNormals();
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(S.x, 0, S.z);
+    m.receiveShadow = true;
+    world.add(m);
+  };
+  const guia = std(0xd8d4c8, 0.9, 0);
+  const LARGURA = 12; // o resto dos 25 m sem carro é a via de contorno
+  const doisLados = (calcada as THREE.MeshStandardMaterial).clone();
+  doisLados.side = THREE.DoubleSide;
+  const guiaDupla = guia.clone();
+  guiaDupla.side = THREE.DoubleSide;
+  anel(0.6, Y, LARGURA, Y, doisLados);
+  anel(LARGURA, 0.14, LARGURA + 0.2, 0.14, guiaDupla);
+  anel(LARGURA + 0.2, 0.14, LARGURA + 0.2, 0, guiaDupla);
+
+  // Via de contorno: tracejado em volta.
+  const contorno: { x: number; z: number; rot: number }[] = [];
+  for (let i = 0; i < 96; i++) {
+    const a = ((i + 0.5) / 96) * Math.PI * 2;
+    const [x, z] = [Math.cos(a) * (S.rx + 19), Math.sin(a) * (S.rz + 19)];
+    if (Math.min(Math.abs(x), Math.abs(z)) > 3) contorno.push({ x: S.x + x, z: S.z + z, rot: Math.atan2(-Math.cos(a) * (S.rz + 19), -Math.sin(a) * (S.rx + 19)) });
+  }
+
+  // Calçada junto da grade, com faixa de pedestre em cada entrada.
+  const R = map.halfW;
+  for (let lado = 0; lado < 4; lado++)
+    for (let u = -R + 1; u < R; u += 3) {
+      const m = u + 1.5;
+      const s = lado < 2 ? -1 : 1;
+      const emX = lado % 2 === 0;
+      if (!emX && Math.abs(m) < ENTRADA) continue; // entradas só a leste e a oeste
+
+      const [x, z] = emX ? [m, s * (R - 1)] : [s * (R - 1), m];
+      piso(x, z, emX ? 1.5 : 1, emX ? 1 : 1.5, Y, calcada);
+      guias.push(emX ? [x, s * (R - 2), 3, 0.18] : [s * (R - 2), z, 0.18, 3]);
+    }
+  for (const s of [-1, 1]) for (let u = -ENTRADA + 1; u < ENTRADA - 0.6; u += 0.95) brancas.push([s * (R - 1.4), u, 2, 0.5]);
+
+  const m = new THREE.Matrix4();
+  const blocos = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.14, 1), guia, guias.length);
+  guias.forEach(([x, z, w, d], i) => blocos.setMatrixAt(i, m.makeScale(w, 1, d).setPosition(x, 0.07, z)));
+  blocos.receiveShadow = true;
+  world.add(blocos);
+  const tinta = std(0xf4f4ee, 0.8, 0);
+  flatInstances(world, brancas, tinta, TINTA);
+  const faixas = new THREE.InstancedMesh(new THREE.PlaneGeometry(2.4, 0.14).rotateX(-Math.PI / 2), std(0xe8b923, 0.8, 0), contorno.length);
+  contorno.forEach(({ x, z, rot }, i) => faixas.setMatrixAt(i, m.makeRotationY(rot).setPosition(x, TINTA, z)));
+  world.add(faixas);
+  /** Desenho no chão virado para a mão do corredor. */
+  const pintura = (geo: THREE.BufferGeometry, mat: THREE.Material, onde: typeof setas) => {
+    const inst = new THREE.InstancedMesh(geo, mat, onde.length);
+    onde.forEach(({ x, z, rot }, i) => inst.setMatrixAt(i, m.makeRotationY(rot).setPosition(x, TINTA, z)));
+    world.add(inst);
+  };
+  pintura(new THREE.ShapeGeometry(new THREE.Shape([[-1.6, -0.14], [0.5, -0.14], [0.5, -0.5], [1.6, 0], [0.5, 0.5], [0.5, 0.14], [-1.6, 0.14]].map(([x, y]) => new THREE.Vector2(x, y)))).rotateX(-Math.PI / 2), tinta, setas);
+}
+
 let calcadaMat: THREE.MeshStandardMaterial | null = null;
 /** Praça: a mesma pedra da calçada, em tom de areia. */
 let pracaMat: THREE.MeshStandardMaterial | null = null;
@@ -926,19 +1062,92 @@ function fence(color: string) {
   return m;
 }
 
-function bus(hw: number, hd: number, h: number, color: string): THREE.Group {
+/** Ônibus: carroceria com rodas; o de torcida leva a pintura e o nome dela na lateral. */
+function bus(b: Pick<Box, 'hw' | 'hd' | 'h' | 'color' | 'team'>): THREE.Group {
   const g = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.BoxGeometry(hw * 2, h - 0.4, hd * 2), std(color, 0.4, 0.3));
-  body.position.y = h / 2 + 0.2;
-  body.castShadow = true;
-  body.receiveShadow = true;
-  g.add(body);
-  const windows = new THREE.Mesh(new THREE.BoxGeometry(hw * 2 + 0.02, 0.8, hd * 1.8), std(0x10161f, 0.1, 0.7));
-  windows.position.y = h - 0.9;
-  g.add(windows);
-  return g;
+  const [w, l] = [Math.min(b.hw, b.hd) * 2, Math.max(b.hw, b.hd) * 2];
+  const t = b.team === undefined ? undefined : TORCIDAS[b.team];
+  const c1 = t?.cores[1] ?? '#e8e8e8';
+  const peca = (pw: number, h: number, d: number, mat: THREE.Material, x: number, y: number, z: number) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(pw, h, d), mat);
+    m.position.set(x, y, z);
+    m.castShadow = m.receiveShadow = true;
+    g.add(m);
+  };
+  const vidro = std(0x10161f, 0.1, 0.7);
+  peca(w, b.h - 0.45, l, std(b.color, 0.4, 0.3), 0, (b.h + 0.45) / 2, 0);
+  peca(w * 0.8, 0.22, l * 0.3, std(0xd8dce2, 0.6, 0.2), 0, b.h + 0.1, -l * 0.15); // ar-condicionado
+  peca(w * 0.9, 1.25, 0.06, vidro, 0, b.h - 1.05, l / 2 + 0.02);
+  peca(w * 0.8, 0.7, 0.06, vidro, 0, b.h - 0.8, -l / 2 - 0.02);
+  for (const s of [-1, 1]) {
+    peca(0.4, 0.22, 0.06, HEADLIGHT_MAT, s * w * 0.34, 0.95, l / 2 + 0.03);
+    peca(0.25, 0.4, 0.06, TAILLIGHT_MAT, s * w * 0.4, 1.1, -l / 2 - 0.03);
+    for (const z of [l * 0.32, -l * 0.27]) {
+      const roda = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 0.3, 14).rotateZ(Math.PI / 2), std(0x17191e, 0.9));
+      roda.position.set(s * (w / 2 - 0.1), 0.5, z);
+      g.add(roda);
+    }
+    const lado = textPlane(l - 0.1, b.h - 0.55, [1024, 270], (c, W, H) => {
+      c.fillStyle = b.color;
+      c.fillRect(0, 0, W, H);
+      c.fillStyle = c1;
+      for (const x of [0.04, 0.12, 0.88]) {
+        c.beginPath();
+        c.moveTo(W * x + 70, 0);
+        c.lineTo(W * x + 120, 0);
+        c.lineTo(W * x, H);
+        c.lineTo(W * x - 50, H);
+        c.fill();
+      }
+      c.fillRect(0, H - 22, W, 10);
+      c.fillStyle = '#10161f';
+      for (let i = 0; i < 8; i++) c.fillRect(24 + i * 123, 26, 114, 84);
+      c.fillStyle = '#ffffff';
+      c.strokeStyle = '#141821';
+      c.lineWidth = 10;
+      c.font = FONT(86);
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.strokeText(t?.nome.toUpperCase() ?? '', W / 2, 180, W * 0.7);
+      c.fillText(t?.nome.toUpperCase() ?? '', W / 2, 180, W * 0.7);
+    });
+    lado.position.set(s * (w / 2 + 0.02), (b.h + 0.45) / 2, 0);
+    lado.rotation.y = s * (Math.PI / 2);
+    g.add(lado);
+  }
+  if (b.hw <= b.hd) return g;
+  g.rotation.y = Math.PI / 2;
+  return new THREE.Group().add(g) as THREE.Group;
 }
 
+/** Ônibus das torcidas na rua, encostados na entrada de cada uma, com a porta para o estádio: acabaram de chegar. */
+function onibusNaRua(map: GameMap): Box[] {
+  return map.sedes.flatMap((sd) => [-13, 0, 13].map((z): Box => ({ x: sd.side * (map.halfW + 6.2), z, hw: 1.3, hd: 5.4, h: 3.5, kind: 'onibus', modelo: 'onibus', team: sd.team, color: TORCIDAS[sd.team].cores[0] })));
+}
+
+/** Nome da torcida nas laterais do ônibus (a malha entra em addEstacionados). */
+function onibusNome(b: Box): THREE.Group {
+  const g = new THREE.Group();
+  const t = TORCIDAS[b.team ?? 0]!;
+  for (const s of [-1, 1]) {
+    const lado = textPlane(5.2, 1, [832, 160], (c, W, H) => {
+      c.clearRect(0, 0, W, H);
+      c.fillStyle = '#ffffff';
+      c.strokeStyle = t.cores[0] === '#111111' ? '#000000' : t.cores[1];
+      c.lineWidth = 16;
+      c.lineJoin = 'round';
+      c.font = FONT(128);
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.strokeText(t.nome.toUpperCase(), W / 2, H / 2 + 6, W - 30);
+      c.fillText(t.nome.toUpperCase(), W / 2, H / 2 + 6, W - 30);
+    }, true);
+    lado.position.set(b.x + s * (b.hw + 0.04), 1.45, b.z + Math.sign(b.x) * -0.9);
+    lado.rotation.y = s * (Math.PI / 2);
+    g.add(lado);
+  }
+  return g;
+}
 
 /** Arquibancada cheia: pontinhos nas cores das duas torcidas, uma metade para cada, com corredores. */
 function torcidaTexture(teams: readonly [TeamSide, TeamSide]): THREE.CanvasTexture {
@@ -958,41 +1167,11 @@ function torcidaTexture(teams: readonly [TeamSide, TeamSide]): THREE.CanvasTextu
   });
 }
 
-const PELES = [0x6b4226, 0x9c6b3c, 0xd9a066, 0xf0c8a0];
-
-/** Torcedores na fila dos portões, entre a grade e o estádio: só cenário, 3 draw calls (instanciados). */
-function fila(S: GameMap['stadium'], teams: readonly [TeamSide, TeamSide]): THREE.InstancedMesh[] {
-  const N = 260;
-  const camisa = mergeGeometries([at(new THREE.CylinderGeometry(0.24, 0.2, 0.62, 8), 0, 1.13, 0), tube([0.24, 1.36, 0], [0.4, 1.12, 0.02], 0.075, 5), tube([-0.24, 1.36, 0], [-0.4, 1.12, 0.02], 0.075, 5)])!;
-  const pele = mergeGeometries([at(new THREE.SphereGeometry(0.16, 8, 6), 0, 1.62, 0), tube([0.4, 1.12, 0.02], [0.34, 1.6, 0.14], 0.055, 5), tube([-0.4, 1.12, 0.02], [-0.42, 0.85, 0.08], 0.055, 5)])!;
-  const pernas = mergeGeometries([at(new THREE.BoxGeometry(0.16, 0.84, 0.18), 0.1, 0.42, 0), at(new THREE.BoxGeometry(0.16, 0.84, 0.18), -0.1, 0.42, 0)])!;
-  const out = [camisa, pele, pernas].map((g) => new THREE.InstancedMesh(g, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), N));
-  const rng = { seed: 4242 };
-  const r = () => nextRandom(rng);
-  const c = new THREE.Color();
-  const m = new THREE.Matrix4();
-  for (let i = 0; i < N; i++) {
-    const x = (r() * 2 - 1) * S.rx * 0.9;
-    // Da parede do estádio (oval) até um metro atrás da grade norte.
-    const perto = S.rz + 7.2 - S.rz * 1.1 * Math.sqrt(1 - (x / (S.rx * 1.1)) ** 2);
-    const z = -S.rz * 1.1 * Math.sqrt(1 - (x / (S.rx * 1.1)) ** 2) - 0.6 - r() * Math.min(9, Math.max(0.5, perto - 3));
-    const k = 0.94 + r() * 0.16;
-    m.compose(new THREE.Vector3(S.x + x, 0, S.z + z), new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, r() * Math.PI * 2), new THREE.Vector3(k, k, k));
-    const cores = TORCIDAS[teams[x < 0 ? 0 : 1]].cores;
-    for (const o of out) o.setMatrixAt(i, m);
-    out[0]!.setColorAt(i, c.set(cores[r() < 0.6 ? 0 : 1]));
-    out[1]!.setColorAt(i, c.set(PELES[Math.floor(r() * PELES.length)]!));
-    out[2]!.setColorAt(i, c.set(r() < 0.5 ? 0x2c3e60 : 0x23252b));
-  }
-  for (const o of out) o.castShadow = true;
-  return out;
-}
-
 /**
  * Castelão (pelas fotos da Arena): fachada de placas prateadas, treliças de aço curvas subindo por fora e passando
  * do teto, cobertura branca larga e o anel de vidro em volta do vão.
- * Portões e faixas das torcidas no pé da fachada, gramado e arquibancada por dentro. Fechado é só cenário, com a fila do
- * lado de fora; `aberto` (na cidade) tem o gramado no nível da rua e quatro túneis até ele.
+ * Portões e faixas das torcidas no pé da fachada, gramado e arquibancada por dentro. Fechado é um bloco só, com a
+ * rua em volta; `aberto` (na cidade) tem o gramado no nível da rua e quatro túneis até ele.
  */
 function castelao(S: GameMap['stadium'], teams: readonly [TeamSide, TeamSide], aberto: boolean): THREE.Group {
   const g = new THREE.Group();
@@ -1002,11 +1181,11 @@ function castelao(S: GameMap['stadium'], teams: readonly [TeamSide, TeamSide], a
     m.scale.z *= S.rz;
     return m;
   };
-  const baseH = 7;
+  const baseH = BASE_ESTADIO;
+  const beiraG = beira(S);
   // Os quatro trechos de parede entre os túneis: [ângulo inicial, comprimento], a partir do norte.
-  const [vaoNS, vaoLO] = [Math.asin(TUNEL.hw / S.rx), Math.asin(TUNEL.hw / S.rz)];
-  const trechos = [0, 1, 2, 3].map((q): [number, number] => [(q * Math.PI) / 2 + (q % 2 ? vaoLO : vaoNS), Math.PI / 2 - vaoNS - vaoLO]);
-  for (const [a, len] of aberto ? trechos : [[0, Math.PI * 2]]) {
+  const trechos = trechosDe(S);
+  for (const [a, len] of aberto ? [] : [[0, Math.PI * 2]]) {
     const base = oval(new THREE.Mesh(new THREE.CylinderGeometry(1, 1.02, baseH, 72, 1, aberto, a, len), std(0x858b93, 0.9, 0)));
     base.position.y = baseH / 2;
     base.receiveShadow = true;
@@ -1030,36 +1209,52 @@ function castelao(S: GameMap['stadium'], teams: readonly [TeamSide, TeamSide], a
   const facadeH = S.h - baseH;
   const perfil = [[0.99, 0], [1.045, 0.25], [1.07, 0.55], [1.07, 0.8], [1.05, 1]].map(([r, k]) => new THREE.Vector2(r!, baseH + k! * facadeH));
   const facade = oval(new THREE.Mesh(new THREE.LatheGeometry(perfil, 96), new THREE.MeshStandardMaterial({ map: placas, roughness: 0.45, metalness: 0.5 })));
-  g.add(facade);
+  if (!aberto) g.add(facade);
   // Faixa de luz entre a base e a fachada (o anel iluminado do Castelão à noite).
   const band = oval(new THREE.Mesh(new THREE.CylinderGeometry(1.025, 1.025, 0.6, 96, 1, true), new THREE.MeshBasicMaterial({ color: 0xbfe3ff })));
   band.position.y = baseH + 0.3;
   g.add(band);
   // Treliças: dois banzos curvos e o zigue-zague entre eles, do chão até a ponta acima do teto (uma malha, instanciada).
-  const N = 36;
-  const ponta = S.h + 10;
+  const N = aberto ? 16 : 36;
+  const ponta = S.h * 1.4;
   const banzo = (pts: [number, number][]) => pts.map(([r, y]): [number, number, number] => [0, y, r]);
-  const fora = banzo([[1.2, 1.5], [3.4, 6], [4.6, 12], [4.8, 18], [4, S.h], [2.8, S.h + 5], [1.6, ponta]]);
-  const dentro = banzo([[1.2, 1.5], [1.6, 6], [2.2, 12], [2.4, 18], [1.8, S.h], [1.5, S.h + 5], [1.6, ponta]]);
+  const fora = banzo([[1.2, 1.5], [3.4, S.h * 0.25], [4.6, S.h * 0.5], [4.8, S.h * 0.75], [4, S.h], [2.8, S.h * 1.2], [1.6, ponta]]);
+  const dentro = banzo([[1.2, 1.5], [1.6, S.h * 0.25], [2.2, S.h * 0.5], [2.4, S.h * 0.75], [1.8, S.h], [1.5, S.h * 1.2], [1.6, ponta]]);
   const barras: THREE.BufferGeometry[] = [];
   for (let i = 0; i < fora.length - 1; i++) {
     barras.push(tube(fora[i]!, fora[i + 1]!, 0.16, 4), tube(dentro[i]!, dentro[i + 1]!, 0.16, 4));
     if (i) barras.push(tube(dentro[i]!, fora[i]!, 0.1, 4), tube(fora[i]!, dentro[i + 1]!, 0.1, 4));
   }
-  const trelica = new THREE.InstancedMesh(mergeGeometries(barras)!, new THREE.MeshStandardMaterial({ color: 0x93a1b3, roughness: 0.5, metalness: 0.2 }), N);
+  const trelica = new THREE.InstancedMesh(mergeGeometries(barras)!, new THREE.MeshStandardMaterial({ color: 0xe6ebf0, roughness: 0.5, metalness: 0.1 }), N);
   const eixo = new THREE.Matrix4();
+  let postas = 0;
   for (let i = 0; i < N; i++) {
-    const a = ((i + (aberto ? 0.5 : 0)) / N) * Math.PI * 2; // aberto: nenhuma na boca do túnel
+    const a = ((i + (aberto ? 0.5 : 0)) / N) * Math.PI * 2;
+    if (aberto && Math.min(Math.abs(Math.cos(a) * S.rx), Math.abs(Math.sin(a) * S.rz)) < 7) continue; // nenhuma na frente do portão
     eixo.makeRotationY(Math.atan2(Math.cos(a) / S.rx, Math.sin(a) / S.rz)).setPosition(Math.cos(a) * S.rx * 1.03, 0, Math.sin(a) * S.rz * 1.03);
-    trelica.setMatrixAt(i, eixo);
+    trelica.setMatrixAt(postas++, eixo);
   }
+  trelica.count = postas;
   trelica.castShadow = true;
   g.add(trelica);
+  // Gomos da lona: costura escura e um cabo claro a cada um.
+  const coberturaTex = canvasTexture(256, 64, (c) => {
+    const grad = c.createLinearGradient(0, 0, 256, 0);
+    grad.addColorStop(0, '#d3dae1');
+    grad.addColorStop(0.5, '#f7f9fb');
+    grad.addColorStop(1, '#d3dae1');
+    c.fillStyle = grad;
+    c.fillRect(0, 0, 256, 64);
+    c.fillStyle = '#9aa7b4';
+    c.fillRect(0, 0, 7, 64);
+  });
+  coberturaTex.wrapS = THREE.RepeatWrapping;
+  coberturaTex.repeat.set(36, 1);
   // Cobertura: lona branca larga subindo para o meio e o anel de vidro na beira do vão.
   const anel = (r0: number, y0: number, r1: number, y1: number, mat: THREE.Material) => g.add(oval(new THREE.Mesh(new THREE.LatheGeometry([new THREE.Vector2(r0, y0), new THREE.Vector2(r1, y1)], 96), mat)));
-  const roofMat = new THREE.MeshStandardMaterial({ color: 0xf4f6f8, roughness: 0.5, side: THREE.DoubleSide });
+  const roofMat = new THREE.MeshStandardMaterial({ map: coberturaTex, roughness: 0.5, side: THREE.DoubleSide });
   anel(1.1, S.h - 0.6, 1.1, S.h + 0.6, roofMat);
-  anel(1.1, S.h + 0.6, 0.74, S.h + 3.4, roofMat);
+  anel(1.1, S.h + 0.6, beiraG + 0.12, S.h + 3.4, roofMat);
   const vidroTex = canvasTexture(128, 64, (c) => {
     c.fillStyle = '#7d93ab';
     c.fillRect(0, 0, 128, 64);
@@ -1071,11 +1266,7 @@ function castelao(S: GameMap['stadium'], teams: readonly [TeamSide, TeamSide], a
   });
   vidroTex.wrapS = THREE.RepeatWrapping;
   vidroTex.repeat.set(48, 1);
-  anel(0.74, S.h + 3.4, 0.6, S.h + 3.1, new THREE.MeshStandardMaterial({ map: vidroTex, roughness: 0.3, side: THREE.DoubleSide }));
-  // Brilho do gramado subindo pelo vão da cobertura.
-  const glow = oval(new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.6, 7, 64, 1, true), new THREE.MeshBasicMaterial({ color: 0xfff3d6, transparent: true, opacity: 0.12, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide })));
-  glow.position.y = S.h + 5;
-  g.add(glow);
+  anel(beiraG + 0.12, S.h + 3.4, beiraG - 0.02, S.h + 3.1, new THREE.MeshStandardMaterial({ map: vidroTex, roughness: 0.3, side: THREE.DoubleSide }));
   // Gramado (listras e linhas) e arquibancada cheia, vistos do alto pelo vão da cobertura.
   const campo = new THREE.Mesh(
     new THREE.CircleGeometry(1, 64),
@@ -1102,10 +1293,11 @@ function castelao(S: GameMap['stadium'], teams: readonly [TeamSide, TeamSide], a
   campo.rotation.x = -Math.PI / 2;
   campo.scale.set(S.rx * 0.62, S.rz * 0.62, 1);
   campo.position.y = baseH + 0.1;
-  const torcida = new THREE.MeshStandardMaterial({ map: torcidaTexture(teams), roughness: 0.95, side: THREE.BackSide });
-  if (aberto) dentroDoCastelao(g, S, trechos, torcida);
+  if (aberto) g.add(fachadaAberta(S, teams));
+  if (aberto) dentroDoCastelao(g, S, trechos, teams);
   else {
     g.add(campo);
+    const torcida = new THREE.MeshStandardMaterial({ map: torcidaTexture(teams), roughness: 0.95, side: THREE.BackSide });
     const arquibancada = oval(new THREE.Mesh(new THREE.CylinderGeometry(0.98, 0.58, facadeH, 72, 1, true, Math.PI), torcida));
     arquibancada.position.y = baseH + facadeH / 2 + 0.2;
     g.add(arquibancada);
@@ -1115,9 +1307,8 @@ function castelao(S: GameMap['stadium'], teams: readonly [TeamSide, TeamSide], a
   const escuro = std(0x14171d, 0.9, 0);
   const moldura = std(0xf2f4f6, 0.6, 0);
   const catraca = std(0xe8b923, 0.6, 0);
-  for (let i = 0; i < 15; i++) {
+  for (let i = 0; i < (aberto ? 0 : 15); i++) {
     const a = Math.PI * (1.5 + (i - 7) / 18) + Math.PI / 36;
-    if (aberto && Math.abs(Math.cos(a) * S.rx) < 8) continue; // a boca do túnel sul
     const peca = new THREE.Group();
     peca.position.set(Math.cos(a) * S.rx * 1.02, 0, Math.sin(a) * S.rz * 1.02);
     peca.rotation.y = Math.atan2(Math.cos(a) / S.rx, Math.sin(a) / S.rz);
@@ -1126,7 +1317,7 @@ function castelao(S: GameMap['stadium'], teams: readonly [TeamSide, TeamSide], a
       m.position.set(x, y, z);
       peca.add(m);
     };
-    if (i % 2 || aberto) {
+    if (i % 2) {
       const t = TORCIDAS[teams[Math.cos(a) < 0 ? 0 : 1]];
       const faixa = textPlane(5.6, 3.6, [448, 288], (c, W, H) => {
         stripes(c, W, H, t.cores[0], t.cores[1], 7);
@@ -1159,9 +1350,8 @@ function castelao(S: GameMap['stadium'], teams: readonly [TeamSide, TeamSide], a
     }
     g.add(peca);
   }
-  if (!aberto) for (const o of fila({ ...S, x: 0, z: 0 }, teams)) g.add(o);
   // Letreiro na fachada sul (virada para a avenida).
-  const sign = textPlane(34, 4.2, [1024, 128], (c, W, H) => {
+  const sign = textPlane(28, 3.5, [1024, 128], (c, W, H) => {
     c.clearRect(0, 0, W, H);
     c.fillStyle = '#ffffff';
     c.font = '900 92px Inter, Arial, sans-serif';
@@ -1170,50 +1360,199 @@ function castelao(S: GameMap['stadium'], teams: readonly [TeamSide, TeamSide], a
     c.fillText('ARENA CASTELÃO', W / 2, H / 2 + 6);
   }, true);
   sign.rotation.y = Math.PI;
-  sign.position.set(0, baseH + facadeH * 0.6, -(S.rz * 1.03 + 5.2)); // por fora das treliças
+  sign.position.set(0, baseH + facadeH * 0.6, -(S.rz * 1.03 + (aberto ? 3.6 : 5.2))); // por fora das treliças
   g.add(sign);
-  // Refletores na beira do vão, virados para o campo.
-  const head = new THREE.MeshBasicMaterial({ color: 0xfff8e0 });
-  for (let i = 0; i < 4; i++) {
-    const a = Math.PI * (0.25 + i * 0.5);
-    const lamp = new THREE.Mesh(new THREE.BoxGeometry(9, 1, 0.6), head);
-    lamp.position.set(Math.cos(a) * S.rx * 0.62, S.h + 4, Math.sin(a) * S.rz * 0.62);
-    lamp.lookAt(0, S.h + 4, 0);
-    g.add(lamp);
+  if (!aberto) {
+  // Fachada de vidro escuro com montantes brancos, na frente (sul), como a de verdade; o resto é de placas.
+  const vidro = canvasTexture(256, 256, (c) => {
+    const grad = c.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0, '#5f93ad');
+    grad.addColorStop(0.45, '#1f5168');
+    grad.addColorStop(1, '#0c1c26');
+    c.fillStyle = grad;
+    c.fillRect(0, 0, 256, 256);
+    c.fillStyle = 'rgba(10,18,26,0.7)';
+    for (let x = 32; x < 256; x += 32) c.fillRect(x, 0, 2, 256);
+    for (let y = 64; y < 256; y += 64) c.fillRect(0, y, 256, 3);
+    c.fillStyle = '#f1f4f7';
+    c.fillRect(0, 0, 16, 256);
+  });
+  vidro.wrapS = THREE.RepeatWrapping;
+  vidro.repeat.set(12, 1);
+  g.add(oval(new THREE.Mesh(new THREE.LatheGeometry(perfil.map((p) => new THREE.Vector2(p.x + 0.004, p.y)), 40, Math.PI - 1.05, 2.1), new THREE.MeshStandardMaterial({ map: vidro, roughness: 0.3 }))));
   }
   return g;
 }
 
-/** Castelão por dentro: gramado no chão, mureta, arquibancada inteira da beira do campo ao teto e os quatro túneis. */
-function dentroDoCastelao(g: THREE.Group, S: GameMap['stadium'], trechos: [number, number][], torcida: THREE.Material): void {
-  const grama = new THREE.Mesh(new THREE.CircleGeometry(1, 64).rotateX(-Math.PI / 2), std(0x3f7f33, 1, 0));
-  grama.scale.set(S.rx * 0.64, 1, S.rz * 0.64);
+/** Meias-medidas do campo desenhado (m): o maior que cabe na beira oval. */
+const campoDe = (S: GameMap['stadium']) => ({ hw: S.rx * beira(S) * 0.73, hd: S.rz * beira(S) * 0.63 });
+/** Gramado do estádio aberto: listras do corte e as linhas do campo, em metros. */
+function campoTexture(S: GameMap['stadium']): THREE.CanvasTexture {
+  const [hw, hd] = [S.rx * (beira(S) + 0.02), S.rz * (beira(S) + 0.02)];
+  const tex = canvasTexture(2048, 1536, (c) => {
+    c.setTransform(1024 / hw, 0, 0, 768 / hd, 1024, 768);
+    for (let i = 0; i < 20; i++) {
+      c.fillStyle = i % 2 ? '#3f8a35' : '#4a9a3e';
+      c.fillRect(-hw + (i * hw) / 10, -hd, hw / 10 + 0.05, hd * 2);
+    }
+    c.strokeStyle = '#f4f7f2';
+    c.lineWidth = 0.16;
+    const { hw: L, hd: A } = campoDe(S);
+    c.strokeRect(-L, -A, L * 2, A * 2);
+    c.beginPath();
+    c.moveTo(0, -A);
+    c.lineTo(0, A);
+    c.moveTo(5.5, 0);
+    c.arc(0, 0, 5.5, 0, Math.PI * 2);
+    c.stroke();
+    for (const s of [-1, 1]) {
+      c.strokeRect(s > 0 ? L - 9.5 : -L, -11, 9.5, 22);
+      c.strokeRect(s > 0 ? L - 3.2 : -L, -5.5, 3.2, 11);
+      c.beginPath();
+      c.arc(s * (L - 6.5), 0, 5.5, s > 0 ? Math.PI * 0.685 : -Math.PI * 0.315, s > 0 ? Math.PI * 1.315 : Math.PI * 0.315);
+      c.stroke();
+    }
+  });
+  tex.anisotropy = 8;
+  return tex;
+}
+
+/** Tela de barras (grade) ou de malha (rede), com o fundo vazado: uma célula de `w` × `h` m por repetição. */
+function gradeMat(tipo: 'grade' | 'rede', w: number, h: number): THREE.MeshStandardMaterial {
+  const key = `tela|${tipo}`;
+  let m = MATS.get(key);
+  if (m) return m;
+  const tex = canvasTexture(64, 64, (c) => {
+    c.clearRect(0, 0, 64, 64);
+    c.fillStyle = '#ffffff';
+    c.fillRect(0, 0, tipo === 'grade' ? 18 : 6, 64);
+    if (tipo === 'rede') c.fillRect(0, 0, 64, 6);
+  });
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1 / w, 1 / h);
+  tex.anisotropy = 8;
+  MATS.set(key, (m = new THREE.MeshStandardMaterial({ map: tex, transparent: true, depthWrite: false, side: THREE.DoubleSide, roughness: 0.8 })));
+  return m;
+}
+/** Passa a UV (0..1) de um plano para metros. */
+function metros(geo: THREE.BufferGeometry, w: number, h: number): void {
+  const uv = geo.attributes.uv as THREE.BufferAttribute;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * w, uv.getY(i) * h);
+}
+
+/** Castelão por dentro: campo com traves, mureta, degraus, vigas da cobertura, telões e os quatro túneis. As cadeiras entram em addCadeiras. */
+function dentroDoCastelao(g: THREE.Group, S: GameMap['stadium'], trechos: [number, number][], teams: readonly [TeamSide, TeamSide]): void {
+  const grama = new THREE.Mesh(new THREE.CircleGeometry(1, 64).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ map: campoTexture(S), roughness: 1 }));
+  grama.scale.set(S.rx * (beira(S) + 0.02), 1, S.rz * (beira(S) + 0.02));
   grama.position.y = groundTop - LAYER;
   grama.receiveShadow = true;
   g.add(grama);
-  // A arquibancada é um cone só, cortado na altura dos túneis: embaixo em quatro trechos, em cima a volta inteira.
-  const [pe, corte, topo] = [1.2, TUNEL.h + 0.5, S.h - 1];
-  const raio = (y: number) => GRAMADO + ((0.98 - GRAMADO) * (y - pe)) / (topo - pe);
-  const fatia = (y0: number, y1: number, r0: number, r1: number, a: number, len: number, mat: THREE.Material) => {
-    const geo = new THREE.CylinderGeometry(r1, r0, y1 - y0, Math.ceil((len / (Math.PI * 2)) * 96), 1, true, a, len);
-    // Textura contínua entre as fatias: u pelo ângulo na volta toda, v pela altura.
-    const uv = geo.attributes.uv as THREE.BufferAttribute;
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, (a + uv.getX(i) * len) / (Math.PI * 2), (y0 + uv.getY(i) * (y1 - y0) - pe) / (topo - pe));
-    const m = new THREE.Mesh(geo, mat);
-    m.scale.set(S.rx, 1, S.rz);
-    m.position.y = (y0 + y1) / 2;
+  // Traves, nas pontas do campo desenhado.
+  const branco = std(0xf6f6f6, 0.5, 0);
+  for (const s of [-1, 1]) {
+    const trave = new THREE.Group();
+    trave.position.set(s * campoDe(S).hw, 0, 0);
+    trave.rotation.y = -s * (Math.PI / 2); // a boca para o meio do campo
+    addPart(trave, new THREE.CylinderGeometry(0.07, 0.07, 7.3, 8).rotateZ(Math.PI / 2), branco, 0, 2.44, 0);
+    for (const x of [-3.65, 3.65]) {
+      addPart(trave, new THREE.CylinderGeometry(0.07, 0.07, 2.44, 8), branco, x, 1.22, 0);
+      addPart(trave, new THREE.CylinderGeometry(0.04, 0.04, 2.9, 6).rotateX(0.55), branco, x, 1.22, -0.75, false);
+    }
+    const rede = new THREE.Mesh(new THREE.PlaneGeometry(7.3, 2.9).rotateX(0.55), gradeMat('rede', 0.14, 0.14));
+    metros(rede.geometry, 7.3, 2.9);
+    rede.position.set(0, 1.22, -0.75);
+    trave.add(rede);
+    g.add(trave);
+  }
+  // Mureta com placas de publicidade, e os degraus: embaixo em quatro trechos (os túneis cortam), em cima a volta inteira.
+  const placas = canvasTexture(2048, 64, (c) => {
+    ['CEARALOVE', 'LIONS DO PICI', 'SIGMA', 'CASTELÃO', 'REI DO MORRO', 'TORCIDAS', 'FORTALEZA', 'É GUERRA'].forEach((nome, i) => {
+      c.fillStyle = ['#111111', '#0033a0', '#15324f', '#1b7f3b'][i % 4]!;
+      c.fillRect(i * 256, 0, 256, 64);
+      c.fillStyle = '#ffffff';
+      c.font = FONT(42);
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText(nome, i * 256 + 128, 35, 236);
+    });
+  });
+  placas.wrapS = THREE.RepeatWrapping;
+  // Vista por dentro, a textura sairia espelhada.
+  const mureta = new THREE.MeshStandardMaterial({ map: placas, roughness: 0.8, side: THREE.BackSide });
+  const concreto = new THREE.MeshStandardMaterial({ color: 0xb4b8bd, roughness: 0.95, side: THREE.DoubleSide });
+  const corte = corteTunel(S);
+  const cimento = (k0: number, k1: number, t: [number, number]) => {
+    const m = new THREE.Mesh(degraus(S, k0, k1, t), concreto);
     m.receiveShadow = true;
     g.add(m);
   };
-  const mureta = new THREE.MeshStandardMaterial({ color: 0x15324f, roughness: 0.8, side: THREE.BackSide });
-  for (const [a, len] of trechos) {
-    fatia(0, pe, GRAMADO, GRAMADO, a, len, mureta);
-    fatia(pe, corte, GRAMADO, raio(corte), a, len, torcida);
+  for (const t of trechos) {
+    const geo = new THREE.CylinderGeometry(beira(S), beira(S), PE, 24, 1, true, ...t);
+    const uv = geo.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < uv.count; i++) uv.setX(i, -2 * uv.getX(i));
+    const m = new THREE.Mesh(geo.scale(S.rx, 1, S.rz), mureta);
+    m.position.y = PE / 2;
+    g.add(m);
+    cimento(0, cortadas(S), t);
   }
-  fatia(corte, topo, raio(corte), 0.98, 0, Math.PI * 2, torcida);
+  cimento(cortadas(S), fileiras(S), [0, Math.PI * 2]);
+  // Do alto da arquibancada até a cobertura: camarotes de vidro.
+  const camarotes = canvasTexture(256, 128, (c) => {
+    c.fillStyle = '#dfe4e9';
+    c.fillRect(0, 0, 256, 128);
+    c.fillStyle = '#16222e';
+    c.fillRect(8, 22, 240, 78);
+    c.fillStyle = '#ffdf9a';
+    c.fillRect(8, 22, 240, 7);
+    c.fillStyle = '#dfe4e9';
+    for (const x of [86, 166]) c.fillRect(x, 22, 5, 78);
+  });
+  camarotes.wrapS = THREE.RepeatWrapping;
+  camarotes.repeat.set(40, 1);
+  g.add(new THREE.Mesh(new THREE.LatheGeometry([new THREE.Vector2(0.98, topo(S)), new THREE.Vector2(0.98, S.h + 0.8)], 96).scale(S.rx, 1, S.rz), new THREE.MeshStandardMaterial({ map: camarotes, roughness: 0.6, side: THREE.DoubleSide })));
+  // Vigas brancas por baixo da cobertura, da fachada até o anel de vidro.
+  const vigas = new THREE.InstancedMesh(new THREE.BoxGeometry(0.35, 0.7, 1), std(0xe4e8ec, 0.6, 0.1), 48);
+  const de = new THREE.Vector3();
+  const ate = new THREE.Vector3();
+  const viga = new THREE.Object3D();
+  for (let i = 0; i < 48; i++) {
+    const a = ((i + 0.5) / 48) * Math.PI * 2;
+    de.set(Math.sin(a) * S.rx * 1.06, S.h + 0.3, Math.cos(a) * S.rz * 1.06);
+    ate.set(Math.sin(a) * S.rx * (beira(S) + 0.12), S.h + 2.8, Math.cos(a) * S.rz * (beira(S) + 0.12));
+    viga.position.lerpVectors(de, ate, 0.5);
+    viga.scale.set(1, 1, de.distanceTo(ate));
+    viga.lookAt(ate);
+    viga.updateMatrix();
+    vigas.setMatrixAt(i, viga.matrix);
+  }
+  g.add(vigas);
+  // Dois telões, atrás das traves.
+  for (const s of [-1, 1]) {
+    const telao = new THREE.Group();
+    telao.position.set(s * S.rx * (0.62 + beira(S) * 0.4), S.h - 1.6, 0);
+    telao.rotation.y = -s * (Math.PI / 2);
+    addPart(telao, new THREE.BoxGeometry(13, 5, 0.5), std(0x1b1f26, 0.8, 0), 0, 0, -0.3);
+    telao.add(textPlane(12.4, 4.4, [992, 352], (c, W, H) => {
+      c.fillStyle = '#07101c';
+      c.fillRect(0, 0, W, H);
+      teams.forEach((t, i) => {
+        const { nome, cores } = TORCIDAS[t];
+        c.fillStyle = cores[0] === '#111111' ? '#f5f5f5' : cores[0];
+        c.fillRect(i * (W / 2 + 40), 70, W / 2 - 40, H - 140);
+        c.fillStyle = cores[0] === '#111111' ? '#111111' : '#ffffff';
+        c.font = FONT(84);
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillText(nome.toUpperCase(), i * (W / 2 + 40) + W / 4 - 20, H / 2, W / 2 - 80);
+      });
+      c.fillStyle = '#ffd60a';
+      c.fillText('×', W / 2, H / 2);
+    }));
+    g.add(telao);
+  }
   // Túneis: duas paredes, o teto e a placa do portão na boca de fora.
   const parede = std(0x9aa1aa, 0.9, 0);
-  const moldura = std(0xf2f4f6, 0.6, 0);
+  const [portico, filete] = [std(0xf4f6f8, 0.7, 0), std(0x1f5fae, 0.7, 0)];
   ['PORTÃO NORTE', 'PORTÃO OESTE', 'PORTÃO SUL', 'PORTÃO LESTE'].forEach((nome, i) => {
     const R = i % 2 ? S.rx : S.rz;
     const t = new THREE.Group();
@@ -1224,14 +1563,13 @@ function dentroDoCastelao(g: THREE.Group, S: GameMap['stadium'], trechos: [numbe
       m.castShadow = m.receiveShadow = true;
       t.add(m);
     };
-    const [z0, z1] = [R * GRAMADO, R * 1.04];
+    const [z0, z1] = [R * beira(S), R * 1.04];
     for (const s of [-1, 1]) {
       bloco(0.4, TUNEL.h, z1 - z0, s * (TUNEL.hw + 0.2), TUNEL.h / 2, (z0 + z1) / 2, parede);
-      bloco(0.8, TUNEL.h + 2, 1.2, s * (TUNEL.hw + 0.4), TUNEL.h / 2 + 1, z1, moldura);
     }
-    const dentro = R * raio(corte) - 0.6;
+    const dentro = R * corte.r - 0.6;
     bloco(TUNEL.hw * 2 + 0.8, 7.2 - TUNEL.h, z1 - dentro, 0, (7.2 + TUNEL.h) / 2, (z1 + dentro) / 2, parede);
-    const placa = textPlane(8, 1.5, [512, 96], (c, W, H) => {
+    const placa = textPlane(6.6, 1.1, [576, 96], (c, W, H) => {
       c.fillStyle = '#15324f';
       c.fillRect(0, 0, W, H);
       c.fillStyle = '#ffffff';
@@ -1240,7 +1578,14 @@ function dentroDoCastelao(g: THREE.Group, S: GameMap['stadium'], trechos: [numbe
       c.textBaseline = 'middle';
       c.fillText(nome, W / 2, H / 2 + 4);
     });
-    placa.position.set(0, (7.2 + TUNEL.h) / 2, z1 + 0.65);
+    placa.position.set(0, 7.5, z1 + 2.12);
+    // Pórtico: dois pilares brancos, a viga com o nome e um filete azul.
+    for (const s of [-1, 1]) {
+      bloco(1.8, 6.4, 3.4, s * (TUNEL.hw + 1.2), 3.2, z1 + 0.3, portico);
+      bloco(0.5, 5, 0.1, s * (TUNEL.hw + 1.2), 3.2, z1 + 2.02, filete);
+    }
+    bloco(TUNEL.hw * 2 + 5.4, 2.4, 3.8, 0, 7.5, z1 + 0.18, portico);
+    bloco(TUNEL.hw * 2 + 6, 0.4, 4.4, 0, 8.9, z1 + 0.2, filete);
     t.add(placa);
     g.add(t);
   });
@@ -1248,6 +1593,11 @@ function dentroDoCastelao(g: THREE.Group, S: GameMap['stadium'], trechos: [numbe
 
 /** Grade de contenção da fila: dois tubos e a tela entre eles. */
 function barreira(b: { hw: number; hd: number; h: number; color: string }): THREE.Group {
+  if (b.hd > b.hw) {
+    const de = barreira({ ...b, hw: b.hd, hd: b.hw });
+    de.rotation.y = Math.PI / 2;
+    return new THREE.Group().add(de) as THREE.Group;
+  }
   const g = new THREE.Group();
   const metal = std(b.color, 0.4, 0.7);
   for (const y of [0.15, b.h]) {
@@ -1900,6 +2250,7 @@ const TUBE_MAT = new THREE.MeshBasicMaterial({ color: 0xfff6e0 });
 /** Busto do Gei no pedestal da Cearalove (busto.glb, do Tripo via scripts/build-tripo.mjs). Sem o arquivo, fica só o pedestal. */
 function addArvores(scene: THREE.Scene, map: GameMap): void {
   const trees = (map.decor ?? []).filter((d) => d.kind === 'arvore');
+  if (!trees.length) return;
   const loader = new GLTFLoader();
   for (const kind of [0, 1])
     loader
@@ -2052,6 +2403,27 @@ function addModelo(scene: THREE.Scene, nome: string, lugares: { x: number; y: nu
     .catch((e: unknown) => console.warn(`[torcidas] ${nome}.glb indisponível`, e));
 }
 
+/** Base do morro: só pintura no chão (contorno na cor da torcida e escudo) e a bandeira no fundo. */
+function baseDecor(sd: SedeDef): THREE.Group {
+  const g = new THREE.Group();
+  const [c0, c1] = TORCIDAS[sd.team].cores;
+  const dark = c0 === '#111111' ? '#141518' : c0;
+  const { x, z, hw, hd } = sd.area;
+  const linha = std(new THREE.Color(dark === c0 ? c0 : c1).getHex(), 0.8, 0);
+  flatInstances(g, [-1, 1].flatMap((s): [number, number, number, number][] => [[x, z + s * hd, hw * 2, 0.4], [x + s * hw, z, 0.4, hd * 2 + 0.4]]), linha, groundTop);
+  const crest = new THREE.Mesh(new THREE.PlaneGeometry(5, 5.8), crestMaterial(sd.team));
+  crest.position.set(x - sd.side * 4, groundTop, z);
+  crest.rotation.set(-Math.PI / 2, 0, sd.side * (Math.PI / 2));
+  const mastro = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 11, 8), std(0xc7ccd2, 0.4, 0.7));
+  mastro.position.set(x + sd.side * (hw - 0.6), 5.5, z + hd);
+  const flag = textPlane(6, 3.4, [256, 146], (c, W, H) => stripes(c, W, H, dark, c1, 6));
+  (flag.material as THREE.MeshBasicMaterial).side = THREE.DoubleSide;
+  flag.position.set(x + sd.side * (hw - 0.6), 9.1, z + hd + 3.1);
+  flag.rotation.y = -sd.side * (Math.PI / 2);
+  g.add(crest, mastro, flag);
+  return g;
+}
+
 function duplexDecor(sd: SedeDef, team: TeamSide, mine: boolean): THREE.Group {
   const g = new THREE.Group();
   const t = TORCIDAS[team];
@@ -2174,16 +2546,11 @@ function duplexDecor(sd: SedeDef, team: TeamSide, mine: boolean): THREE.Group {
     }
   });
   (listra.material as THREE.MeshBasicMaterial).side = THREE.DoubleSide;
-  // Aberto: correu para trás do muro (ao lado da abertura, por dentro). O eixo fica no chão: invadida, a
-  // grade volta para o vão e tomba para dentro (ver dropGates).
+  // Aberto: correu para trás do muro (ao lado da abertura, por dentro).
   const eixo = new THREE.Group();
   listra.position.y = 1.2;
   eixo.add(listra);
   at(eixo, 0.9, 0.05, mine ? gate.e1 + 5.2 : ec, toGate);
-  const vaoGate = P(0.9, ec);
-  eixo.name = 'portao-sede';
-  eixo.rotation.order = 'YXZ'; // tomba no próprio eixo, já virado para a rua
-  eixo.userData.portao = { team, de: eixo.position.z, vao: vaoGate.z, queda: 0 };
   const post = std(0xe9e4d8, 0.6, 0);
   box(0.4, 1.1, 0.4, post, 4.5, 0.55, gate.e0 + 0.4);
   const arm = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, gate.e1 - gate.e0 - 0.8), std(0xe30613, 0.5, 0));
@@ -2199,18 +2566,8 @@ function duplexDecor(sd: SedeDef, team: TeamSide, mine: boolean): THREE.Group {
   return g;
 }
 
-/** Portões das sedes: o da `aberta` tomba no chão em meio segundo; os outros ficam (ou voltam) de pé. */
-export function dropGates(scene: THREE.Scene, aberta: TeamSide | undefined, dt: number): void {
-  for (const o of scene.getObjectsByProperty('name', 'portao-sede')) {
-    const p = o.userData.portao as { team: TeamSide; de: number; vao: number; queda: number };
-    p.queda = Math.max(0, Math.min(1, p.queda + (p.team === aberta ? dt : -dt) / 0.5));
-    o.position.z = p.queda > 0 ? p.vao : p.de;
-    o.rotation.x = (-Math.PI / 2) * p.queda * p.queda;
-  }
-}
-
 /** Móveis da sede (a colisão vem do mapa). Desenhados com o comprimento ao longo de Z; peça comprida em X gira. */
-function movel(box: Pick<Box, 'hw' | 'hd' | 'h' | 'movel' | 'team'>): THREE.Group {
+function movel(box: Pick<Box, 'hw' | 'hd' | 'h' | 'movel' | 'team' | 'color'>): THREE.Group {
   if (box.hw > box.hd && box.movel !== 'mesa' && box.movel !== 'engradados') {
     const g = movel({ ...box, hw: box.hd, hd: box.hw });
     g.rotation.y = Math.PI / 2;
@@ -2583,6 +2940,9 @@ export function fachada(b: { x?: number; z?: number; color: string }): string {
 }
 
 const MARQUISE = ['#e63946', '#ffb703', '#2a9d8f', '#219ebc', '#f1faee', '#fb8500'];
+/** Giros (rad) que viram os modelos do Tripo para +z. */
+const REFLETOR_GIRO = -Math.PI / 2;
+const BANCO_GIRO = -Math.PI / 2;
 const TELHA = ['#b5502f', '#a0442a', '#c0643d', '#8f3b26', '#9c5a3c'];
 const darker = (c: string, k = 0.72) => new THREE.Color(c).multiplyScalar(k);
 
@@ -3251,6 +3611,167 @@ function muroMat(v: number, H = 384): THREE.MeshStandardMaterial {
  * Trechos de 8 m com 6 texturas sorteadas (sem a mesma pichação em fila), pilares a cada 4 m e
  * concertina em cima, presa em suportes.
  */
+/** Rua e bairro em volta do morro (m a partir da grade): canteiro, pista, calçada e o começo das casas. */
+const RUA = { canteiro: 4, pista: 6, calcada: 3.5 };
+/** Meia-largura das duas entradas, no meio dos lados leste e oeste (na frente das bases). */
+const ENTRADA = 8;
+
+/** Grade branca com base de concreto em volta do estacionamento e a entrada de cada torcida, aberta, com o nome dela. */
+function gradeDoEstacionamento(map: GameMap): THREE.Group {
+  const g = new THREE.Group();
+  const R = map.halfW; // o mapa é quadrado
+  const [branco, concreto] = [std(0xeef1f4, 0.6, 0.1), std(0xb9b4a8, 0.95, 0)];
+  const tela = gradeMat('grade', 0.22, 1);
+  for (let lado = 0; lado < 4; lado++) {
+    const l = new THREE.Group();
+    l.rotation.y = (lado * Math.PI) / 2; // +z do grupo aponta para a rua
+    g.add(l);
+    // Ao norte e ao sul a grade é inteira.
+    const vao = lado % 2 ? ENTRADA : 0;
+    const len = R - vao;
+    for (const s of [-1, 1]) {
+      const x = s * (vao + len / 2);
+      addPart(l, new THREE.BoxGeometry(len, 0.5, 0.3), concreto, x, 0.25, R + 0.3);
+      for (const y of [0.75, 2.6]) addPart(l, new THREE.BoxGeometry(len, 0.08, 0.08), branco, x, y, R + 0.3, false);
+      const plano = new THREE.PlaneGeometry(len, 2.1);
+      metros(plano, len, 1);
+      const m = new THREE.Mesh(plano, tela);
+      m.position.set(x, 1.6, R + 0.3);
+      l.add(m);
+      for (let u = 0; u <= len; u += len / 30) addPart(l, new THREE.BoxGeometry(0.14, 2.8, 0.14), branco, s * (vao + u), 1.4, R + 0.3);
+      if (!vao) continue;
+      // Entrada: um pilar de cada lado e a folha do portão aberta para dentro da grade.
+      addPart(l, new THREE.BoxGeometry(0.9, 5.4, 0.9), branco, s * ENTRADA, 2.7, R + 0.4);
+    }
+    if (!vao) continue;
+    const t = TORCIDAS[map.sedes.find((sd) => sd.side === (lado === 1 ? 1 : -1))!.team];
+    const fundo = t.cores[0] === '#111111' ? '#141518' : t.cores[0];
+    for (const f of [0, 1]) {
+      const placa = textPlane(16.6, 1.3, [1328, 104], (c, W, H) => {
+        c.fillStyle = fundo;
+        c.fillRect(0, 0, W, H);
+        c.fillStyle = t.cores[1];
+        c.fillRect(0, H - 9, W, 9);
+        c.fillStyle = '#ffffff';
+        c.font = FONT(72);
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillText(`ENTRADA · ${t.nome.toUpperCase()}`, W / 2, H / 2 + 4, W - 180);
+      });
+      placa.position.set(0, 4.75, R + 0.4 + (f ? 0.2 : -0.2));
+      placa.rotation.y = f ? 0 : Math.PI;
+      l.add(placa);
+    }
+  }
+  return g;
+}
+
+/** Árvores do canteiro da avenida e algumas entre as casas. */
+function arvoresDaRua(map: GameMap): Decor[] {
+  const out: Decor[] = [];
+  const R = map.halfW;
+  const pe = (x: number, z: number, lado: number) => {
+    const a = (lado * Math.PI) / 2;
+    out.push({ kind: 'arvore', x: x * Math.cos(a) + z * Math.sin(a), z: z * Math.cos(a) - x * Math.sin(a), w: 4.5, d: 4.5, h: 6.5 });
+  };
+  for (let lado = 0; lado < 4; lado++) {
+    for (let u = -R + 9; u < R; u += 19) if (!(lado % 2) || Math.abs(u) > ENTRADA + 5) pe(u, R + 2.3, lado);
+    for (let u = -R; u < R + 60; u += 27) pe(u, R + 34 + ((u * 7) % 3), lado);
+  }
+  return out;
+}
+
+/** Em volta do morro: avenida com canteiro, e o bairro de casas de telha com umas torres ao longe. Só cenário. */
+function entorno(map: GameMap): THREE.Group {
+  const g = new THREE.Group();
+  const R = map.halfW;
+  const rng = { seed: 4242 };
+  const rnd = () => nextRandom(rng);
+  const piso = floorPlane(g);
+  piso(0, 0, R + 0.3, R + 0.3, LAYER, floorMat('asfalto'));
+  const meio = R + RUA.canteiro + RUA.pista;
+  roadMarkings(g, [-1, 1].flatMap((s) => [
+    { x: 0, z: s * meio, hw: meio - RUA.pista, hd: RUA.pista },
+    { x: s * meio, z: 0, hw: RUA.pista, hd: meio - RUA.pista },
+  ]));
+  const ini = meio + RUA.pista + RUA.calcada;
+  /** Ponto do lado `lado` (u ao longo da rua, v para longe do mapa) no mundo. */
+  const giro = (u: number, v: number, lado: number): [number, number] => {
+    const a = (lado * Math.PI) / 2;
+    return [u * Math.cos(a) + v * Math.sin(a), v * Math.cos(a) - u * Math.sin(a)];
+  };
+  const chao = (u: number, v: number, hu: number, hv: number, lado: number, mat: THREE.Material) => {
+    const [x, z] = giro(u, v, lado);
+    piso(x, z, lado % 2 ? hv : hu, lado % 2 ? hu : hv, LAYER, mat);
+  };
+  const casas: { x: number; z: number; rot: number; h: number; s: number; cor: string; telha: string }[] = [];
+  const sorteia = (l: readonly string[]) => l[Math.floor(rnd() * l.length)]!;
+  const PAREDE = ['#f4efe4', '#f4efe4', '#e8e2d4', '#efe3b8', '#f1d9cf', '#cfe3ea', '#d5e6d2'];
+  // Quarteirões de 60 m, com duas fileiras de casas de costas uma para a outra. Cada lado vai até o fim de um canto
+  // só (em cata-vento): os quatro cantos ficam cheios sem casa em cima de casa.
+  const [QUADRA, TRAVESSA, FUNDO] = [60, 8, 21];
+  for (let lado = 0; lado < 4; lado++) {
+    for (const s of [-1, 1]) {
+      const vao = lado % 2 ? ENTRADA : 0;
+      const len = R - vao;
+      chao(s * (vao + len / 2), R + 0.6 + RUA.canteiro / 2 - 0.3, len / 2, RUA.canteiro / 2 - 0.3, lado, floorMat('grama'));
+    }
+    for (let fila = 0; fila < 4; fila++)
+      for (let u0 = -ini, q = 0; u0 < ini + 110; u0 += QUADRA + TRAVESSA, q++) {
+        const v0 = ini + fila * (FUNDO + TRAVESSA);
+        chao(u0 + QUADRA / 2, v0 + FUNDO / 2 - (fila ? 0 : RUA.calcada / 2), QUADRA / 2, FUNDO / 2 + (fila ? 0 : RUA.calcada / 2), lado, floorMat('calcada'));
+        // Umas poucas quadras do fundo são condomínio de torres; o resto é casa.
+        if (fila >= 2 && (q * 5 + fila * 3 + lado * 2) % 9 === 0) {
+          for (const k of [14, 44]) {
+            const p = torre({ hw: 8, hd: 7, h: 33 + Math.floor(rnd() * 5) * 3 }, sorteia(['torre-a', 'torre-c']), rnd);
+            const [x, z] = giro(u0 + k, v0 + FUNDO / 2, lado);
+            p.position.set(x, 0, z);
+            p.rotation.y = (lado * Math.PI) / 2;
+            g.add(p);
+          }
+          continue;
+        }
+        for (const linha of [0, 1])
+          for (let u = u0 + 0.5; u < u0 + QUADRA - 7; ) {
+            const larg = 8 + rnd() * 2.5;
+            const [x, z] = giro(u + larg / 2, v0 + 5.2 + linha * 10.6, lado);
+            const rot = (lado * Math.PI) / 2 + (linha ? 0 : Math.PI);
+            // Na frente da avenida, casas e predinhos de comércio com todos os detalhes.
+            if (!fila && !linha) {
+              const b = { x: u, z: lado * 40, hw: larg / 2 - 0.3, hd: 4.6, color: '#d9d4c7' };
+              const p = rnd() < 0.3 ? predio({ ...b, h: 6.2 + Math.floor(rnd() * 2) * 3 }, rnd) : casa({ ...b, h: rnd() < 0.35 ? 5.4 : 3.2 }, rnd);
+              p.position.set(x, 0, z);
+              p.rotation.y = rot;
+              g.add(p);
+            } else casas.push({ x, z, rot, h: rnd() < 0.22 ? 1.8 : 1, s: larg / 9, cor: sorteia(PAREDE), telha: sorteia(TELHA) });
+            u += larg + rnd() * 0.8;
+          }
+      }
+  }
+  // As outras centenas de casas: uma parede e um telhado repetidos, com a cor de cada uma.
+  const parede = new THREE.InstancedMesh(painted(tiledBox(8.6, 3.2, 9, 18, 3.2), '#ffffff'), casaMat(), casas.length);
+  const telhado = new THREE.InstancedMesh(painted(hipRoof(9.3, 1.7, 9.7), '#ffffff'), plain(), casas.length);
+  const o = new THREE.Object3D();
+  const cor = new THREE.Color();
+  casas.forEach((c, i) => {
+    o.rotation.y = c.rot;
+    o.position.set(c.x, 1.6 * c.h, c.z);
+    o.scale.set(c.s, c.h, 1);
+    o.updateMatrix();
+    parede.setMatrixAt(i, o.matrix);
+    parede.setColorAt(i, cor.set(c.cor));
+    o.position.y = 3.2 * c.h;
+    o.scale.y = 1;
+    o.updateMatrix();
+    telhado.setMatrixAt(i, o.matrix);
+    telhado.setColorAt(i, cor.set(c.telha));
+  });
+  g.add(parede, telhado);
+  // Longe da área de sombra: não vale a passada extra.
+  g.traverse((x) => (x.castShadow = false));
+  return g;
+}
+
 function borderWalls(map: GameMap): THREE.Group {
   const g = new THREE.Group();
   const H = 6;
@@ -3304,6 +3825,7 @@ function borderWalls(map: GameMap): THREE.Group {
     }
   };
   run(-W - T, W + T, -D - T / 2, true);
+  if (map.size === 'morro') run(-W - T, W + T, D + T / 2, true); // na cidade o norte é o mar
   for (const s of [-1, 1]) run(-D - T, D, s * (W + T / 2), false);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(coil, 3));

@@ -25,8 +25,6 @@ export const TORCIDAS = [
   { id: 'galera-de-messejana', nome: 'Galera de Messejana', cidade: 'Fortaleza', uf: 'CE', cores: ['#f77f00', '#5a189a'], sede: 'Galpão da Galera', rivais: ['bonde-da-jacarecanga'], team: 3, aposentada: true },
 ] as const satisfies readonly Torcida[];
 
-export type TorcidaId = (typeof TORCIDAS)[number]['id'];
-
 /** As que estão no jogo. */
 export const TORCIDAS_ATIVAS: readonly Torcida[] = (TORCIDAS as readonly Torcida[]).filter((t) => !t.aposentada);
 
@@ -38,8 +36,4 @@ export function getTorcida(id: string): Torcida | undefined {
 
 export function torcidaOfTeam(team: TeamSide): Torcida {
   return TORCIDAS[team];
-}
-
-export function isClassico(a: string, b: string): boolean {
-  return BY_ID.get(a)?.rivais.includes(b) ?? false;
 }

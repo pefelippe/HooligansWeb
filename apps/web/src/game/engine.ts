@@ -28,6 +28,7 @@ import {
   Predictor,
   sedeFacing,
   segmentBoxHit,
+  throwLanding,
   SHOT_FROM_Y,
   SHOT_TO_Y,
   simSedes,
@@ -49,6 +50,7 @@ import { CharacterView } from './character';
 import { fighterAsset } from './fighterModel';
 import { loadVrmModel, vrmAsset } from './vrmFighter';
 import { CombatFx, type ComicStyle, pointScale } from './fx';
+import { ArmasChao } from './armasChao';
 import { aimDistance, shotLength, ThrowFx } from './throwFx';
 import { ScreenMarkers } from './markers';
 import { CONTEST_COLOR, ControlPoints, POINT_COLORS } from './points';
@@ -56,12 +58,13 @@ import { GameConnection, type Welcome } from './net';
 import { pixelRatioFor, QUALITY_LEVELS, type QualityState, stepQuality } from './quality';
 import { waterTime } from './water';
 import { aplicarHora, bakeEnvironment, CICLO_S, followSun, horaFixa, SHADOW_FOOT, SHADOW_HELI, setShadowArea, type SkyRig } from './sky';
-import { buildScene, dropGates } from './scene';
+import { cadeirasVisiveis } from './arquibancada';
+import { buildScene } from './scene';
 import { CarViews } from './carViews';
 import { initialsOf, inkOn, SHIELD } from '../ui/kit';
-import { setMusicIntensity, startMusic, stopMusic, toggleMusic, isMusicOn } from './music';
+import { cantoDe, cenaDaPartida, fimDaMusica, setMusica, startMusic, stopMusic, toggleMusic, isMusicOn } from './music';
 import { type HitMaterial, isMuted, playSound, setLoopParam, type SoundName, setMuted, startLoop, stopAllLoops, stopLoop } from './sfx';
-import { comboPitch, heartBpm, type Perigo, perigo, reduceFlashes } from './feedback';
+import { pesadoVindo, comboPitch, heartBpm, type Perigo, perigo, reduceFlashes } from './feedback';
 
 /** Golpes que são tiro (pelo id do golpe: o tiro em curso continua mesmo se a última bala tirou a arma da mão). */
 const SHOT_MOVES = new Map(Object.values(DEFAULT_COMBAT_DATA.weapons).flatMap((w) => w.moves.light.filter((m) => m.shot).map((m) => [m.id, m] as const)));
@@ -105,11 +108,15 @@ export interface FeedEntry {
 
 export type WheelKind = 'arma' | 'emote';
 
+export type HitMark = 'normal' | 'forte' | 'ko';
+
 export interface EngineCallbacks {
   onHud(h: HudState): void;
   /** Feed do topo: sistema (nocautes, dominações) ou chat de jogador (`from`). */
   onFeed(e: FeedEntry): void;
   onHitFrom(angleRad: number, damage: number): void;
+  /** Você acertou alguém: marca na mira. */
+  onHitMark(kind: HitMark): void;
   onBuyResult(ok: boolean, item: string, reason?: string): void;
   onMatchEnd(r: MatchResult): void;
   onToggleShop(): void;
@@ -297,6 +304,8 @@ export class GameEngine {
   /** 1ª pessoa valendo neste frame. */
   private fpNow = false;
   private shake = 0;
+  /** Dona da sede sob invasão, para avisar quando a defesa segura. */
+  private sedeInvadida: TeamSide | undefined;
   /** Pulso de zoom da câmera (acerto na fúria), decai até 0. */
   private furyPulse = 0;
   /** Estado do feedback de vida: perigo atual, vida do frame anterior e a marca do próximo "tick" de cura. */
@@ -327,7 +336,7 @@ export class GameEngine {
   private meNow: FighterSnapshot | null = null;
   // Predição do próprio lutador.
   private predictor: Predictor | null = null;
-  /** Colisão que a predição usa (o portão da sede invadida muda nela). */
+  /** Colisão que a predição usa (a sede invadida muda nela). */
   private solids: ReturnType<typeof mapCollision> | null = null;
   private predPrev: Vec2 | null = null;
   /** Correção visual: erro de reconciliação que decai em vez de "teleportar". */
@@ -340,6 +349,9 @@ export class GameEngine {
   private fx: CombatFx | null = null;
   private cars: CarViews | null = null;
   private throwFx: ThrowFx | null = null;
+  private armasChao: ArmasChao | null = null;
+  /** Rivais com pesado vindo em você, já avisados neste golpe. */
+  private readonly pesados = new Set<string>();
   private points: ControlPoints | null = null;
   private markers: ScreenMarkers | null = null;
   /** Camada de DOM dos marcadores (o Game entrega). */
@@ -411,6 +423,7 @@ export class GameEngine {
       },
       onMatchEnd: (r) => {
         this.fireworks(8);
+        fimDaMusica(r.winner === null ? null : r.winner === this.welcome?.team, r.winner);
         cb.onMatchEnd(r);
       },
       onSnapshot: (tick, ackSeq, self, fighters) => this.reconcile(tick, ackSeq, self, fighters),
@@ -430,6 +443,7 @@ export class GameEngine {
     for (const v of this.views.values()) v.dispose();
     this.fx?.dispose();
     this.throwFx?.dispose();
+    this.armasChao?.dispose();
     this.points?.dispose();
     this.markers?.dispose();
     this.cars?.dispose();
@@ -575,6 +589,7 @@ export class GameEngine {
     this.cars?.dispose();
     this.cars = new CarViews(scene, this.map?.boxes ?? [], this.fx);
     this.throwFx = new ThrowFx(scene);
+    this.armasChao = new ArmasChao(scene);
     this.points?.dispose();
     this.points = new ControlPoints(scene, this.map, w.team);
     this.markers?.dispose();
@@ -712,6 +727,7 @@ export class GameEngine {
           if (!mine) break;
           this.comicFx(e.target, crit ? 'heavy' : heavy ? 'heavy' : 'hit', e.knockdown ? 'BAM!' : heavy ? 'POW!' : e.counter ? 'CRACK!' : ['PÁ!', 'TUM!', 'SOC!'][Math.floor(Math.random() * 3)]!, heavy ? 1.3 : 1);
           this.sfxAt(heavy ? 'heavyHit' : 'hit', posOf(e.target), this.materialOf(e.attacker));
+          if (e.attacker === you) this.cb.onHitMark(crit ? 'forte' : 'normal');
           if (e.furyCombo && e.attacker === you) this.furyHitFx(e.target, e.furyCombo);
           // Tremida proporcional ao golpe (dano e derrubada); "reduzir flashes" deixa bem mais leve.
           this.shake = Math.max(this.shake, Math.min(0.5, 0.08 + e.damage * 0.012 + (e.knockdown ? 0.15 : 0)) * (reduceFlashes() ? 0.3 : 1));
@@ -778,14 +794,18 @@ export class GameEngine {
           break;
         }
         case 'income':
-          if (e.team === this.welcome?.team) {
+          // Rei do Morro: sem loja, o dinheiro não serve para nada e não aparece.
+          if (e.team === this.welcome?.team && this.map?.size !== 'morro') {
             this.cb.onNotice?.(`+$${e.amount} de renda · ${e.points} ${e.points === 1 ? 'dominação' : 'dominações'}`, 'cash');
             playSound('buy', { volume: 0.35 });
           }
           break;
         case 'pointMoved': {
           const sede = this.map?.controlPoints.find((d) => d.id === e.point)?.sede;
-          this.cb.onBanner?.(sede === undefined ? `DOMINAÇÃO MUDOU: ${this.dominacao(e.point).toUpperCase()}` : sede === this.welcome?.team ? 'NOSSO PORTÃO CAIU: DEFENDA A SEDE!' : 'O PORTÃO CAIU: TOME A SEDE DELES!', 'capture');
+          const defendida = this.sedeInvadida;
+          this.sedeInvadida = sede;
+          if (sede === undefined && defendida !== undefined) this.cb.onBanner?.(defendida === this.welcome?.team ? 'BASE DEFENDIDA!' : 'ELES SEGURARAM: FALTA 1 PARA VOLTAR', 'capture');
+          else this.cb.onBanner?.(sede === undefined ? `DOMINAÇÃO MUDOU: ${this.dominacao(e.point).toUpperCase()}` : sede === this.welcome?.team ? 'INVASÃO: DEFENDA A BASE!' : 'INVASÃO: TOME A BASE DELES!', 'capture');
           playSound(sede === undefined ? 'uiOk' : 'shout', { volume: 1.2 });
           break;
         }
@@ -798,6 +818,7 @@ export class GameEngine {
           if (mine) this.flying.set(e.target, performance.now() + 700);
           if (e.target === you) this.streak = 0;
           if (e.killer === you) {
+            this.cb.onHitMark('ko');
             // Nocaute seu: câmera lenta curtinha (só aqui), "KABUM!" e a sequência de nocautes.
             if (!reduceFlashes()) this.slowmo = 0.3;
             this.comicFx(e.target, 'boom', 'KABUM!', 2.2);
@@ -880,6 +901,14 @@ export class GameEngine {
           this.damageFx(e.fighter, e.damage, e.fighter === you ? 'taken' : 'other', e.fighter === you);
           if (e.fighter === you) this.sfxAt('land', posOf(e.fighter), undefined, 1.2);
           break;
+        case 'armaPega': {
+          const nome = DEFAULT_COMBAT_DATA.weapons[e.arma]?.nome ?? e.arma;
+          if (e.fighter === you) {
+            playSound('sacar', { volume: 1.2 });
+            this.cb.onBuyResult(true, e.arma);
+          } else feed(`${this.name(e.fighter)} pegou: ${nome}`, false);
+          break;
+        }
         case 'weaponBreak':
           if (e.fighter !== you) break;
           playSound('weaponBreak');
@@ -1270,6 +1299,18 @@ export class GameEngine {
       g.strokeRect(-w / 2, -l / 2, w, v.kind === 'helicoptero' ? w : l);
       g.restore();
     }
+    // Armas no chão (morro): losango amarelo.
+    for (const a of this.conn.latest?.match.armas ?? []) {
+      g.save();
+      g.translate(px(a.x), pz(a.z));
+      g.rotate(Math.PI / 4);
+      g.fillStyle = '#ffd23f';
+      g.strokeStyle = '#0e1116';
+      g.lineWidth = 1;
+      g.fillRect(-3.5, -3.5, 7, 7);
+      g.strokeRect(-3.5, -3.5, 7, 7);
+      g.restore();
+    }
     const allies = fighters.filter((f) => f.team === myTeam && f.state !== 'dead');
     const seen = (f: FighterSnapshot) => allies.some((a) => Math.hypot(a.pos.x - f.pos.x, a.pos.z - f.pos.z) < 16);
     const blink = Math.floor(performance.now() / 300) % 2 === 0;
@@ -1572,6 +1613,7 @@ export class GameEngine {
       if (e.ctrlKey && this.predictor?.self?.vehicle) e.preventDefault();
       if (e.repeat) return;
       if (e.code === 'KeyJ') {
+        if (this.map?.size === 'morro') return this.cb.onBuyResult(false, 'loja', 'loja_fechada');
         this.cb.onToggleShop();
         return;
       }
@@ -1995,6 +2037,28 @@ export class GameEngine {
       else this.fx?.glow.emit(2, { x: r.x, y: r.y + 1, z: r.z }, { color: '#ffb84a', speed: 0.4, up: 0.3, life: 0.35, size: 0.3, grow: 0.05, jitter: 0.3 });
     }
     this.throwFx?.update(dt, this.conn.latest, this.conn.serverTick(now));
+    const kind = me?.inHand;
+    const quem = me && this.inputEnabled && !this.caido && !seated.has(me.id) ? me : null;
+    const travado = quem?.lockTarget ? sample.fighters.find((f) => f.id === quem.lockTarget) : undefined;
+    this.throwFx?.aim(
+      quem && (kind === 'bomba' || kind === 'gas')
+        ? { kind, from: quem.pos, to: throwLanding(quem.pos, quem.y, travado ? yawTo(quem.pos, travado.pos) : this.assistAim(0), this.solids?.boxes, DEFAULT_CONSTANTS.throwables.range) }
+        : null,
+    );
+    this.armasChao?.update(sample.match.armas, now);
+    // Pesado vindo: "!" uma vez e brasa vermelha nas mãos enquanto carrega.
+    for (const f of sample.fighters) {
+      if (!me || f.team === me.team || me.state === 'ko' || me.state === 'dead' || !pesadoVindo(f, me.pos)) {
+        this.pesados.delete(f.id);
+        continue;
+      }
+      if (!this.pesados.has(f.id)) {
+        this.pesados.add(f.id);
+        this.comicFx(f.id, 'heavy', '!', 1.2);
+        this.sfxAt('bigWhoosh', f.pos);
+      }
+      this.fx?.glow.emit(2, { x: f.pos.x, y: f.y + 1.4, z: f.pos.z }, { color: '#ff3b2f', speed: 0.5, up: 0.4, life: 0.3, size: 0.3, grow: 0.05, jitter: 0.5 });
+    }
     for (const [id, v] of this.views) {
       // Fora do snapshot: longe (o servidor só manda quem está perto) ou saiu da partida. Longe só
       // esconde (remontar um boneco VRM a cada vez que alguém cruza a borda pesa); saiu, descarta.
@@ -2110,7 +2174,7 @@ export class GameEngine {
     this.renderer.render(this.scene, this.camera);
     this.points?.update(sample.match.points, now, this.camera.position);
     this.markers?.update(this.camera, me?.pos ?? null, sample.match);
-    if (this.map?.size === 'morro') dropGates(this.scene, this.solids?.sedeAberta, dt);
+    if (this.map) cadeirasVisiveis(this.scene, this.map.stadium, this.camera.position);
     this.dominationNotices(sample.match);
     this.drawMinimap(me, sample.fighters, sample.match.points, sample.match.cars);
     if (this.tabDownAt && !this.scoreboardShown && now - this.tabDownAt >= 220) {
@@ -2138,7 +2202,7 @@ export class GameEngine {
         fighters: sample.fighters,
         roster: this.roster,
         inOwnSede: inSede(this.welcome.team),
-        inEnemySede: !!sedes?.some((sd) => sd.team !== myTeam && inSede(sd.team)),
+        inEnemySede: !!sedes?.some((sd) => sd.team !== myTeam && sd.team !== this.solids?.sedeAberta && inSede(sd.team)),
         inVehicle: !!this.predictor?.self?.vehicle,
         respawnIn: me && (me.state === 'ko' || me.state === 'dead') ? Math.max(0, (me.koTick + sample.match.respawnTicks - tick) / 60) : null,
         pointerLocked: document.pointerLockElement === this.canvas,
@@ -2160,10 +2224,12 @@ export class GameEngine {
         danger: this.danger,
         bpm: me ? heartBpm(me.hp, DEFAULT_COMBAT_DATA.constants.maxHp) : 70,
       });
-      // Música: mais intensa com briga perto e no último minuto.
+      // Música: mais intensa com briga perto, ponto em disputa e no último minuto.
       const near = me ? sample.fighters.filter((f) => f.team !== me.team && Math.hypot(f.pos.x - me.pos.x, f.pos.z - me.pos.z) < 8).length : 0;
       const lastMinute = sample.match.ticksLeft !== null && sample.match.ticksLeft < 60 * 60;
-      setMusicIntensity(Math.min(1, near * 0.25 + (lastMinute ? 0.5 : 0)));
+      const cena = this.map?.size === 'morro' ? cenaDaPartida(sample.match, myTeam, this.solids?.sedeAberta) : 'base';
+      const disputa = this.map?.size === 'morro' && sample.match.points[0]?.contested;
+      setMusica(Math.min(1, near * 0.25 + (lastMinute ? 0.5 : 0) + (disputa ? 0.3 : 0)), cena, me && sedes && this.map?.size === 'morro' ? cantoDe(sedes, me.pos, myTeam, cena) : { time: myTeam, vol: 0 });
     }
   };
 }

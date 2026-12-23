@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
-import { meshopt, prune, simplify, textureCompress, weld } from '@gltf-transform/functions';
+import { dequantize, meshopt, prune, simplify, textureCompress, weld } from '@gltf-transform/functions';
 import { MeshoptDecoder, MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
 import sharp from 'sharp';
 
@@ -29,6 +29,10 @@ const MODELS = [
   ['cruzeiro', 'cruzeiro', 1_000, 512, true],
   ['dragao', 'dragao', 6_000, 1024, true],
   ['espigao', 'espigao', 3_000, 1024, true],
+  ['nuvem-1', 'nuvem-1', 3_000, 512, false],
+  ['banco-reservas', 'banco-reservas', 2_500, 512, true],
+  ['refletor', 'refletor', 500, 512, true],
+  ['lua', 'lua', 1_500, 1024, false],
 ];
 
 await Promise.all([MeshoptDecoder.ready, MeshoptEncoder.ready, MeshoptSimplifier.ready]);
@@ -48,7 +52,7 @@ for (const [from, to, tris, size, quantize] of MODELS.filter(([n]) => process.ar
     weld(),
     ...(count(doc) > tris ? [simplify({ simplifier: MeshoptSimplifier, ratio: tris / count(doc), error: 0.02 })] : []),
     textureCompress({ encoder: sharp, targetFormat: 'webp', resize: [size, size] }),
-    ...(quantize ? [meshopt({ encoder: MeshoptEncoder, level: 'medium' })] : []),
+    ...(quantize ? [meshopt({ encoder: MeshoptEncoder, level: 'medium' })] : [dequantize()]), // o jogo mexe nos vértices: em inteiro comprimido, tudo que passa de ±1 é cortado
     prune(),
   );
   const out = path.join(root, 'apps/web/public/models', `${to}.glb`);

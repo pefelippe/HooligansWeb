@@ -18,8 +18,7 @@
     "eslint": "9.39.5",
     "turbo": "2.11.9",
     "typescript": "5.9.3",
-    "typescript-eslint": "8.72.0",
-    "vitest": "5.0.5"
+    "typescript-eslint": "8.72.0"
   },
   "type": "module"
 }

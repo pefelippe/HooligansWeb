@@ -74,14 +74,44 @@ const PUFFS = 5;
 const BALL_GEO = new THREE.SphereGeometry(1, 16, 12);
 const RING_GEO = new THREE.RingGeometry(0.85, 1, 40);
 
+const DOT_GEO = new THREE.SphereGeometry(0.07, 8, 6);
+const DOTS = 18;
+const _m = new THREE.Matrix4();
+
+/** Altura da lata em voo (t de 0 a 1): a mira desenha o mesmo arco. */
+const arcY = (t: number) => 1.4 * (1 - t) + 4 * ARC * t * (1 - t) * 0.5 + 0.12;
+
 export class ThrowFx {
+  /** Mira do arremesso: pontos no arco e um anel do tamanho do efeito onde cai. */
+  private readonly aimMat = new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide });
+  private readonly aimDots = new THREE.InstancedMesh(DOT_GEO, this.aimMat, DOTS);
+  private readonly aimRing = new THREE.Mesh(RING_GEO, this.aimMat);
   private readonly cans = new Map<string, THREE.Mesh>();
   private readonly clouds = new Map<string, Cloud>();
   private readonly blasts: Blast[] = [];
   private time = 0;
   private readonly tracers: { line: THREE.Mesh; age: number }[] = [];
 
-  constructor(private readonly scene: THREE.Scene) {}
+  constructor(private readonly scene: THREE.Scene) {
+    this.aimDots.frustumCulled = false; // os pontos andam: a esfera de corte ficaria velha
+    this.aimRing.rotation.x = -Math.PI / 2;
+    this.aimDots.visible = this.aimRing.visible = false;
+    scene.add(this.aimDots, this.aimRing);
+  }
+
+  /** Mostra (ou esconde, com null) por onde o arremesso vai e onde cai. */
+  aim(a: { kind: Throwable['kind']; from: Vec2; to: Vec2 } | null): void {
+    this.aimDots.visible = this.aimRing.visible = !!a;
+    if (!a) return;
+    this.aimMat.color.set(a.kind === 'bomba' ? 0xffb347 : 0xd7e8a0);
+    for (let i = 0; i < DOTS; i++) {
+      const t = (i + 2) / (DOTS + 1); // os primeiros ficariam dentro do boneco
+      this.aimDots.setMatrixAt(i, _m.makeTranslation(a.from.x + (a.to.x - a.from.x) * t, arcY(t), a.from.z + (a.to.z - a.from.z) * t));
+    }
+    this.aimDots.instanceMatrix.needsUpdate = true;
+    this.aimRing.position.set(a.to.x, 0.08, a.to.z);
+    this.aimRing.scale.setScalar(T[a.kind].radius);
+  }
 
   explode(pos: Vec2): void {
     const ball = new THREE.Mesh(BALL_GEO, new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
@@ -167,7 +197,7 @@ export class ThrowFx {
         this.cans.set(key, m);
       }
       const t = Math.max(0, Math.min(1, (tick - p.t0) / (p.t1 - p.t0)));
-      m.position.set(p.from.x + (p.to.x - p.from.x) * t, 1.4 * (1 - t) + 4 * ARC * t * (1 - t) * 0.5 + 0.12, p.from.z + (p.to.z - p.from.z) * t);
+      m.position.set(p.from.x + (p.to.x - p.from.x) * t, arcY(t), p.from.z + (p.to.z - p.from.z) * t);
       m.rotation.set(t * 14, 0, t * 9);
     }
     for (const [key, m] of this.cans) {
@@ -226,6 +256,9 @@ export class ThrowFx {
   }
 
   dispose(): void {
+    this.scene.remove(this.aimDots, this.aimRing);
+    this.aimDots.dispose();
+    this.aimMat.dispose();
     for (const m of this.cans.values()) {
       this.scene.remove(m);
     }

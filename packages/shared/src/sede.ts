@@ -72,7 +72,6 @@ export function duplexLayout(len: number, dep: number) {
     busto: { d: g.d0 + 8, e: ec + 4.2 },
   };
 }
-export type DuplexLayout = ReturnType<typeof duplexLayout>;
 
 /** Do projeto (d, e) para o mundo, no lote `lot` com o galpão do lado `side`. */
 export function duplexPoint(lot: Rect, side: -1 | 1, d: number, e: number): Vec2 {

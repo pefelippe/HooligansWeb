@@ -4,7 +4,8 @@ import { TORCIDAS } from './torcidas';
 import { dist } from './combat/geometry';
 import type { PlayerInput } from './combat/input';
 import { buy, type BuyResult } from './combat/shop';
-import { createFighter, giveAllWeapons, createSim, equipItem, type SimEvent, type SimState, spawnPoint, step, type StepHooks } from './combat/sim';
+import { ARMAS_MORRO } from './morroMapa';
+import { createFighter, giveLoadout, pegarArma, temArmaDoMapa, createSim, equipItem, type SimEvent, type SimState, spawnPoint, step, type StepHooks } from './combat/sim';
 import { addMoney, ECONOMY } from './combat/economy';
 import { type PerTeam, perTeam, TEAMS, type TeamSide, TICK_RATE, type Vec2 } from './combat/types';
 import { DEFAULT_COMBAT_DATA } from './combat/weapons';
@@ -16,7 +17,7 @@ import type { CharacterVisual } from './visual';
 //   bandeirão: leve o bandeirão rival para a sua sede (com o seu em casa). Melhor de 3.
 
 //   morro:     mapa pequeno, 2 torcidas rivais e uma dominação só, que muda de lugar de tempos em tempos.
-//              Com 3 dominações, o portão da sede rival cai: tomar a sede vence a partida.
+//              Com 3 dominações, a base rival abre: tomar a base vence a partida.
 export type MatchMode = 'bandeirao' | 'briga' | 'morro';
 
 /** Rei do morro: um ponto ativo por vez, que muda de lugar; captura e placar mais rápidos que na cidade. */
@@ -24,12 +25,19 @@ export const MORRO = {
   /** O ponto muda de lugar a cada 90 s (e volta neutro). */
   moveEveryTicks: 90 * TICK_RATE,
   captureTicks: 5 * TICK_RATE,
+  /** Quanto a base rival fica aberta. */
+  invasaoTicks: 90 * TICK_RATE,
+  /** Tomar a sede (é o fim da partida) demora mais que dominar um lugar. */
+  tomarSedeTicks: 20 * TICK_RATE,
   /** Quem domina ganha +1 a cada 3 s. */
   scoreEveryTicks: 3 * TICK_RATE,
   durationTicks: 8 * 60 * TICK_RATE,
-  perTeam: 5,
+  perTeam: 15,
   /** Dominações (uma por lugar sorteado) para o portão da sede rival cair. */
   dominacoesParaInvadir: 3,
+  /** Arma do mapa: volta (outra) este tempo depois de alguém pegar, e a que distância se pega. */
+  armaVolta: 25 * TICK_RATE,
+  armaAlcance: 1.4,
 } as const;
 
 /**
@@ -94,6 +102,8 @@ export interface MatchResult {
   /** Capturas de bandeirão por time (bandeirão). */
   captures: PerTeam;
   mvp: string | null;
+  /** Morro: acabou com a sede tomada (ausente = decidido no placar). */
+  tomouSede?: true;
   players: PlayerResult[];
   /** Saída da cidade sem fim: `players` só tem quem saiu, com os números da sessão; `winner` é quem liderava. */
   session?: boolean;
@@ -133,6 +143,8 @@ export interface MatchState {
   capturing: PerTeam<ControlPointDef['id'] | null>;
   /** Morro: índice do único ponto que vale agora, e o tick em que ele muda de lugar. */
   morro: { active: number; movesAt: number; /** Dominações de cada time rumo à sede rival. */ conquistas: PerTeam; /** Quem já contou no lugar atual (perder e retomar não soma de novo). */ contou: TeamSide[] } | null;
+  /** Morro: armas no chão, uma por lugar; `volta` = tick em que aparece. */
+  armas: { arma: string; pos: Vec2; volta: number }[];
   /** Morro: time que tomou a sede rival (venceu na hora). */
   tomouSede: TeamSide | null;
   /** null = sem fim (cidade da fila rápida: gente entra e sai, o placar segue). */
@@ -161,6 +173,7 @@ export type PointEvent =
   | { type: 'income'; tick: number; team: TeamSide; amount: number; points: number };
 
 export type FlagEvent =
+  | { type: 'armaPega'; tick: number; fighter: string; arma: string }
   | { type: 'flagTaken'; tick: number; team: TeamSide; by: string }
   | { type: 'flagDropped'; tick: number; team: TeamSide; pos: Vec2 }
   | { type: 'flagReturned'; tick: number; team: TeamSide; by: string | null }
@@ -170,7 +183,7 @@ export type MatchEvent = SimEvent | FlagEvent | PointEvent | CarEvent | { type: 
 
 /** Sedes da simulação a partir do mapa (spawn, zona do galpão). */
 export function simSedes(map: GameMap): SimState['sedes'] {
-  return map.sedes.map((sd) => ({ team: sd.team, pos: sd.spawn, area: sd.area }));
+  return map.sedes.map((sd) => ({ team: sd.team, pos: sd.spawn, area: sd.area, ...(sd.patio && { patio: true }) }));
 }
 
 /** Meta de placar da briga de sala: cresce com o tamanho (mais gente, mais KOs por minuto). */
@@ -193,7 +206,7 @@ export function createMatch(
     arenaHalfSize: Math.max(map.halfW, map.halfD, map.northZ ?? 0), // o mar (northZ) passa da borda
     collision: mapCollision(map),
     // Na partida, HP 0 deixa caído: dá para ser levantado por um aliado.
-    rules: { allWeapons: true },
+    rules: mode === 'morro' ? { kit: true } : { allWeapons: true },
   });
   // Bandeirão: só entre as torcidas 0 e 1 (todo mapa tem as duas sedes).
   const flag = (team: 0 | 1): FlagState => {
@@ -213,6 +226,7 @@ export function createMatch(
     capturing: perTeam<ControlPointDef['id'] | null>(() => null),
     morro: mode === 'morro' ? { active: seed % map.controlPoints.filter((c) => c.sede === undefined).length, movesAt: MORRO.moveEveryTicks, conquistas: perTeam(), contou: [] } : null,
     tomouSede: null,
+    armas: mode === 'morro' ? ARMAS_MORRO.lugares.map((pos, i) => ({ arma: ARMAS_MORRO.ids[(seed + i) % ARMAS_MORRO.ids.length]!, pos: { ...pos }, volta: 0 })) : [],
     points: map.controlPoints.map((cp) => ({ id: cp.id, owner: null, capTeam: null, progress: 0, contested: false })),
     playerCaptures: {},
     endsAtTick: durationTicks,
@@ -232,17 +246,13 @@ export function sedeFacing(map: GameMap, team: TeamSide): number {
   return (-(map.sedes.find((sd) => sd.team === team)?.side ?? (team === 0 ? -1 : 1)) * Math.PI) / 2;
 }
 
-export function teamCount(m: MatchState, team: TeamSide, filter: (r: RosterEntry) => boolean = () => true): number {
-  return Object.values(m.roster).filter((r) => r.team === team && filter(r)).length;
-}
-
 export function addPlayer(m: MatchState, entry: RosterEntry): Fighter {
   const existing = m.sim.fighters.find((f) => f.id === entry.id);
   if (existing) return existing;
   m.roster[entry.id] = entry;
   const index = m.sim.fighters.length;
   const f = createFighter({ id: entry.id, team: entry.team, level: entry.level ?? 1, pos: spawnPoint(m.sim, entry.team, index), facing: sedeFacing(m.map, entry.team) });
-  if (m.sim.rules?.allWeapons) giveAllWeapons(f);
+  giveLoadout(m.sim, f);
   // Entrar já com a proteção de spawn.
   f.protectedUntil = m.sim.tick + 180;
   m.sim.fighters.push(f);
@@ -261,6 +271,8 @@ export function matchBuy(m: MatchState, id: string, itemId: string): BuyResult |
   if (m.phase !== 'playing') return { ok: false, reason: 'partida_encerrada' };
   const f = m.sim.fighters.find((x) => x.id === id);
   if (!f) return { ok: false, reason: 'jogador_inexistente' };
+  // Com a loja grátis, comprar daria a volta no kit e na disputa pelas armas do mapa.
+  if (m.morro) return { ok: false, reason: 'loja_fechada' };
   return buy(m.sim, f, itemId);
 }
 
@@ -272,7 +284,7 @@ export function matchEquip(m: MatchState, id: string, itemId: string): ReturnTyp
   const f = m.sim.fighters.find((x) => x.id === id);
   if (!f || m.phase !== 'playing' || !isAlive(f)) return null;
   if (equipItem(f, itemId)) return null;
-  const r = buy(m.sim, f, itemId);
+  const r = matchBuy(m, id, itemId);
   if (r.ok) equipItem(f, itemId);
   return r;
 }
@@ -473,12 +485,15 @@ export function stepMatch(m: MatchState, inputs: Readonly<Record<string, PlayerI
   }
   if (m.mode === 'bandeirao') stepFlags(m, events);
   else stepPoints(m, events);
+  stepArmas(m, events);
   const target = m.scoreToWin;
   const won =
     (m.mode === 'bandeirao' && m.captures.some((n) => n >= DEFAULT_COMBAT_DATA.constants.flag.capturesToWin)) ||
     (target !== null && m.score.some((n) => n >= target)) ||
     m.tomouSede !== null;
-  if (won || (m.endsAtTick !== null && m.sim.tick >= m.endsAtTick)) {
+  // Invasão em andamento quando o tempo acaba: vai até o fim (o ponto muda de lugar ou a sede cai).
+  const invadindo = m.morro !== null && m.map.controlPoints[m.morro.active]?.sede !== undefined;
+  if (won || (m.endsAtTick !== null && m.sim.tick >= m.endsAtTick && !invadindo)) {
     m.phase = 'ended';
     for (const fl of m.flags) {
       const carrier = fighter(m, fl.carrier);
@@ -500,7 +515,7 @@ function stepPoints(m: MatchState, events: MatchEvent[]): void {
   const presentAt = perTeam<Set<string>>(() => new Set());
   const morro = m.morro;
   if (morro && s.tick >= morro.movesAt) movePoint(m, morro, events);
-  const captureTicks = morro ? MORRO.captureTicks : CONTROL.captureTicks;
+  const captureTicks = !morro ? CONTROL.captureTicks : m.map.controlPoints[morro.active]?.sede !== undefined ? MORRO.tomarSedeTicks : MORRO.captureTicks;
   let invadir: TeamSide | null = null;
   m.points.forEach((p, i) => {
     const def = m.map.controlPoints[i];
@@ -509,8 +524,11 @@ function stepPoints(m: MatchState, events: MatchEvent[]): void {
     for (const f of s.fighters) if (!f.vehicle && isAlive(f) && inDominacao(f.pos, def)) inside[f.team].push(f);
     const present = TEAMS.filter((t) => inside[t].length > 0);
     for (const t of present) presentAt[t].add(p.id);
-    p.contested = present.length > 1;
-    if (present.length !== 1) return;
+    // Morro: quem tem mais gente de pé no lugar avança (empate congela). Na cidade, um rival basta para travar.
+    present.sort((a, b) => inside[b].length - inside[a].length);
+    const vantagem = present.length ? inside[present[0]!].length - (present[1] === undefined ? 0 : inside[present[1]].length) : 0;
+    p.contested = present.length > 1 && (!morro || vantagem === 0);
+    if (!present.length || p.contested) return;
     const team = present[0] as TeamSide;
     // Tomar (ou neutralizar) local que não é seu: só um por vez.
     if (p.owner !== team) {
@@ -518,7 +536,7 @@ function stepPoints(m: MatchState, events: MatchEvent[]): void {
       if (lock !== null && lock !== p.id) return;
       m.capturing[team] = p.id;
     }
-    const rate = Math.min(CONTROL.maxSpeedup, 1 + 0.5 * (inside[team].length - 1)) / captureTicks;
+    const rate = Math.min(CONTROL.maxSpeedup, 1 + 0.5 * (vantagem - 1)) / captureTicks;
     if (p.owner === team) {
       // Recupera a própria barra.
       p.capTeam = team;
@@ -592,21 +610,41 @@ function stepPoints(m: MatchState, events: MatchEvent[]): void {
 /**
  * Morro: o ponto vai para outro lugar (sorteado pela seed, nunca o mesmo) e todos voltam neutros.
  * `sede`: vai para esta sede. Ela já começa dominada pelo dono, com o portão no chão. Se a invasão não
- * der certo até o ponto mudar de novo, o portão volta e quem invadia recomeça a contagem.
+ * der certo até o ponto mudar de novo, o portão volta e quem invadia fica a uma dominação de tentar de novo.
  */
 function movePoint(m: MatchState, morro: NonNullable<MatchState['morro']>, events: MatchEvent[], sede?: number): void {
   const n = m.map.controlPoints.filter((c) => c.sede === undefined).length;
   const defendida = m.map.controlPoints[morro.active]?.sede;
-  if (defendida !== undefined) for (const t of m.teams) if (t !== defendida) morro.conquistas[t] = 0;
+  if (defendida !== undefined) for (const t of m.teams) if (t !== defendida) morro.conquistas[t] = MORRO.dominacoesParaInvadir - 1;
   morro.active = sede ?? (n > 1 ? ((morro.active % n) + 1 + ((m.seed + m.sim.tick) % (n - 1))) % n : 0);
   morro.contou = [];
-  morro.movesAt = m.sim.tick + MORRO.moveEveryTicks;
+  morro.movesAt = m.sim.tick + (sede === undefined ? MORRO.moveEveryTicks : MORRO.invasaoTicks);
   for (const p of m.points) Object.assign(p, { owner: null, capTeam: null, progress: 0, contested: false });
   for (const t of TEAMS) m.capturing[t] = null;
   const dona = m.map.controlPoints[morro.active]!.sede;
   if (dona !== undefined) Object.assign(m.points[morro.active]!, { owner: dona, capTeam: dona, progress: 1 });
   if (m.sim.collision) m.sim.collision.sedeAberta = dona;
   events.push({ type: 'pointMoved', tick: m.sim.tick, point: m.points[morro.active]!.id });
+}
+
+/** Quem passa por cima pega (o mais perto, se chegarem juntos). */
+function stepArmas(m: MatchState, events: MatchEvent[]): void {
+  const s = m.sim;
+  for (const a of m.armas) {
+    if (s.tick < a.volta) continue;
+    let quem: Fighter | null = null;
+    for (const f of s.fighters) {
+      if (!isAlive(f) || f.vehicle || f.y > 1 || temArmaDoMapa(f)) continue;
+      const d = dist(f.pos, a.pos);
+      if (d <= MORRO.armaAlcance && (!quem || d < dist(quem.pos, a.pos))) quem = f;
+    }
+    if (!quem) continue;
+    pegarArma(quem, a.arma);
+    events.push({ type: 'armaPega', tick: s.tick, fighter: quem.id, arma: a.arma });
+    const ids: readonly string[] = ARMAS_MORRO.ids;
+    a.arma = ids[(ids.indexOf(a.arma) + 1) % ids.length]!;
+    a.volta = s.tick + MORRO.armaVolta;
+  }
 }
 
 export function computeResult(m: MatchState): MatchResult {
@@ -624,7 +662,7 @@ export function computeResult(m: MatchState): MatchResult {
   // Bandeirão: mais capturas; briga (ou empate): placar.
   const winner = m.tomouSede ?? (m.mode === 'bandeirao' ? leader(m.captures) : null) ?? leader(m.score);
   const ranked = [...players].sort((p, q) => q.captures - p.captures || q.kos - p.kos || q.assists - p.assists || p.deaths - q.deaths);
-  return { mode: m.mode, winner, score: [...m.score], pointScore: [...m.pointScore], captures: [...m.captures], mvp: ranked[0]?.id ?? null, players };
+  return { mode: m.mode, winner, score: [...m.score], pointScore: [...m.pointScore], captures: [...m.captures], mvp: ranked[0]?.id ?? null, ...(m.tomouSede !== null ? { tomouSede: true as const } : {}), players };
 }
 
 /** Time com o maior valor, ou null se houver empate no topo. */
@@ -632,8 +670,4 @@ export function leader(values: Readonly<PerTeam>): TeamSide | null {
   const top = Math.max(...values);
   const at = TEAMS.filter((t) => values[t] === top);
   return at.length === 1 ? (at[0] as TeamSide) : null;
-}
-
-export function aliveCount(m: MatchState, team: TeamSide): number {
-  return m.sim.fighters.filter((f) => f.team === team && isAlive(f)).length;
 }

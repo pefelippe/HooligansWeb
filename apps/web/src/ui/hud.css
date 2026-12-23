@@ -13,16 +13,16 @@
 .h-chips:empty { display: none; }
 .h-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 
-/* durabilidade em blocos: --n = golpes que a arma aguenta */
-.h-dur { display: block; margin-top: 6px; }
-.meter.dur, .meter.dur > i { border-radius: 0; }
-.meter.dur { height: 5px; }
-.meter.dur > i { background: var(--accent); }
-.meter.dur::after { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 calc(100% / var(--n) - 3px), #080a0e calc(100% / var(--n) - 3px) calc(100% / var(--n))); }
 
 /* ------------------------------------------------------------ centro: mira, alertas */
 .crosshair { position: absolute; left: 50%; top: 50%; width: 14px; height: 14px; margin: -7px; pointer-events: none; opacity: 0.75;
   background: linear-gradient(#fffc, #fffc) center / 2px 100% no-repeat, linear-gradient(#fffc, #fffc) center / 100% 2px no-repeat; filter: drop-shadow(0 0 2px #000); }
+/* acertou: X na mira; amarelo no golpe forte, vermelho no nocaute */
+.hitmark { --c: #fff; position: absolute; left: 50%; top: 50%; width: 30px; height: 30px; margin: -15px; pointer-events: none; filter: drop-shadow(0 0 2px #000); animation: hitmark 0.22s ease-out forwards;
+  background: linear-gradient(var(--c), var(--c)) center top / 3px 9px no-repeat, linear-gradient(var(--c), var(--c)) center bottom / 3px 9px no-repeat, linear-gradient(var(--c), var(--c)) left center / 9px 3px no-repeat, linear-gradient(var(--c), var(--c)) right center / 9px 3px no-repeat; }
+.hitmark.forte { --c: #ffd23f; width: 38px; height: 38px; margin: -19px; }
+.hitmark.ko { --c: #ff4d5e; width: 48px; height: 48px; margin: -24px; animation-duration: 0.45s; }
+@keyframes hitmark { from { transform: rotate(45deg) scale(1.35); } 60% { transform: rotate(45deg) scale(1); opacity: 1; } to { transform: rotate(45deg) scale(1); opacity: 0; } }
 .lock-tag { position: absolute; left: 50%; top: 54%; transform: translateX(-50%); padding: 3px 10px; font: 700 11px var(--ui); text-transform: uppercase; letter-spacing: 0.08em; color: #ffd6da; background: rgba(227, 6, 19, 0.18); border: 1px solid rgba(255, 77, 94, 0.6); border-radius: 3px; pointer-events: none; }
 .hitdir { position: absolute; left: 50%; top: 50%; width: 300px; height: 300px; pointer-events: none; animation: fade 0.7s ease-out forwards; }
 .hitdir i { position: absolute; left: 50%; top: 0; width: 80px; height: 14px; margin-left: -40px; border-radius: 50% 50% 0 0 / 100% 100% 0 0; border-top: 4px solid rgba(255, 60, 70, 0.95); filter: drop-shadow(0 0 6px rgba(255, 40, 50, 0.8)); }
@@ -43,21 +43,14 @@
 .lock-hint { position: absolute; left: 50%; top: 78px; transform: translateX(-50%); padding: 3px 12px; font-size: 11px; color: #c9d0da; background: var(--glass); border-radius: 999px; pointer-events: none; }
 
 /* ------------------------------------------------------------ comandos (H) */
-.h-help { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; font-size: 11px; color: #a3acb9; background: var(--glass); border-radius: 999px; opacity: 0.6; pointer-events: none; }
 .controls { position: absolute; right: 18px; top: 50%; transform: translateY(-50%); display: grid; grid-template-columns: repeat(2, auto); gap: 5px 16px; padding: 12px 14px; font-size: 12px; background: var(--glass); border: 1px solid var(--glass-line); border-radius: 12px; backdrop-filter: blur(8px); pointer-events: none; }
 .controls > div { display: flex; align-items: center; gap: 8px; }
-@media (max-width: 1100px) { .controls, .h-help { display: none; } }
+@media (max-width: 1100px) { .controls { display: none; } }
 
 /* ------------------------------------------------------------ loja de itens */
 
 .h-ko-shop { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 10px; color: var(--accent) !important; font-weight: 600; }
-.price { font: 800 20px var(--display); color: var(--cash); }
-.price.short { color: var(--danger); }
 
-.meter.stat { height: 6px; }
-.meter.stat > i { background: var(--accent); }
-@media (max-width: 720px) {
-}
 
 /* Fúria (anti-cerco): só aparece quando está enchendo. */
 
@@ -97,15 +90,14 @@
   --accent: var(--hud-acc); --cash: #7dff8a; --danger: var(--hud-hp);
   font-family: var(--hud-font);
 }
-.status-banner, .lock-hint, .h-help, .controls {
+.status-banner, .lock-hint, .controls {
   color: #fff; background: var(--hud-panel); border: 0; border-radius: 0; box-shadow: none; text-shadow: none; backdrop-filter: none;
 }
 .status-banner, .controls { clip-path: var(--hud-cut); }
-.lock-hint, .h-help, .channel span { clip-path: var(--hud-skew); }
+.lock-hint, .channel span { clip-path: var(--hud-skew); }
 .game .key { min-width: 20px; height: 20px; padding: 0 5px; font: 800 11px var(--hud-font); color: #10131c; background: #f2f4f8; border: 0; border-radius: 3px; box-shadow: 0 2px 0 rgba(0, 0, 0, 0.55); }
 .game .meter { background: rgba(0, 0, 0, 0.5); border-radius: 0; }
 .game .meter > i { border-radius: 0; }
-.game .meter > em { background: #fff; }
 .h-gain { font-family: var(--hud-big) !important; font-weight: 400; font-style: italic; font-variant-numeric: tabular-nums; }
 .h-sec { font: 800 10px var(--hud-font); letter-spacing: 0.14em; text-transform: uppercase; color: var(--hud-acc); }
 @keyframes hud-pulse { 50% { opacity: 0.55; } }
@@ -124,9 +116,6 @@
 
 .h-gain { position: absolute; right: 12px; bottom: calc(100% + 2px); font-size: 24px; color: var(--cash); text-shadow: 0 2px 0 #000; pointer-events: none; animation: cash-up 1.6s ease-out forwards; }
 @keyframes cash-up { 0% { opacity: 0; transform: translateY(10px) scale(1.3); } 15% { opacity: 1; transform: none; } 75% { opacity: 1; } 100% { opacity: 0; transform: translateY(-18px); } }
-.meter.dur { height: 5px; }
-.meter.dur > i { background: var(--hud-acc); }
-.meter.dur::after { background: repeating-linear-gradient(90deg, transparent 0 calc(100% / var(--n) - 3px), rgba(9, 11, 20, 0.95) calc(100% / var(--n) - 3px) calc(100% / var(--n))); }
 
 /* centro e avisos */
 .channel span { align-self: center; padding: 3px 16px; background: var(--hud-panel); font: 800 12px var(--hud-font); text-transform: uppercase; letter-spacing: 0.06em; text-shadow: none; }
@@ -137,7 +126,6 @@
 .status-banner.ko h2 { color: var(--hud-hp); }
 .h-ko-shop { color: var(--hud-acc) !important; }
 .lock-hint { top: auto; bottom: 64px; padding: 4px 16px; font: 700 11px var(--hud-font); }
-.h-help { top: auto; bottom: 130px; transform: none; right: 18px; padding: 3px 14px; font: 700 11px var(--hud-font); color: var(--hud-muted); opacity: 1; }
 .controls { right: 18px; font-family: var(--hud-font); }
 
 /* ------------------------------------------------------------ janelas: loja, placar (Tab), resultado e menu do Esc
@@ -147,9 +135,6 @@
   color: #eef2f7; background: rgba(14, 19, 26, 0.96); border: 1px solid rgba(198, 255, 61, 0.14); border-radius: 14px; box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6); backdrop-filter: blur(8px); font-family: var(--hud-font);
 }
 .game .panel .key, .h-menu .key { color: #eef2f7; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.26); border-bottom-width: 2px; }
-.h-inv .cash dd, .price { font-family: var(--hud-num); color: var(--hud-acc); }
-.price.short { color: var(--hud-hp); }
-.meter.stat > i { background: var(--hud-acc); }
 
 /* placar (Tab) e resultado */
 .game .panel h2 { font: 700 24px var(--hud-font); letter-spacing: -0.01em; text-transform: none; }
@@ -193,7 +178,7 @@
    Topo: chat (esq.), dominação (meio), dinheiro e avisos (dir.). Direita: status em quadrados.
    Embaixo: local + minimapa (esq.), dica + barra de itens 1–5 (meio), arma na mão (dir.). */
 .game { --gx: rgba(8, 10, 16, 0.72); --gx-line: rgba(255, 255, 255, 0.1); --gx-txt: #e9edf3; --gx-mute: #93a1b4; }
-.hx-chat, .hx-chip, .hx-toast, .hx-loc, .hx-prompt, .hx-slot, .hx-weapon, .rw-stats { background: var(--gx); border: 1px solid var(--gx-line); border-radius: 12px; color: var(--gx-txt); box-sizing: border-box; }
+.hx-chat, .hx-chip, .hx-toast, .hx-loc, .hx-prompt, .hx-slot, .hx-weapon { background: var(--gx); border: 1px solid var(--gx-line); border-radius: 12px; color: var(--gx-txt); box-sizing: border-box; }
 .hx-prompt .key, .hx-weapon .key, .rw-center .key { min-width: 26px; height: 26px; padding: 0 7px; border-radius: 6px; font-size: 12px; box-shadow: none; }
 @keyframes hx-in { from { opacity: 0; transform: translateY(4px); } }
 
@@ -210,6 +195,9 @@
 .hx-dom > span > i { width: 220px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.18); overflow: hidden; }
 .hx-dom > span > i > i { display: block; height: 100%; transition: width 0.3s; }
 .hx-dom.enemy > span { color: #ff8a96; }
+.hx-dom > small { font: 600 13px/1 var(--hud-font); color: #dfe4ec; text-shadow: 0 1px 3px #000; }
+.hx-dom.urgente > b { color: var(--hud-acc); }
+.result-banner span > small { display: block; text-align: center; margin-top: 6px; font: 600 14px/1.2 var(--hud-font); letter-spacing: 0; text-transform: none; }
 
 /* topo à direita: chips e avisos */
 .hx-tr { position: absolute; right: 24px; top: 24px; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; pointer-events: none; }
@@ -295,7 +283,6 @@
 .hx-weapon > div { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .hx-weapon b { font: 400 22px/1 var(--hud-big); letter-spacing: 0.03em; text-transform: uppercase; color: #fff; }
 .hx-weapon > div > span:last-child { display: flex; align-items: center; gap: 8px; font: 600 12px/1 var(--hud-font); color: var(--gx-mute); }
-.hx-weapon .h-dur { width: 140px; margin: 0; }
 .hx-weapon > .item-icon { color: #e9edf3; }
 .hx-weapon.throw > .item-icon { color: #ff8a3d; }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getTorcida, isClassico, torcidaOfTeam, TORCIDAS, TORCIDAS_ATIVAS } from '../src';
+import { getTorcida, torcidaOfTeam, TORCIDAS, TORCIDAS_ATIVAS } from '../src';
 
 describe('torcidas', () => {
   it('duas no jogo, na ordem do time; aposentada não vale mais como escolha', () => {
@@ -14,8 +14,7 @@ describe('torcidas', () => {
   it('rivalidade é simétrica', () => {
     for (const t of TORCIDAS_ATIVAS) {
       for (const r of t.rivais) {
-        expect(getTorcida(r)).toBeDefined();
-        expect(isClassico(r, t.id)).toBe(true);
+        expect(getTorcida(r)?.rivais).toContain(t.id);
       }
     }
   });

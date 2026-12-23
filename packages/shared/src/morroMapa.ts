@@ -1,108 +1,135 @@
-import type { Box, Circle, ControlPointDef, Decor, GameMap } from './map';
+import { CAR } from './cars';
+import { estadioAberto } from './city';
+import type { TeamSide, Vec2 } from './combat/types';
+import { type Box, CAR_COLORS, type Circle, type ControlPointDef, type GameMap, type SedeDef } from './map';
 
-// Mapa do Rei do Morro (200 × 80 m), espelhado em x: as duas torcidas correm a mesma distância.
+// Mapa do Rei do Morro: um quadrado de 210 × 210 m, só estacionamento, com o Castelão no centro.
+// Cada torcida tem uma base no meio de uma lateral: o corredor e as vagas vazias em volta, sem muro nem grade.
+// O mapa é igual girado meia volta (x, z → -x, -z): as duas torcidas correm a mesma distância até cada dominação.
 //
-//   norte   feirinha da sede │ parque · BILHETERIA · parque │ feirinha da sede      (Castelão atrás)
-//           ═ sede ═         │ food trucks   │   food trucks│         ═ sede ═
-//   meio    portão ──────────┼── avenida · PRAÇA DA ARENA · avenida ──┼────────── portão
-//           ═ sede ═         │ contêineres   │  contêineres │         ═ sede ═
-//   sul     campinho         │ paredão · FEIRINHA · paredão │ campinho
-//
-// Livres de ponta a ponta para os bots: z = 0, z = ±22 (lanes) e o eixo x = 0.
+//   ┌──────────────────────────┐   norte = +z, oeste = +x
+//   │ vagas   [NORTE]   vagas  │
+//   │ vagas    ▒▒▒▒▒    vagas  │
+//   │ [base 2] ▒[G]▒  [base 1] │   [G] gramado, por quatro túneis
+//   │ vagas    ▒▒▒▒▒    vagas  │
+//   │ vagas    [SUL]    vagas  │
+//   └──────────────────────────┘
 
-/** Três lugares com cara própria, à mesma distância das duas sedes. */
 export const DOMINACOES_MORRO: ControlPointDef[] = [
-  { id: 'bilheteria', nome: 'Bilheteria do Castelão', curto: 'Bilheteria', area: [{ x: 0, z: 30.5, hw: 12, hd: 6.5 }], label: { x: 0, z: 30.5 } },
-  { id: 'praca', nome: 'Praça da Arena', curto: 'Praça', area: [{ x: 0, z: 0, hw: 12, hd: 7 }], label: { x: 0, z: 0 } },
-  { id: 'feirinha', nome: 'Feirinha do Espetinho', curto: 'Feirinha', area: [{ x: 0, z: -29.5, hw: 20, hd: 6 }], label: { x: 0, z: -29.5 } },
+  { id: 'est-sul', nome: 'Estacionamento Sul', curto: 'Est. Sul', area: [{ x: 0, z: -80, hw: 12, hd: 14 }], label: { x: 0, z: -80 } },
+  { id: 'gramado', nome: 'Gramado do Castelão', curto: 'Gramado', area: [{ x: 0, z: 0, hw: 14, hd: 9 }], label: { x: 0, z: 0 } },
+  { id: 'est-norte', nome: 'Estacionamento Norte', curto: 'Est. Norte', area: [{ x: 0, z: 80, hw: 12, hd: 14 }], label: { x: 0, z: 80 } },
 ];
 
-/** Centro (|x|) das faixas ao lado das sedes e meia-largura delas. */
-const LADO = { x: 70, hw: 28 };
-const TOLDOS = ['#e94f37', '#f6c445', '#2a9d8f', '#f77f00', '#8ac926'];
+/** Onde as armas melhores aparecem: na boca dos túneis dos lados, um par igual para as duas sedes. */
+export const ARMAS_MORRO = { lugares: [{ x: 0, z: 50 }, { x: 0, z: -50 }], ids: ['taco', 'barra', 'punhal'] } as const;
 
-export function morroLayout(out: { boxes: Box[]; circles: Circle[]; decor: Decor[]; ground: NonNullable<GameMap['ground']> }): void {
-  const box = (x: number, z: number, hw: number, hd: number, h: number, kind: Box['kind'], color: string, extra: Partial<Box> = {}) => out.boxes.push({ x, z, hw, hd, h, kind, color, ...extra });
-  const piso = (kind: NonNullable<GameMap['ground']>[number]['kind'], x: number, z: number, hw: number, hd: number) => out.ground.push({ kind, x, z, hw, hd });
-  const arvore = (x: number, z: number) => out.decor.push({ kind: 'arvore', x, z, w: 4, d: 4, h: 6 });
-  const poste = (x: number, z: number) => out.circles.push({ x, z, r: 0.25, kind: 'poste' });
-  let n = 0;
-  const barraca = (x: number, z: number) => box(x, z, 1.4, 1.4, 2.5, 'barraca', TOLDOS[n++ % TOLDOS.length]!);
-  /** Mesa com guarda-sol. */
-  const mesa = (x: number, z: number) => {
-    box(x, z, 0.8, 0.8, 0.8, 'movel', '#555', { movel: 'mesa' });
-    out.decor.push({ kind: 'guarda-sol', x, z, w: 2.8, d: 2.8, h: 2.6, color: TOLDOS[n++ % TOLDOS.length]! });
+/** Bancos de reservas na beira do gramado, um para cada torcida. */
+export const BANCOS_MORRO = [{ x: 12, z: -23.4 }, { x: -12, z: 23.4 }] as const;
+
+/** Largura da vaga (m), a mesma da cidade. */
+const VAGA = 3.2;
+const MODELOS = ['gol', 'fiesta', 'tiggo', 'gol', 'civic', 'picape', 'kombi'] as const;
+/**
+ * Quadras de cada lado: duas fileiras de costas uma para a outra, a cada 20 m, com um corredor entre elas. Ao norte e
+ * ao sul correm em x (`v` é o |z| do meio); nas laterais (`lado`) acompanham a grade, em z (`v` é o |x|), e os carros
+ * ficam deitados. Inteiras, sem rua cortando: atravessa-se pela avenida do meio, pela ponta ou por uma vaga vazia.
+ */
+const QUADRAS = [
+  { v: 87, ini: 9.4, vagas: 15, lado: true },
+  { v: 70, ini: 4.5, vagas: 28, lado: false },
+  { v: 90, ini: 4.5, vagas: 28, lado: false },
+] as const;
+/** Faixa sem carro parado em volta da parede do estádio (m): calçada e a via de contorno. */
+export const LIVRE_ESTADIO = 25;
+/** Canteiro em cada ponta da quadra: fica no lugar de meia vaga. */
+export const CANTEIRO = VAGA / 2;
+/** Do meio da quadra ao centro de cada fileira: sobra a calçada entre as duas (meia-largura `CALCADA_MORRO`). */
+const FILEIRA = 4;
+export const CALCADA_MORRO = 0.9;
+/** Corredores e ruas por onde os bots andam. */
+const NOS_Z = [0, 20, 40, 60, 80, 99];
+const NOS_X = [0, 17, 33.6, 50, 66.2, 76, 98.5];
+
+export interface Quadra {
+  /** Começo e fim das vagas no comprimento (os canteiros ficam por fora), e a linha do meio, entre as duas fileiras. */
+  u0: number;
+  u1: number;
+  v: number;
+  vagas: number;
+  /** Quadra das laterais: o comprimento corre em z, não em x. */
+  lado: boolean;
+}
+
+/** Ponto do mapa a `u` no comprimento e `v` na largura de uma quadra. */
+export const naQuadra = (lado: boolean, u: number, v: number): Vec2 => (lado ? { x: v, z: u } : { x: u, z: v });
+
+/**
+ * Quadras do estacionamento: duas fileiras de costas uma para a outra. Entram inteiras ou não entram, então toda
+ * fileira começa e termina na mesma linha; onde não cabem (perto do estádio) fica pátio livre.
+ */
+export function quadrasMorro(S: GameMap['stadium']): Quadra[] {
+  // Distância até a parede oval, por amostras de 2°: sobra no máximo uns centímetros de erro.
+  const longe = ({ x, z }: Vec2) => {
+    for (let a = 0; a < Math.PI * 2; a += Math.PI / 90) if (Math.hypot(x - S.x - Math.cos(a) * S.rx, z - S.z - Math.sin(a) * S.rz) < LIVRE_ESTADIO) return false;
+    return true;
   };
-  const canteiro = (x: number, z: number, hw: number, hd: number) => box(x, z, hw, hd, 0.9, 'canteiro', '#b9b2a4');
-
-  // ---------------------------------------------------------------- pisos: cada lugar tem o seu
-  piso('calcada', 0, 0, 15.5, 9.5);
-  piso('praca', 0, 0, 12, 7);
-  piso('calcada', 0, 31, 15.5, 9);
-  piso('praca', 0, 30.5, 12, 6.5);
-  piso('calcada', 0, -31.5, 23, 8.5);
-  piso('praca', 0, -29.5, 20, 6);
-  for (const s of [-1, 1]) {
-    piso('concreto', s * 28, 14, 10.5, 5);
-    piso('concreto', s * 28, -14, 10.5, 5);
-    piso('grama', s * 28.5, 32, 11, 8);
-    piso('grama', s * 32.5, -32, 7.5, 8);
-    piso('calcada', s * LADO.x, 31.5, LADO.hw, 8.5);
-    piso('grama', s * LADO.x, -31.5, LADO.hw, 8.5);
-  }
-
-  // ---------------------------------------------------------------- bilheteria (norte)
-  box(0, 38.6, 10, 1.2, 3.2, 'bilheteria', '#f2efe6');
-  for (const s of [-1, 1]) {
-    for (const z of [27.5, 33]) box(s * 6.5, z, 2.5, 0.12, 1.1, 'barreira', '#aab2bd');
-    canteiro(s * 13.8, 30.5, 0.7, 3);
-  }
-
-  // ---------------------------------------------------------------- feirinha (sul): barracas no fundo, mesas na frente
-  for (const x of [0, -6, 6, -12, 12, -18, 18]) barraca(x, -37.4);
-
-  for (const s of [-1, 1]) {
-    for (const [x, z] of [[7, -32.5], [13, -28], [17.5, -32.5]] as const) mesa(s * x, z);
-    // Praça: canteiros nos cantos dão cobertura sem tapar a bandeira.
-    for (const z of [-5.6, 5.6]) canteiro(s * 8.5, z, 2, 0.6);
-
-    // -------------------------------------------------------------- food trucks (norte do meio)
-    box(s * 22, 15.5, 3, 1.3, 2.9, 'foodtruck', s < 0 ? '#2a9d8f' : '#f77f00');
-    box(s * 33.5, 15.5, 3, 1.3, 2.9, 'foodtruck', '#f6c445');
-    for (const x of [22, 27.8, 33.5]) mesa(s * x, 11);
-
-    // -------------------------------------------------------------- contêineres e os únicos carros parados (sul do meio)
-    box(s * 21, -15, 3, 1.25, 2.6, 'container', '#1d7874');
-    box(s * 34, -12.5, 3, 1.25, 2.6, 'container', '#c8553d');
-    for (const [x, color] of [[26.2, '#f2f2f2'], [29, '#8b1e2d']] as const) box(s * x, -14, 0.95, 2.2, 1.45, 'carro', color);
-
-    // -------------------------------------------------------------- parque (norte) e paredão de som (sul)
-    for (const [x, z] of [[20, 37], [27, 36.5], [35, 37], [22, 27], [35.5, 27.5]] as const) arvore(s * x, z);
-    for (const x of [24.5, 31]) box(s * x, 33, 1, 0.3, 0.45, 'banco', '#8a6b45');
-    box(s * 29, 28, 1.6, 1.2, 2.6, 'quiosque', '#2a9d8f');
-    box(s * 33, -38, 3.4, 0.8, 2.8, 'som', '#17181c');
-    for (const [x, z] of [[28, -27], [38, -27.5]] as const) arvore(s * x, z);
-    box(s * 33, -29, 1, 0.3, 0.45, 'banco', '#8a6b45');
-
-    // -------------------------------------------------------------- ao lado da sede, sul: campinho com arquibancada
-    const cx = s * LADO.x;
-    out.decor.push({ kind: 'campinho', x: cx, z: -31, w: 34, d: 14, h: 0 });
-    for (const g of [-1, 1]) {
-      box(cx + g * 16.5, -31, 0.5, 2, 2, 'movel', '#555', { movel: 'gol' });
-      for (let i = 0; i < 3; i++) box(cx + g * (19.4 + i * 0.8), -31, 0.4, 5, 0.45 * (i + 1), 'banco', i % 2 ? '#c9c2b4' : '#e2dccf');
-      arvore(cx + g * 25.5, -27);
-      arvore(cx + g * 25.5, -36);
+  const out: Quadra[] = [];
+  for (const { v, ini, vagas, lado } of QUADRAS)
+    for (const s of [-1, 1]) {
+      const fim = ini + vagas * VAGA;
+      const [u0, u1] = s > 0 ? [ini + CANTEIRO, fim - CANTEIRO] : [CANTEIRO - fim, -ini - CANTEIRO];
+      // Basta olhar os cantos e o meio da ponta: o estádio é convexo. O canteiro pode entrar na faixa livre, carro não.
+      if (![u0, u1].every((u) => [-7, 0, 7].every((dv) => longe(naQuadra(lado, u, v + dv))))) continue;
+      const q = { vagas: vagas - 1, lado };
+      out.push({ ...q, u0, u1, v }, { ...q, u0: -u1, u1: -u0, v: -v });
     }
-    // -------------------------------------------------------------- ao lado da sede, norte: quermesse
-    for (const dx of [-21, -14, -7, 7, 14, 21]) barraca(cx + dx, 37.4);
-    for (const dx of [-17.5, -10.5, 10.5, 17.5]) mesa(cx + dx, 31.5);
-    box(cx, 37, 3, 1.3, 2.9, 'foodtruck', '#e94f37');
-    for (const dx of [-25, 0, 25]) arvore(cx + dx, 29);
+  return out;
+}
 
-    // -------------------------------------------------------------- avenida e postes
-    for (const [x, z] of [[18, 5], [28, -5], [38, 5]] as const) poste(s * x, z);
-    for (const x of [23, 33]) for (const z of [-5, 5]) out.circles.push({ x: s * x, z, r: 0.35, kind: 'coqueiro' });
-    for (const x of [9, 24.5, 41]) poste(s * x, -39.2);
-    for (const [x, z] of [[14.5, 8.6], [14.5, -8.6], [21.8, -24.5], [14.5, 24]] as const) out.circles.push({ x: s * x, z, r: 0.45, kind: 'lixeira' });
+/**
+ * Base da torcida: a rua do meio da lateral, entre as quadras. Rival ali perde vida, até a invasão abrir.
+ * Fica
+ * na frente da entrada por onde a torcida chegou; o carro e a moto param no fundo, de frente para o estádio.
+ */
+export function baseMorro(team: TeamSide, out: { carSpawns: NonNullable<GameMap['carSpawns']> }, side: -1 | 1): SedeDef {
+  const area = { x: side * 92, z: 0, hw: 12, hd: 9 };
+  const p = { x: side * 100, yaw: -side * (Math.PI / 2), team };
+  out.carSpawns.push({ ...p, z: -side * 6, kind: 'carro' }, { ...p, z: side * 6, kind: 'moto' });
+  return { team, side, spawn: { x: side * 98, z: 0 }, flag: { x: side * 102, z: 0 }, area, doors: [{ outside: { x: side * 76, z: 0 }, inside: { x: side * 84, z: 0 } }], patio: true };
+}
+
+/** Preenche o estacionamento e o estádio; devolve os pontos por onde os bots andam. */
+export function morroLayout(out: { boxes: Box[]; circles: Circle[] }, S: GameMap['stadium'], sedes: readonly SedeDef[]): Vec2[] {
+  estadioAberto(S, (b) => out.boxes.push(b));
+  for (const b of BANCOS_MORRO) out.boxes.push({ ...b, hw: 3.7, hd: 1, h: 2.2, kind: 'marco', hidden: true, color: '#c9d2dc' });
+  // Fixo, sem sorteio: o mapa é o mesmo em toda partida. As quadras vêm aos pares, cada uma com a sua do outro lado.
+  let n = 0;
+  const quadras = quadrasMorro(S);
+  for (let q = 0; q < quadras.length; q += 2) {
+    const { u0, v, vagas, lado } = quadras[q]!;
+    const [hw, hd] = lado ? [CAR.hd, CAR.hw] : [CAR.hw, CAR.hd];
+    for (const dv of [-FILEIRA, FILEIRA])
+      for (let i = 0; i < vagas; i++) {
+        const { x, z } = naQuadra(lado, u0 + (i + 0.5) * VAGA, v + dv);
+        const k = (++n * 7919) % 101;
+        const modelo = MODELOS[k % MODELOS.length]!;
+        // Dentro de uma dominação a vaga é pintada, mas fica sem carro.
+        const vazia = DOMINACOES_MORRO.some((d) => Math.abs(x - d.label.x) < 9 && Math.abs(z - d.label.z) < 9);
+        if (k < 64 && !vazia) for (const s of [1, -1]) out.boxes.push({ x: s * x, z: s * z, hw, hd, h: modelo === 'kombi' ? 2.7 : CAR.h, kind: 'carro', modelo, color: CAR_COLORS[k % CAR_COLORS.length]! });
+      }
+    // Postes na calçada do meio: nas pontas e a cada 9 vagas.
+    for (let i = 0; i <= vagas + 1; i += 9) {
+      const { x, z } = naQuadra(lado, u0 + (Math.min(i, vagas + 0.5) - (i ? 0 : 0.5)) * VAGA, v);
+      for (const s of [1, -1]) out.circles.push({ x: s * x, z: s * z, r: 0.25, kind: 'poste' });
+    }
   }
+
+  const nos: Vec2[] = [];
+  // Nenhum dentro das bases: na porta, o bot voltava para o nó de dentro em vez de sair.
+  for (const z of NOS_Z) for (const x of NOS_X) for (const a of [-1, 1]) for (const b of [-1, 1]) if (!sedes.some((sd) => Math.abs(a * x - sd.area.x) < sd.area.hw + 3 && Math.abs(b * z - sd.area.z) < sd.area.hd + 1)) nos.push({ x: a * x, z: b * z });
+  // Volta do estádio e os túneis (boca de fora e de dentro).
+  for (let i = 0; i < 16; i++) nos.push({ x: Math.cos((i * Math.PI) / 8) * (S.rx + 9), z: Math.sin((i * Math.PI) / 8) * (S.rz + 9) });
+  for (const s of [-1, 1]) nos.push({ x: s * 32, z: 0 }, { x: 0, z: s * 22 });
+  return nos;
 }

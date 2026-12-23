@@ -10,7 +10,7 @@ import type { MapSize, MatchSize } from './map';
 import type { CharacterVisual } from './visual';
 
 // Protocolo cliente <-> game server (JSON por enquanto; binário depois do marco de netcode).
-export const PROTOCOL_VERSION = 31;
+export const PROTOCOL_VERSION = 33;
 
 /** Partida rápida: a cidade sem fim ou o morro (mapa compacto, uma dominação que muda de lugar). */
 export const QUEUE_MODES = ['cidade', 'morro'] as const;
@@ -196,6 +196,8 @@ export interface MatchSnapshotInfo {
   pointMovesIn?: number;
   /** Morro: dominações de cada time rumo à sede rival. */
   conquistas?: PerTeam;
+  /** Morro: armas no chão agora. */
+  armas?: { arma: string; x: number; z: number }[];
   /** Dominações (nome e forma vêm do mapa). No morro, só a ativa. */
   points: Pick<ControlPointState, 'id' | 'owner' | 'capTeam' | 'progress' | 'contested'>[];
   /** Parte do placar que veio dos pontos. */
@@ -216,7 +218,7 @@ export function toMatchInfo(m: MatchState, ticksLeft: number | null): MatchSnaps
     phase: m.phase,
     respawnTicks: m.sim.respawnTicks,
     // Morro: só o ponto ativo (o cliente esconde os outros) e quanto falta para ele mudar de lugar.
-    ...(m.morro ? { pointMovesIn: Math.max(0, m.morro.movesAt - m.sim.tick), conquistas: m.morro.conquistas } : {}),
+    ...(m.morro ? { pointMovesIn: Math.max(0, m.morro.movesAt - m.sim.tick), conquistas: m.morro.conquistas, armas: m.armas.filter((a) => m.sim.tick >= a.volta).map((a) => ({ arma: a.arma, ...a.pos })) } : {}),
     points: m.points.filter((_, i) => !m.morro || i === m.morro.active).map((p) => ({ id: p.id, owner: p.owner, capTeam: p.capTeam, progress: Math.round(p.progress * 1000) / 1000, contested: p.contested })),
     pointScore: m.pointScore,
     capturing: m.capturing,

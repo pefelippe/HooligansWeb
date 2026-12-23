@@ -2,8 +2,8 @@
 // Veículos do Tripo (assets-src/tripo/<nome>.glb, frente em +x) → public/models/veiculo-<nome>.glb, frente em +z,
 // na medida das fichas (shared/cars.ts, antes do VEHICLE_SCALE), com um nó por parte que se mexe.
 // As partes saem das "ilhas" da malha (node scripts/glb-info.mjs <arquivo> lista todas).
-// Os `parado-*` são os carros estacionados (não dirigíveis): uma peça só, leves, já no tamanho da caixa de colisão.
-//   pnpm --filter @torcidas/web models:veiculos [moto carro tanque helicoptero parado-gol ...]
+// Os `toon-*` são os carros de desenho (estacionados e o da torcida) e o ônibus: lataria e rodas em metros, sem VEHICLE_SCALE.
+//   pnpm --filter @torcidas/web models:veiculos [moto carro tanque helicoptero toon-hatch ...]
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Document, NodeIO } from '@gltf-transform/core';
@@ -16,8 +16,14 @@ import { ilhas, lerMalha } from './ilhas.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const perto = (i, x, y, z, r) => Math.hypot(i.centro[0] - x, i.centro[1] - y, i.centro[2] - z) < r;
 
-/** Carro estacionado: largura (m) e altura dadas; comprimento 5,9 m (a caixa de CAR tem 2,57 × 5,94). */
-const parado = (fonte, largura, altura, extra = {}) => ({ fonte, tris: 900, lado: 512, centroX: 0, escala: [2.5 / largura, altura, 5.9], parte: () => null, ...extra });
+/**
+ * Carro de desenho. `escala` da lataria e `roda` separadas: o carro estica no comprimento sem
+ * ovalar a roda. `re`: o modelo veio de ré; `fora`: peça que não entra.
+ */
+const toon = (escala, roda, { frenteZ = false, re = false, tris = 1000, escuro, centroX = 0, fora = () => false } = {}) => ({
+  frenteZ, limpa: true, escuro, re, escala, tris, centroX, uniforme: { roda },
+  parte: (i) => (fora(i) ? 'fora' : i.min[1] < 0.06 && i.tris.length > 90 && i.max[1] - i.min[1] < 0.45 && i.max[0] - i.min[0] < 0.4 ? `roda_${i.centro[0] > 0 ? 'f' : 't'}${i.centro[2] < 0 ? 'e' : 'd'}` : null),
+});
 
 /**
  * `escala`: largura, altura e comprimento. `centroX`: o x do modelo que vira o meio do veículo. `parte`: de que nó é
@@ -59,13 +65,45 @@ const VEICULOS = {
     },
     pivo: { rotor: [0.132, 0.366, 0], cauda: [-0.431, 0.25, -0.04] },
   },
-  'parado-gol': parado('gol', 0.455, 5, { frenteZ: true }),
-  'parado-fiesta': parado('fiesta', 0.459, 4.8),
-  'parado-tiggo': parado('tiggo', 0.47, 4.7),
-  'parado-civic': parado('civic', 0.443, 5.2),
-  'parado-picape': parado('picape', 0.518, 4.2),
-  'parado-kombi': parado('kombi', 0.572, 4.5),
+  'toon-hatch': toon([3.55, 3.75, 5.0], 3.6, { frenteZ: true }),
+  // A picape veio com uma armação solta em cima da caçamba.
+  'toon-picape': toon([4.4, 4.2, 5.0], 4.3, { frenteZ: true, fora: (i) => i.tris.length > 200 && i.min[1] > 0.38 }),
+  'toon-kombi': toon([4.4, 4.05, 5.1], 3.9),
+  'toon-onibus': toon([6.5, 7.4, 10.8], 7.2, { tris: 1600, escuro: 85 }),
 };
+
+/**
+ * Tinta chapada: verde sujo, sombra pintada e o marrom em volta da lanterna viram o mesmo verde-chave, com metade do contraste.
+ * Vidro fica azul-escuro (abaixo de `escuro` é vidro ou fresta). `rodas`: triângulos das rodas em uv; ali só há pneu preto e calota clara.
+ */
+async function limpa(imagem, rodas, escuro = 45) {
+  const { data, info } = await sharp(imagem).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const [w, h] = [info.width, info.height];
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><g fill="#fff" stroke="#fff" stroke-width="3">${rodas.map((t) => `<path d="M${t.map(([u, v]) => `${u * w} ${v * h}`).join('L')}Z"/>`).join('')}</g></svg>`;
+  const naRoda = await sharp(Buffer.from(svg)).extractChannel(0).raw().toBuffer();
+  for (let i = 0; i < data.length; i += 3) {
+    const [r, g, b] = [data[i], data[i + 1], data[i + 2]];
+    const v = Math.max(r, g);
+    if (naRoda[i / 3] > 127) {
+      data.set(v > 125 ? [205, 205, 200] : [28, 28, 34], i);
+      continue;
+    }
+    if (b > 130 && b > g * 1.35) {
+      data.set([30, 44, 66], i);
+      continue;
+    }
+    if (v < escuro) {
+      data.set([20, 25, 34], i); // vidro e frestas, sem o reflexo verde
+      continue;
+    }
+    if ((b > v * 0.62 && (g < 110 || g < b * 1.25)) || g < r * 0.24) continue; // vidro, farol e o vermelho da lanterna
+    const n = 205 + (v - 205) * 0.4;
+    data[i] = n * 0.15;
+    data[i + 1] = n;
+    data[i + 2] = n * 0.1;
+  }
+  return new Uint8Array(await sharp(data, { raw: { width: w, height: h, channels: 3 } }).median(3).png().toBuffer());
+}
 
 await Promise.all([MeshoptDecoder.ready, MeshoptSimplifier.ready]);
 const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.decoder': MeshoptDecoder });
@@ -75,6 +113,7 @@ for (const [nome, v] of Object.entries(VEICULOS).filter(([n]) => process.argv.le
   const malha = lerMalha(src);
   // Modelo que veio de frente para +z: gira para +x, como os outros.
   if (v.frenteZ) for (const arr of [malha.pos, malha.nor]) for (let i = 0; i < arr.length; i += 3) [arr[i], arr[i + 2]] = [arr[i + 2], -arr[i]];
+  if (v.re) for (const arr of [malha.pos, malha.nor]) for (let i = 0; i < arr.length; i += 3) [arr[i], arr[i + 2]] = [-arr[i], -arr[i + 2]];
   let pedacos = ilhas(malha.pos, malha.idx);
   if (v.rodas) {
     const rodas = pedacos.filter((i) => i.tris.length > 400 && i.tris.length < 600 && i.centro[1] < 0.15).sort((a, b) => b.centro[0] - a.centro[0]);
@@ -95,6 +134,7 @@ for (const [nome, v] of Object.entries(VEICULOS).filter(([n]) => process.argv.le
   const partes = new Map();
   for (const i of pedacos) {
     const k = v.parte(i) ?? 'corpo';
+    if (k === 'fora') continue;
     const p = partes.get(k) ?? partes.set(k, { tris: [], min: [...i.min], max: [...i.max] }).get(k);
     p.tris.push(...i.tris);
     for (const e of [0, 1, 2]) {
@@ -106,7 +146,7 @@ for (const [nome, v] of Object.entries(VEICULOS).filter(([n]) => process.argv.le
   doc.createExtension(EXTTextureWebP).setRequired(true);
   const buf = doc.createBuffer();
   const img = src.getRoot().listMaterials()[0].getBaseColorTexture();
-  const mat = doc.createMaterial(nome).setMetallicFactor(0).setRoughnessFactor(1).setBaseColorTexture(doc.createTexture(nome).setImage(img.getImage()).setMimeType(img.getMimeType()));
+  const mat = doc.createMaterial(nome).setMetallicFactor(0).setRoughnessFactor(1).setBaseColorTexture(doc.createTexture(nome).setImage(v.limpa ? await limpa(img.getImage(), [...partes].filter(([k]) => k.startsWith('roda')).flatMap(([, p]) => p.tris.map((t) => [0, 1, 2].map((j) => [0, 1].map((e) => malha.uv[malha.idx[t * 3 + j] * 2 + e])))), v.escuro) : img.getImage()).setMimeType(v.limpa ? 'image/png' : img.getMimeType()));
   const cena = doc.createScene();
   const [ew, eh, el] = v.escala;
   /** Modelo (x = frente) → jogo (z = frente, +x = esquerda). */

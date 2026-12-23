@@ -220,7 +220,6 @@ export type VisualRangeKey = keyof typeof VISUAL_RANGES;
 export type CharacterVisual = { [K in VisualKey]: (typeof VISUAL_OPTIONS)[K][number]['id'] } & { [K in VisualRangeKey]: number };
 
 export const VISUAL_KEYS = Object.keys(VISUAL_OPTIONS) as VisualKey[];
-export const VISUAL_RANGE_KEYS = Object.keys(VISUAL_RANGES) as VisualRangeKey[];
 
 export const DEFAULT_VISUAL: CharacterVisual = {
   personagem: 'barbudo',

@@ -1,10 +1,11 @@
-import type { Box, VehicleKind } from '@torcidas/shared';
+import type { VehicleKind } from '@torcidas/shared';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { toonMaterial, toonShader } from './toon';
 
 // Veículos modelados no Tripo (scripts/build-veiculos.mjs): um nó por parte que se mexe e a lataria num
 // verde-chave, que o shader troca pela cor de cada veículo. Sem o arquivo, valem os modelos de código (carViews.ts).
+// O carro da torcida é o mesmo hatch de desenho dos estacionados (carrosCartoon.ts).
 
 export const TRIPO_KINDS = ['carro', 'moto', 'tanque', 'helicoptero'] as const satisfies readonly VehicleKind[];
 
@@ -23,7 +24,7 @@ export function loadVeiculos(): Promise<void> {
   return (loading ??= Promise.all(
     TRIPO_KINDS.map((kind) =>
       loader
-        .loadAsync(`${import.meta.env.BASE_URL}models/veiculo-${kind}.glb`)
+        .loadAsync(`${import.meta.env.BASE_URL}models/veiculo-${kind === 'carro' ? 'toon-hatch' : kind}.glb`)
         .then(({ scene }) => {
           const partes: Asset['partes'] = new Map();
           let map: THREE.Texture | null = null;
@@ -40,7 +41,7 @@ export function loadVeiculos(): Promise<void> {
 }
 
 /** Toon com a textura do modelo e o verde-chave trocado pela cor, mantendo o claro e escuro pintado. Sem `color`, vale a cor de cada instância. */
-function tintaToon(map: THREE.Texture | null, color?: THREE.Color): THREE.Material {
+export function tintaToon(map: THREE.Texture | null, color?: THREE.Color): THREE.Material {
     const t = toonMaterial(0xffffff);
     t.map = map;
     t.onBeforeCompile = (s) => {
@@ -71,40 +72,6 @@ function pintura(a: Asset, color: THREE.Color): THREE.Material {
   return m;
 }
 
-/**
- * Carros estacionados (caixas 'carro' com `modelo`): uma malha instanciada por modelo e por pedaço de 200 m
- * (o que está fora da tela não desenha), com a cor de cada carro na instância.
- */
-export function addEstacionados(scene: THREE.Scene, boxes: readonly Box[]): void {
-  const grupos = new Map<string, Box[]>();
-  for (const b of boxes) {
-    if (b.kind !== 'carro' || !b.modelo) continue;
-    const k = `${b.modelo}|${Math.round(b.x / 200)}|${Math.round(b.z / 200)}`;
-    (grupos.get(k) ?? grupos.set(k, []).get(k)!).push(b);
-  }
-  for (const modelo of new Set([...grupos.values()].map((l) => l[0]!.modelo!))) {
-    new GLTFLoader()
-      .loadAsync(`${import.meta.env.BASE_URL}models/veiculo-parado-${modelo}.glb`)
-      .then(({ scene: model }) => {
-        const fonte = model.getObjectByProperty('isMesh', true) as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
-        const mat = tintaToon(fonte.material.map);
-        for (const [k, lista] of grupos) {
-          if (!k.startsWith(`${modelo}|`)) continue;
-          const inst = new THREE.InstancedMesh(fonte.geometry, mat, lista.length);
-          lista.forEach((b, i) => {
-            // Comprido em x: deitado na rua leste-oeste. Metade de cada lado, pela posição (estável entre partidas).
-            const vira = Math.round(Math.abs(b.x * 7 + b.z * 3)) % 2 ? Math.PI : 0;
-            inst.setMatrixAt(i, new THREE.Matrix4().makeRotationY((b.hw > b.hd ? Math.PI / 2 : 0) + vira).setPosition(b.x, 0, b.z));
-            inst.setColorAt(i, new THREE.Color(b.color));
-          });
-          inst.castShadow = inst.receiveShadow = true;
-          scene.add(inst);
-        }
-      })
-      .catch((e: unknown) => console.warn(`[torcidas] veiculo-parado-${modelo}.glb indisponível`, e));
-  }
-}
-
 /** Cada parte num grupo já no lugar (o giro é do grupo); null se o modelo não carregou. */
 export function partesTripo(kind: VehicleKind, color: THREE.Color): Record<string, THREE.Group> | null {
   const a = assets.get(kind);
@@ -114,7 +81,7 @@ export function partesTripo(kind: VehicleKind, color: THREE.Color): Record<strin
   for (const [nome, { geo, pos }] of a.partes) {
     const g = new THREE.Group();
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.castShadow = !nome.startsWith('roda') || kind === 'moto'; // a sombra da lataria já cobre a roda do carro
+    mesh.castShadow = true;
     mesh.receiveShadow = true;
     g.add(mesh);
     g.position.copy(pos);

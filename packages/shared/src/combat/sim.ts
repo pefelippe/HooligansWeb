@@ -19,7 +19,7 @@ import { Buttons, NEUTRAL_INPUT, type PlayerInput, sanitizeInput } from './input
 import type { CombatConstants, CombatData, MoveDef, TeamSide, Vec2, WeaponDef } from './types';
 import { TICK_RATE } from './types';
 import { DEFAULT_COMBAT_DATA } from './weapons';
-import { findTraverse, groundHeight, type Mover, moverTraverse, pushOutOfMover, resolveCircleCollision, segmentBoxHit, type Solids, type TraversePlan, waterAt } from '../map';
+import { type Box, findTraverse, groundHeight, type Mover, moverTraverse, pushOutOfMover, resolveCircleCollision, segmentBoxHit, type Solids, type TraversePlan, waterAt } from '../map';
 
 // Simulação de combate com tick fixo de 60 Hz. Determinística: mesmo estado + mesmos
 // inputs = mesmo resultado. Roda igual no servidor (autoritativo), no cliente
@@ -32,11 +32,15 @@ export interface Sede {
   pos: Vec2;
   /** Interior do galpão: loja, cura e captura. */
   area?: { x: number; z: number; hw: number; hd: number };
+  /** Sem muro: o inimigo perde vida na área toda. */
+  patio?: boolean;
 }
 
 export interface SimRules {
   /** Todo mundo nasce (e renasce) com todas as armas, trocando na roda. */
   allWeapons?: boolean;
+  /** Rei do Morro: nasce (e renasce) só com o `KIT`; arma melhor se pega no mapa. */
+  kit?: boolean;
 }
 
 export interface SimState {
@@ -236,10 +240,16 @@ export function createSim(
   };
 }
 
-/** Ponto de spawn dentro da sede, espalhado pelo índice para ninguém nascer em cima do outro. */
+/**
+ * Ponto de spawn dentro da sede, espalhado pelo índice para ninguém nascer em cima do outro.
+ * Durante a invasão, quem ataca renasce no meio do mapa (da própria sede, chegaria tarde demais).
+ */
 export function spawnPoint(s: SimState, team: TeamSide, index: number): Vec2 {
-  const sede = s.sedes.find((sd) => sd.team === team);
-  const base = sede ? sede.pos : { x: 0, z: 0 };
+  const aberta = s.collision?.sedeAberta;
+  const sede = aberta !== undefined && aberta !== team ? undefined : s.sedes.find((sd) => sd.team === team);
+  // Invasão: o ataque renasce no estacionamento, no corredor a uns 40 m da base aberta.
+  const alvo = s.sedes.find((sd) => sd.team === aberta)?.area;
+  const base = sede ? sede.pos : alvo ? { x: alvo.x - Math.sign(alvo.x) * (alvo.hw + 4), z: alvo.z + Math.sign(alvo.x) * 40 } : { x: 0, z: 0 };
   if (sede?.area) {
     // Galpão: grade 5×5 com 1,3 m entre vagas (cabe um time de 25).
     const slot = index % 25;
@@ -254,10 +264,6 @@ export function cloneSim(s: SimState): SimState {
   return structuredClone(s);
 }
 
-export function getFighter(s: SimState, id: string): Fighter | undefined {
-  return s.fighters.find((f) => f.id === id);
-}
-
 export function inSede(s: SimState, f: Fighter, data: CombatData = DEFAULT_COMBAT_DATA): Sede | undefined {
   return s.sedes.find((sd) =>
     sd.area ? Math.abs(f.pos.x - sd.area.x) <= sd.area.hw && Math.abs(f.pos.z - sd.area.z) <= sd.area.hd : dist(sd.pos, f.pos) <= data.constants.sedeRadius,
@@ -267,6 +273,8 @@ export function inSede(s: SimState, f: Fighter, data: CombatData = DEFAULT_COMBA
 /** Núcleo do spawn de uma sede (onde o inimigo perde vida). */
 function inSedeCore(s: SimState, f: Fighter, data: CombatData): Sede | undefined {
   const c = data.constants;
+  const dentro = inSede(s, f, data);
+  if (dentro?.patio) return dentro;
   return s.sedes.find((sd) => dist(sd.pos, f.pos) <= (sd.area ? c.sedeCoreRadius : c.sedeRadius));
 }
 
@@ -519,10 +527,38 @@ export function giveAllWeapons(f: Fighter, data: CombatData = DEFAULT_COMBAT_DAT
     .map((w) => ({ id: w.id, durability: freshDurability(w) }));
 }
 
+/** Mochila de quem nasce no Rei do Morro, além dos punhos. */
+export const KIT = { arma: 'soqueira', bombas: 1 } as const;
+
+/** Mochila de quem nasce ou renasce, pela regra da partida. */
+export function giveLoadout(s: SimState, f: Fighter, data: CombatData = DEFAULT_COMBAT_DATA): void {
+  if (s.rules?.allWeapons) giveAllWeapons(f, data);
+  if (!s.rules?.kit) return;
+  f.weapon = KIT.arma;
+  f.durability = freshDurability(data.weapons[KIT.arma]);
+  f.bag = [{ id: 'punhos', durability: null }];
+  f.bombas = KIT.bombas;
+  f.gases = 0;
+  f.inHand = null;
+}
+
+/** Já tem uma arma do mapa (uma por vez: não dá para juntar nem esconder as outras do rival). */
+export function temArmaDoMapa(f: Fighter): boolean {
+  return [f.weapon, ...f.bag.map((w) => w.id)].some((id) => id !== 'punhos' && id !== KIT.arma);
+}
+
+/** Pega do chão: vai para a mão, e a que estava nela vai para a mochila. */
+export function pegarArma(f: Fighter, id: string, data: CombatData = DEFAULT_COMBAT_DATA): void {
+  f.bag.push({ id: f.weapon, durability: f.durability });
+  f.weapon = id;
+  f.durability = freshDurability(data.weapons[id]);
+  f.inHand = null;
+}
+
 function respawn(s: SimState, f: Fighter, data: CombatData, events: SimEvent[]): void {
   const c = data.constants;
-  // Volta com o arsenal completo (as que quebraram também).
-  if (s.rules?.allWeapons) giveAllWeapons(f, data);
+  // Volta com a mochila inicial (as que quebraram também).
+  giveLoadout(s, f, data);
   f.pos = spawnPoint(s, f.team, s.fighters.indexOf(f));
   f.vel = { x: 0, z: 0 };
   f.momentum = 0;
@@ -1249,6 +1285,15 @@ export function knockAway(e: Fighter, from: Vec2, force: number, data: CombatDat
 /** Altura do arremesso para o teste de parede: acima de carro (1,45), grade (2,2) e barraca (2,4). */
 const THROW_ARC_Y = 2.5;
 
+/** Onde o arremesso cai (a mira do cliente usa a mesma conta). Passa por cima de carro e grade, mas bate em parede alta e cai ali. */
+export function throwLanding(pos: Vec2, y: number, yaw: number, boxes: readonly Box[] | undefined, range: number): Vec2 {
+  const d = dirFromYaw(yaw);
+  const far = { x: pos.x + d.x * range, y: y + THROW_ARC_Y, z: pos.z + d.z * range };
+  const free = boxes ? segmentBoxHit(boxes, { x: pos.x, y: y + THROW_ARC_Y, z: pos.z }, far) : 1;
+  const reach = Math.max(0, free * range - (free < 1 ? 0.6 : 0));
+  return { x: pos.x + d.x * reach, z: pos.z + d.z * reach };
+}
+
 function throwItem(s: SimState, f: Fighter, kind: Throwable['kind'], yaw: number, data: CombatData, events: SimEvent[]): void {
   const c = data.constants.throwables;
   if (kind === 'bomba') f.bombas--;
@@ -1257,12 +1302,7 @@ function throwItem(s: SimState, f: Fighter, kind: Throwable['kind'], yaw: number
   f.throwReadyTick = s.tick + c.cooldown;
   f.protectedUntil = 0; // arremessar cancela a proteção de spawn, como atacar
   f.facing = yaw;
-  const d = dirFromYaw(yaw);
-  // O arco passa por cima de carro e grade, mas bate em parede alta (galpão, ônibus, quiosque) e cai ali.
-  const far = { x: f.pos.x + d.x * c.range, y: f.y + THROW_ARC_Y, z: f.pos.z + d.z * c.range };
-  const free = s.collision ? segmentBoxHit(s.collision.boxes, { x: f.pos.x, y: f.y + THROW_ARC_Y, z: f.pos.z }, far) : 1;
-  const reach = Math.max(0, free * c.range - (free < 1 ? 0.6 : 0));
-  const to = { x: f.pos.x + d.x * reach, z: f.pos.z + d.z * reach };
+  const to = throwLanding(f.pos, f.y, yaw, s.collision?.boxes, c.range);
   (s.throwables ??= []).push({ kind, owner: f.id, team: f.team, from: { ...f.pos }, to, t0: s.tick, t1: s.tick + c.flightTicks });
   events.push({ type: 'throw', tick: s.tick, fighter: f.id, kind });
 }
@@ -1485,7 +1525,8 @@ function endOfTick(s: SimState, f: Fighter, data: CombatData, events: SimEvent[]
       knockOut(s, f, null, data, events);
       return;
     }
-  } else if (sede && sede.team === f.team) {
+  } else if (sede && sede.team === f.team && sede.team !== s.collision?.sedeAberta) {
+    // Invadida, a sede não cura: o ponto fica dentro dela.
     f.hp = Math.min(c.maxHp, f.hp + c.sedeHealPerTick);
   }
 

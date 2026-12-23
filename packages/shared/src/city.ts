@@ -27,7 +27,7 @@ import { TORCIDAS_ATIVAS } from './torcidas';
 const N = 8;
 const LOTE = 60;
 export const CALCADA = 3.5;
-const RUA_HW = 6;
+export const RUA_HW = 6;
 const PASSO = LOTE + 2 * (CALCADA + RUA_HW);
 /** Do quarteirão da borda até o muro: calçada, rua de contorno e a calçada do muro. */
 const CONTORNO = CALCADA + 2 * RUA_HW + 2;
@@ -57,7 +57,6 @@ const TRAVESSAS = Array.from({ length: N + 1 }, (_, r) => lot(0, 0).z - (r - 0.5
 export const AVENIDAS = ['Av. Beira-Mar', 'Av. da Abolição', 'Av. Monsenhor Tabosa', 'Av. Santos Dumont', 'Av. Domingos Olímpio', 'Av. 13 de Maio', 'Av. Alberto Craveiro', 'Anel Viário', 'BR-116'].map((nome, i) => ({ z: TRAVESSAS[i]!, nome }));
 /** Vias norte-sul, de leste para oeste: centro em x. */
 export const RUAS_NS = ['CE-040', 'Av. Maestro Lisboa', 'Av. Washington Soares', 'Av. Barão de Studart', 'Av. Dom Manuel', 'Av. da Universidade', 'Av. José Bastos', 'BR-222', 'CE-085'].map((nome, i) => ({ x: RUAS[i]!, nome }));
-export const AV_HW = RUA_HW;
 /** Calçadão e areia da orla (z). */
 export const ORLA = { calcadao: D - 28, areia: D - 22 };
 /** Mar: começa na borda norte do mapa, dá pé nos primeiros `raso` m; a correnteza segura em `limite`. */
@@ -144,6 +143,26 @@ export const TUNEL = { hw: 4, h: 5.5 };
 /** Beira do gramado e parede de fora do Castelão, em fração do raio. */
 export const GRAMADO = 0.62;
 const PAREDE = 1.04;
+
+/** Castelão aberto (só colisão; o cliente desenha pelo `stadium`): anel oval em fatias, do chão ao teto, com quatro túneis até o gramado. */
+export function estadioAberto(stadium: GameMap['stadium'], box: (b: Box) => void): void {
+  const passo = 2;
+  const fora = stadium.rz * PAREDE;
+  const meiaCorda = (z: number, k: number) => stadium.rx * k * Math.sqrt(Math.max(0, 1 - (z / (stadium.rz * k)) ** 2));
+  const parede = (x0: number, x1: number, z: number, y0 = 0) => {
+    if (x1 - x0 > 0.1) box({ ...rect(stadium.x + x0, stadium.x + x1, stadium.z + z - passo / 2, stadium.z + z + passo / 2), ...(y0 ? { y0 } : {}), h: stadium.h, kind: 'marco', hidden: true, color: '#c9d2dc' });
+  };
+  for (let z = passo / 2; z < fora; z += passo)
+    for (const s of [-1, 1]) {
+      const x1 = meiaCorda(z, PAREDE);
+      const x0 = meiaCorda(z, stadium.gramado ?? GRAMADO);
+      const vao = z < TUNEL.hw ? x1 : Math.max(x0, TUNEL.hw); // túneis leste e oeste; norte e sul
+      for (const l of [-1, 1]) parede(Math.min(l * vao, l * x1), Math.max(l * vao, l * x1), s * z);
+      // Arquibancada por cima dos túneis.
+      if (z < TUNEL.hw) for (const l of [-1, 1]) parede(Math.min(l * x0, l * x1), Math.max(l * x0, l * x1), s * z, TUNEL.h);
+      else if (x0 < TUNEL.hw) for (const l of [-1, 1]) parede(Math.min(l * x0, l * TUNEL.hw), Math.max(l * x0, l * TUNEL.hw), s * z, TUNEL.h);
+    }
+}
 
 export function generateCity(seed: number, sedeCount = TORCIDAS_ATIVAS.length): GameMap {
   const rng = { seed };
@@ -372,22 +391,7 @@ export function generateCity(seed: number, sedeCount = TORCIDAS_ATIVAS.length): 
     const o = CASTELAO;
     floor('patio', o);
     floor('grama', { x: o.x, z: o.z, hw: 30, hd: 20 });
-    const passo = 2;
-    const fora = stadium.rz * PAREDE;
-    const meiaCorda = (z: number, k: number) => stadium.rx * k * Math.sqrt(Math.max(0, 1 - (z / (stadium.rz * k)) ** 2));
-    const parede = (x0: number, x1: number, z: number, y0 = 0) => {
-      if (x1 - x0 > 0.1) box({ ...rect(o.x + x0, o.x + x1, o.z + z - passo / 2, o.z + z + passo / 2), ...(y0 ? { y0 } : {}), h: stadium.h, kind: 'marco', hidden: true, color: '#c9d2dc' });
-    };
-    for (let z = passo / 2; z < fora; z += passo)
-      for (const s of [-1, 1]) {
-        const x1 = meiaCorda(z, PAREDE);
-        const x0 = meiaCorda(z, GRAMADO);
-        const vao = z < TUNEL.hw ? x1 : Math.max(x0, TUNEL.hw); // túneis leste e oeste; norte e sul
-        for (const l of [-1, 1]) parede(Math.min(l * vao, l * x1), Math.max(l * vao, l * x1), s * z);
-        // Arquibancada por cima dos túneis.
-        if (z < TUNEL.hw) for (const l of [-1, 1]) parede(Math.min(l * x0, l * x1), Math.max(l * x0, l * x1), s * z, TUNEL.h);
-        else if (x0 < TUNEL.hw) for (const l of [-1, 1]) parede(Math.min(l * x0, l * TUNEL.hw), Math.max(l * x0, l * TUNEL.hw), s * z, TUNEL.h);
-      }
+    estadioAberto(stadium, box);
     // Vagas: uma fileira em cada rua de fora e mais uma em cada canto; os eixos dos túneis ficam livres.
     for (const s of [-1, 1]) {
       for (const [x0, x1] of [[-66, -9], [9, 66]] as const) vagas(o.x + x0, o.x + x1, o.z + s * 65.5, 0.5);
@@ -714,8 +718,19 @@ function buildNav(map: GameMap): NavGraph {
   }
   for (const d of map.controlPoints) nodes.push({ ...d.label });
   for (const sd of map.sedes) for (const door of sd.doors) nodes.push({ ...door.outside });
+  return navGraph(map, nodes);
+}
+
+/** O caminho passa por dentro de uma base do morro (sem muro, mas rival ali perde vida)? Uma amostra por metro. */
+function cruzaBase(map: GameMap, a: Vec2, b: Vec2): boolean {
+  const n = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z));
+  return map.sedes.some(({ patio, area }) => patio && Array.from({ length: n + 1 }, (_, i) => i / n).some((t) => Math.abs(a.x + (b.x - a.x) * t - area.x) <= area.hw && Math.abs(a.z + (b.z - a.z) * t - area.z) <= area.hd));
+}
+
+/** Liga os `nodes` que se enxergam (os que caem numa caixa saem) e calcula o menor caminho entre todos. */
+export function navGraph(map: GameMap, nodes: readonly Vec2[]): NavGraph {
   // Nós quase no mesmo lugar (porta da sede encostada no meio do lado do lote) viram um só: senão o próximo salto é o próprio ponto.
-  const free = nodes.filter((p, i) => !nodes.slice(0, i).some((q) => Math.hypot(p.x - q.x, p.z - q.z) < 2) && Math.abs(p.x) < W && Math.abs(p.z) < D && !map.boxes.some((b) => (b.y0 ?? 0) < 2 && !(b.kind === 'banco' && b.h < 0.3) && Math.abs(p.x - b.x) < b.hw + 0.5 && Math.abs(p.z - b.z) < b.hd + 0.5));
+  const free = nodes.filter((p, i) => !nodes.slice(0, i).some((q) => Math.hypot(p.x - q.x, p.z - q.z) < 2) && Math.abs(p.x) < map.halfW && Math.abs(p.z) < map.halfD && !map.boxes.some((b) => (b.y0 ?? 0) < 2 && !(b.kind === 'banco' && b.h < 0.3) && Math.abs(p.x - b.x) < b.hw + 0.5 && Math.abs(p.z - b.z) < b.hd + 0.5));
   const n = free.length;
   const adj: [number, number][][] = Array.from({ length: n }, () => []);
   for (let i = 0; i < n; i++)
@@ -723,7 +738,7 @@ function buildNav(map: GameMap): NavGraph {
       const a = free[i]!;
       const b = free[j]!;
       const d = Math.hypot(a.x - b.x, a.z - b.z);
-      if (d > 75 || !navClear(map, a, b, 1.5)) continue; // folga: quem sai um pouco da linha ainda vê o próximo nó
+      if (d > 75 || cruzaBase(map, a, b) || !navClear(map, a, b, 1.5)) continue; // folga: quem sai um pouco da linha ainda vê o próximo nó
       adj[i]!.push([j, d]);
       adj[j]!.push([i, d]);
     }

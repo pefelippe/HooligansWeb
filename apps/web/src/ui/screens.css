@@ -169,8 +169,6 @@
 .hm-col { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .hm-col .slant.go { min-height: 66px; font-size: 26px; }
 .hm-col .slant .key { color: inherit; }
-.hm-card-line { display: flex; justify-content: space-between; gap: 12px; padding-top: 8px; border-top: 1px solid var(--line); font-weight: 600; font-size: 14px; }
-.hm-card-line b { font: 700 18px / 1.1 var(--display); text-align: right; }
 .hm-xp { display: flex; flex-direction: column; gap: 10px; }
 .hm-xp > div { display: flex; justify-content: space-between; align-items: baseline; }
 .hm-xp b { font: 700 24px / 1 var(--display); text-transform: uppercase; }
@@ -406,7 +404,7 @@
 
 /* início */
 .screen .tip-tag { padding: 0; background: none; color: var(--accent); font: 600 11px var(--ui); letter-spacing: 0.14em; }
-.hm-card-line b, .hm-xp b, .screen .tip b { font: 700 16px / 1.2 var(--ui); text-transform: none; }
+.hm-xp b, .screen .tip b { font: 700 16px / 1.2 var(--ui); text-transform: none; }
 .hm-xp i { height: 6px; border: 0; border-radius: 3px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
 .hm-daily li, .hm-stats > div, .hm-unlocks li { border-radius: 10px; background: var(--panel); }
 .hm-daily li > i { height: 6px; border-radius: 3px; overflow: hidden; }
@@ -528,7 +526,7 @@
 .hm-me small { color: var(--muted); }
 
 /* início */
-.hm-card-line b, .hm-xp b, .screen .tip b { font: 400 22px / 1.1 var(--display); color: var(--navy); }
+.hm-xp b, .screen .tip b { font: 400 22px / 1.1 var(--display); color: var(--navy); }
 .hm-xp i, .hm-daily li > i { height: 14px; border: 2px solid var(--navy); border-radius: 999px; background: #e3ecf8; overflow: hidden; }
 .hm-xp em, .hm-daily li em { background: linear-gradient(180deg, #ffd84a, #ffb000); border-right: 2px solid var(--navy); }
 .hm-daily li > div { color: var(--navy); font-weight: 800; }
@@ -614,24 +612,9 @@
 .hm .card.hm-xp { gap: 6px; padding: 10px 14px; border-radius: 14px; box-shadow: 0 4px 0 var(--navy); }
 .hm .hm-xp b { font-size: 20px; }
 .hm .hm-col > .panel { gap: 0; padding: 4px 14px; border-radius: 14px; box-shadow: 0 4px 0 var(--navy); }
-.hm .hm-card-line { padding: 7px 0; border-top: 0; font-size: 13px; }
-.hm .hm-card-line + .hm-card-line { border-top: 2px dashed var(--line); }
-.hm .hm-card-line b { font-size: 17px; }
 .hm-col .slant.go { min-height: 72px; }
 .hm .hm-col .slant { min-height: 48px; }
 
-/* Modo em destaque (2026-12-12): pôster de confronto. Faixa de cima dividida na diagonal nas cores das duas
-   torcidas, com retícula, escudos frente a frente e um VS estourado; embaixo título com contorno e chips. */
-.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.hm-feature-vs { position: relative; display: flex; align-items: center; justify-content: space-between; height: 128px; padding: 6px 30px 0; border-bottom: 3px solid var(--navy);
-  background:
-    radial-gradient(rgba(255, 255, 255, 0.16) 1.4px, transparent 1.6px) 0 0 / 9px 9px,
-    linear-gradient(105deg, var(--ta) 0 49.6%, var(--navy) 49.6% 50.4%, var(--tb) 50.4% 100%); }
-.hm-feature-vs b { position: absolute; left: 50%; top: 50%; translate: -50% -46%; z-index: 2; display: grid; place-items: center; width: 74px; height: 74px;
-  color: #fff; font: 400 32px / 1 var(--display); -webkit-text-stroke: 3px var(--navy); paint-order: stroke fill;
-  filter: drop-shadow(2.5px 0 0 var(--navy)) drop-shadow(-2.5px 0 0 var(--navy)) drop-shadow(0 2.5px 0 var(--navy)) drop-shadow(0 -2.5px 0 var(--navy)) drop-shadow(0 4px 0 var(--navy)); }
-.hm-feature-vs b::before { content: ''; position: absolute; inset: 0; z-index: -1; background: var(--accent);
-  clip-path: polygon(50% 0, 61% 18%, 82% 8%, 78% 31%, 100% 38%, 82% 54%, 96% 74%, 72% 74%, 68% 98%, 50% 82%, 32% 98%, 28% 74%, 4% 74%, 18% 54%, 0 38%, 22% 31%, 18% 8%, 39% 18%); }
 /* Home sem rolagem: o canvas do personagem não sobe para baixo da barra do topo (cortava a cabeça). */
 .hm .hm-body > .stage canvas { top: 0; height: calc(100% - 12px); }
 

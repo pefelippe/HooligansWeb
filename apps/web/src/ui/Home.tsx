@@ -52,7 +52,7 @@ const HOME_TABS: [HomeTab, string][] = [
 type ModeId = QueueMode | 'amigos';
 /** Modos da aba Jogar: o escolhido aparece no pôster e no botão JOGAR. */
 const MODES: { id: ModeId; nome: string; sub: string; sobre: string }[] = [
-  { id: 'morro', nome: 'Rei do Morro', sub: '5 × 5 · 8 min', sobre: 'Um ponto só, que muda de lugar. Com 3 dominações o portão rival cai: tome a sede e vença.' },
+  { id: 'morro', nome: 'Rei do Morro', sub: '15 × 15 · 8 min', sobre: 'Um ponto só, que muda de lugar. Com 3 dominações a base rival abre: tome ela e vença.' },
   { id: 'cidade', nome: 'Cidade sem fim', sub: 'Sem tempo', sobre: 'A cidade toda aberta: domine os bairros, pegue carro e moto.' },
   { id: 'amigos', nome: 'Com amigos', sub: 'Sala privada', sobre: 'Crie a sala e chame a galera pelo código.' },
 ];

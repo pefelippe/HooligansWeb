@@ -1,8 +1,7 @@
-import { DOMINACOES_MORRO, morroLayout } from './morroMapa';
+import { baseMorro, DOMINACOES_MORRO, morroLayout } from './morroMapa';
 import type { TraverseKind } from './combat/fsm';
 import type { TeamSide, TraverseConstants, Vec2, Vec3 } from './combat/types';
-import { generateCity } from './city';
-import { DUPLEX, duplexLayout, duplexPoint, duplexRect, sedeDuplexAt } from './sede';
+import { generateCity, navGraph } from './city';
 import { TORCIDAS } from './torcidas';
 import { nextRandom } from './rng';
 
@@ -41,7 +40,7 @@ export interface Box {
   /** Móvel da sede: qual peça (o cliente desenha; aqui só colide). */
   movel?: 'sofa' | 'mesa' | 'engradados' | 'balcao' | 'sinuca' | 'bateria' | 'prateleira' | 'tv' | 'pedestal' | 'estante' | 'palete' | 'churrasqueira' | 'toto' | 'luneta' | 'gol';
   /** Carro estacionado (kind 'carro', modelo do Tripo) ou estilo da torre da orla (kind 'predio', feita em código). */
-  modelo?: 'gol' | 'fiesta' | 'tiggo' | 'civic' | 'picape' | 'kombi' | 'torre-a' | 'torre-b' | 'torre-c';
+  modelo?: 'gol' | 'fiesta' | 'tiggo' | 'civic' | 'picape' | 'kombi' | 'onibus' | 'torre-a' | 'torre-b' | 'torre-c';
   /** Cor (hex), só para renderização. */
   color: string;
   /** Galpão: de qual time é a parede. */
@@ -82,6 +81,8 @@ export interface SedeDef {
   garage?: Rect & { yaw: number };
   /** Sede duplex: o lote inteiro (o cliente desenha com duplexLayout e duplexPoint). */
   duplex?: Rect;
+  /** Morro: base aberta, no meio das vagas. Rival perde vida em qualquer canto dela, não só perto do nascimento. */
+  patio?: true;
 }
 
 /**
@@ -141,8 +142,8 @@ export interface GameMap {
   halfD: number;
   /** Corredores leste-oeste livres de obstáculo (z): os bots usam para atravessar o mapa. */
   lanes: number[];
-  /** Castelão: oval ao norte, fora da área jogável (só cenário); na cidade, aberto, no meio do quarteirão dele. */
-  stadium: { x: number; z: number; rx: number; rz: number; h: number };
+  /** Castelão: oval ao norte, fora da área jogável (só cenário); na cidade e no morro, aberto, com túneis até o gramado. */
+  stadium: { x: number; z: number; rx: number; rz: number; h: number; /** Beira do campo, em fração do oval (padrão GRAMADO): quanto maior, mais campo e menos arquibancada. */ gramado?: number };
   boxes: Box[];
   circles: Circle[];
   /** Uma sede por time presente no mapa; o índice é o time. */
@@ -257,7 +258,7 @@ export interface NavGraph {
   dist: number[][];
 }
 
-const CAR_COLORS = ['#c0c4cc', '#1d1f24', '#f2f2f2', '#8b1e2d', '#1f3f7a', '#5d6670', '#a8742a', '#2e5e3e', '#d9cfb6'];
+export const CAR_COLORS = ['#c0c4cc', '#1d1f24', '#f2f2f2', '#8b1e2d', '#1f3f7a', '#5d6670', '#a8742a', '#2e5e3e', '#d9cfb6'];
 const TEAM_COLORS: [string, string][] = [
   ['#151515', '#f5f5f5'],
   ['#0033a0', '#e30613'],
@@ -274,14 +275,14 @@ export function isMatchSize(v: unknown): v is MatchSize {
 }
 
 /** Estacionamento em 3 tamanhos (o médio, 150 × 80 m, é o 10×10 original) e a cidade (350 × 180 m). */
-/** morro: 200 × 80 m com uma sede de 3 andares em cada ponta e a briga no meio. */
+/** morro: 210 × 210 m com o Castelão no centro e uma base de torcida no meio de cada lateral. */
 export type MapSize = 'pequeno' | 'medio' | 'grande' | 'cidade' | 'morro';
 export const MAP_SIZES: Record<MapSize, { halfW: number; halfD: number }> = {
   pequeno: { halfW: 56, halfD: 26 },
   medio: { halfW: 75, halfD: 40 },
   grande: { halfW: 110, halfD: 55 },
   cidade: { halfW: 324, halfD: 337 },
-  morro: { halfW: 100, halfD: 40 },
+  morro: { halfW: 105, halfD: 105 },
 };
 
 /** 1×1 e 5×5 no pequeno, 10×10 no médio, 20×20 no grande. */
@@ -359,37 +360,37 @@ export function generateMap(seed: number, size: MapSize = 'medio', teams: readon
   const south = rows(-29);
 
   // Limites: grade ao norte e ao sul, muros nas laterais.
+  const morro = size === 'morro';
   boxes.push({ x: 0, z: D + 0.5, hw: W + 1, hd: 0.5, h: 2.2, kind: 'grade', color: '#5a6068' });
   boxes.push({ x: 0, z: -D - 0.5, hw: W + 1, hd: 0.5, h: 2.2, kind: 'grade', color: '#5a6068' });
   boxes.push({ x: -W - 0.5, z: 0, hw: 0.5, hd: D + 1, h: 2.5, kind: 'muro', color: '#7b7f86' });
   boxes.push({ x: W + 0.5, z: 0, hw: 0.5, hd: D + 1, h: 2.5, kind: 'muro', color: '#7b7f86' });
 
-  const morro = size === 'morro';
   const decor: Decor[] = [];
   const ground: NonNullable<GameMap['ground']> = [];
-  // Morro: duplex de 58 × 44 m encostado em cada ponta, galpão para fora e o portão virado para o meio.
-  // Dos veículos da sede, só um carro e uma moto por torcida: o resto sobra num mapa deste tamanho.
   const carSpawns: NonNullable<GameMap['carSpawns']> = [];
-  const duplexLot = (side: -1 | 1): Rect => ({ x: side * (W - 1 - DUPLEX.minLen / 2), z: 0, hw: DUPLEX.minLen / 2, hd: DUPLEX.minDep / 2 });
   const sedes: [SedeDef, SedeDef] = morro
-    ? [sedeDuplexAt(teams[0], { boxes, decor, ground, carSpawns }, duplexLot(-1), -1), sedeDuplexAt(teams[1], { boxes, decor, ground, carSpawns }, duplexLot(1), 1)]
+    ? [baseMorro(teams[0], { carSpawns }, -1), baseMorro(teams[1], { carSpawns }, 1)]
     : [galpao(teams[0], -1, boxes, W), galpao(teams[1], 1, boxes, W)];
   // As ruas e os quiosques das laterais ficam só nos mapas maiores.
   const small = size === 'pequeno';
   const PX = small ? 16 : Math.round((28 * W) / 75);
   const sides = small ? [] : [-PX, PX];
   const controlPoints = dominacoesFor(size, W, D);
-  const lanes = [-(D - 18), 0, D - 18];
+  const lanes = morro ? [] : [-(D - 18), 0, D - 18]; // no morro os bots andam pelo `nav`
   if (morro) {
-    morroLayout({ boxes, circles, decor, ground });
-    // Invasão: a entrada do galpão, do portão até perto de onde a torcida nasce.
+    const stadium = { x: 0, z: 0, rx: 53, rz: 38, h: 18, gramado: 0.79 };
+    const nos = morroLayout({ boxes, circles }, stadium, sedes);
+    for (const d of controlPoints) nos.push({ ...d.label });
+    for (const sd of sedes) for (const door of sd.doors) nos.push({ ...door.outside });
+    // Invasão: a frente da base; a torcida nasce mais ao fundo.
     for (const sd of sedes) {
-      const L = duplexLayout(sd.duplex!.hw * 2, sd.duplex!.hd * 2);
-      const area = duplexRect(sd.duplex!, sd.side, L.galpao.d0 + 1, L.spawn.d - 6, L.gate.e0 - 4, L.gate.e1 + 4);
-      controlPoints.push({ id: `sede-${sd.team}`, nome: `Sede ${TORCIDAS[sd.team]!.nome}`, curto: 'Sede', area: [area], label: duplexPoint(sd.duplex!, sd.side, L.galpao.d0 + 4, L.ec), sede: sd.team });
+      const label = { x: sd.area.x - sd.side * 4, z: sd.area.z };
+      controlPoints.push({ id: `sede-${sd.team}`, nome: `Base ${TORCIDAS[sd.team]!.nome}`, curto: 'Base', area: [{ ...label, hw: 7, hd: 7 }], label, sede: sd.team });
     }
-    const leves = carSpawns.filter((c) => c.kind === 'carro' || c.kind === 'moto');
-    return { seed, size, halfW: W, halfD: D, lanes, stadium: { x: 0, z: D + 52, rx: 62, rz: 45, h: 24 }, boxes, circles, sedes, controlPoints, spots, decor, ground, carSpawns: leves };
+    const map: GameMap = { seed, size, halfW: W, halfD: D, lanes, stadium, boxes, circles, sedes, controlPoints, spots, decor, ground, carSpawns };
+    map.nav = navGraph(map, nos);
+    return map;
   }
   /** Canteiros da avenida (antigas praças): sem poste, coqueiro ou barraca no meio. */
   const inPlaza = (x: number, z: number, pad = 1.5) => [-PX, 0, PX].some((px) => Math.hypot(x - px, z) < 6 + pad);

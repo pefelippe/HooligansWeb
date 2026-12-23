@@ -51,13 +51,13 @@ export function shopItems(data: CombatData = DEFAULT_COMBAT_DATA): ShopItem[] {
 
 export type BuyResult =
   | { ok: true; item: ShopItem }
-  | { ok: false; reason: 'item_inexistente' | 'morto' | 'saldo_insuficiente' | 'ja_possui' | 'limite' | 'nivel' };
+  | { ok: false; reason: 'item_inexistente' | 'morto' | 'saldo_insuficiente' | 'ja_possui' | 'limite' | 'nivel' | 'loja_fechada' };
 
 const guns = (data: CombatData): (WeaponDef & { municao: number })[] => Object.values(data.weapons).filter((w): w is WeaponDef & { municao: number } => !!w.municao);
 /** Mochila cheia de bala para todas as armas de fogo. */
 export const ammoFull = (f: Fighter, data: CombatData = DEFAULT_COMBAT_DATA): boolean => guns(data).every((w) => reserveOf(f, w) >= w.municao * MUNICAO.max);
 
-export function canBuy(s: SimState, f: Fighter, itemId: string, data: CombatData = DEFAULT_COMBAT_DATA): BuyResult {
+export function canBuy(f: Fighter, itemId: string, data: CombatData = DEFAULT_COMBAT_DATA): BuyResult {
   const item = shopItems(data).find((i) => i.id === itemId);
   if (!item) return { ok: false, reason: 'item_inexistente' };
   if (f.level < item.nivelMin) return { ok: false, reason: 'nivel' };
@@ -74,7 +74,7 @@ export function canBuy(s: SimState, f: Fighter, itemId: string, data: CombatData
 
 /** Valida e aplica a compra. A arma da mão vai para a mochila; a comprada fica até quebrar. */
 export function buy(s: SimState, f: Fighter, itemId: string, data: CombatData = DEFAULT_COMBAT_DATA): BuyResult {
-  const r = canBuy(s, f, itemId, data);
+  const r = canBuy(f, itemId, data);
   if (!r.ok) return r;
   f.money -= r.item.preco;
   if (r.item.tipo === 'arma') {

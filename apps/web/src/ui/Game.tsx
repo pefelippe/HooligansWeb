@@ -1,12 +1,13 @@
 import { BANDAGEM, BOMBA, type FighterSnapshot, MUNICAO, CHAT_MAX, cityPlace, COLETE, CURATIVO, DEFAULT_COMBAT_DATA, EMOTE_NOMES, EMOTES, GAS, inDominacao, type MatchResult, MORRO, type ShopCategory, shopItems, type TeamSide, torcidaOfTeam, TORCIDAS, type WeaponDef } from '@torcidas/shared';
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react';
-import { type FeedEntry, GameEngine, type HudState, type WheelKind } from '../game/engine';
+import { type HitMark, type FeedEntry, GameEngine, type HudState, type WheelKind } from '../game/engine';
 import { playSound } from '../game/sfx';
 import { reduceFlashes } from '../game/feedback';
 import { CONTROLS } from './controls';
 import { ItemArt } from './itemArt';
 import { PauseMenu } from './PauseMenu';
-import { Badge, Crest, inkOn, ItemIcon, Key, Meter, teamGlow } from './kit';
+import { objetivo } from './objetivo';
+import { Badge, inkOn, ItemIcon, Key, Meter, teamGlow } from './kit';
 import './hud.css';
 import './markers.css';
 import { type MatchProgress, ResultProgress } from './ResultProgress';
@@ -24,7 +25,9 @@ const CATEGORIES: [ShopCategory, string, string][] = [
 /** Roda de armas (Z): no mínimo 8 fatias, as que sobram ficam vazias. */
 const WHEEL_MIN = 8;
 /** Todas as armas e os dois arremessáveis, tendo ou não: escolher o que falta pega na loja (equip compra). */
-function wheelItems(): string[] {
+/** `me` = Rei do Morro (loja fechada): só o que você tem. */
+function wheelItems(me?: FighterSnapshot): string[] {
+  if (me) return [...Object.keys(DEFAULT_COMBAT_DATA.weapons).filter((id) => id === me.weapon || me.bag.includes(id)), ...(me.bombas > 0 ? [BOMBA.id] : []), ...(me.gases > 0 ? [GAS.id] : [])];
   return [...Object.keys(DEFAULT_COMBAT_DATA.weapons), BOMBA.id, GAS.id];
 }
 /** Fatia da roda para onde o mouse aponta (0 = topo, sentido horário), ou -1 no centro. */
@@ -96,6 +99,7 @@ const TOAST: Record<'ally' | 'enemy' | 'cash', { title: string; icon: string }> 
 const CHANNEL_LABEL: Record<string, string> = { healing: 'Aplicando curativo', reloading: 'Recarregando' };
 
 const REASONS: Record<string, string> = {
+  loja_fechada: 'Sem loja no Rei do Morro: pegue as armas no mapa',
   fora_da_sede: 'Só dá para comprar dentro da sua sede',
   saldo_insuficiente: 'Saldo insuficiente',
   ja_possui: 'Essa arma já está com você (roda do mouse troca)',
@@ -204,6 +208,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
     const t = setTimeout(autoReconnect, 1500);
     return () => clearTimeout(t);
   }, [autoReconnect]);
+  const [hitMark, setHitMark] = useState<{ id: number; kind: HitMark } | null>(null);
   const [hitDirs, setHitDirs] = useState<{ id: number; angle: number; power: number }[]>([]);
   /** Flash verde da cura e faixa "FÚRIA PRONTA" (id troca = anima de novo). */
   const [healFlash, setHealFlash] = useState(0);
@@ -285,6 +290,12 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
           engine.inputEnabled = true;
         }
         setTimeout(() => setHitDirs((h) => h.filter((x) => x.id !== id)), 700);
+      },
+      onHitMark: (kind) => {
+        const id = ++hitId;
+        // O nocaute chega junto com o último acerto: a marca dele fica.
+        setHitMark((h) => (h?.kind === 'ko' && kind !== 'ko' ? h : { id, kind }));
+        setTimeout(() => setHitMark((h) => (h?.id === id ? null : h)), kind === 'ko' ? 450 : 220);
       },
       onBuyResult: (ok, item, reason) => {
         const nome = ITEMS.find((i) => i.id === item)?.nome ?? VEHICLE_NAME[item] ?? item;
@@ -489,8 +500,9 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
   const dominacoes = engineRef.current?.dominacoes ?? [];
   const teams: TeamSide[] = engineRef.current?.teams ?? [0, 1];
 
+  const meta = hud?.match ? objetivo(hud.match, team, dominacoes) : null;
   const emoteWheel = wheelKind === 'emote';
-  const items = !me ? [] : emoteWheel ? [...EMOTES] : wheelItems();
+  const items = !me ? [] : emoteWheel ? [...EMOTES] : wheelItems(meta ? me : undefined);
   wheelItemsRef.current = items;
   const slices = emoteWheel ? items.length : Math.max(WHEEL_MIN, items.length);
   const paths = useMemo(() => wheelPaths(slices), [slices]);
@@ -509,7 +521,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
     // Barra do rival esvaziando com o seu time no ponto: você está neutralizando, não ele dominando.
     const draining = p.capTeam !== null && p.capTeam !== team && capId === p.id;
     const enemy = p.contested || (p.capTeam !== null && p.capTeam !== team && !draining);
-    const label = p.contested ? 'em disputa' : mine ? 'do seu time' : p.capTeam === team ? `dominando · ${pct}%` : draining ? `${p.id.startsWith('sede-') ? 'tomando a sede' : 'neutralizando'} · ${100 - pct}%` : p.capTeam !== null ? `rival dominando · ${pct}%` : 'fique no ponto';
+    const label = p.contested ? 'em disputa' : p.owner === team && p.progress < 1 ? `segurando · ${pct}%` : mine ? 'do seu time' : p.capTeam === team ? `dominando · ${pct}%` : draining ? `${p.id.startsWith('sede-') ? 'tomando a base' : 'neutralizando'} · ${100 - pct}%` : p.capTeam !== null ? `rival dominando · ${pct}%` : 'fique no ponto';
     const color = p.capTeam === null ? 'transparent' : p.capTeam === team ? 'var(--hud-acc)' : teamGlow(torcidaOfTeam(p.capTeam));
     return { def, p, pct, label, color, enemy };
   })();
@@ -599,15 +611,23 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
       )}
 
       {/* Topo no meio: dominação em andamento */}
-      {dom && !hudHidden && (
-        <div className={`hx-dom${dom.enemy ? ' enemy' : ''}`}>
-          <b>{dom.def.nome}</b>
-          <span>
-            <i>
-              <i style={{ width: `${dom.pct}%`, background: dom.color }} />
-            </i>
-            {dom.label}
-          </span>
+      {(dom || meta) && !hudHidden && (
+        <div className={`hx-dom${dom?.enemy ? ' enemy' : ''}${meta?.urgente ? ' urgente' : ''}`}>
+          <b>{meta?.titulo ?? dom?.def.nome}</b>
+          {dom && (
+            <span>
+              <i>
+                <i style={{ width: `${dom.pct}%`, background: dom.color }} />
+              </i>
+              {dom.label}
+            </span>
+          )}
+          {meta && hud?.match?.conquistas && (
+            <small>
+              {meta.nota}
+              {!meta.urgente && ` · nós ${hud.match.conquistas[team]}/${MORRO.dominacoesParaInvadir}, eles ${hud.match.conquistas[teams.find((t) => t !== team) ?? 0]}/${MORRO.dominacoesParaInvadir}`}
+            </small>
+          )}
         </div>
       )}
 
@@ -615,14 +635,14 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
       {me && !hudHidden && (
         <div className="hx-tr">
           <div className="hx-chips">
-            <span className="hx-chip cash" title="Dinheiro: nocautes, dominações e renda dos locais do seu time">
+            {!meta && <span className="hx-chip cash" title="Dinheiro: nocautes, dominações e renda dos locais do seu time">
               <HudIcon name="grana" />${me.money}
               {gain && (
                 <em key={gain.id} className="h-gain">
                   +${gain.v}
                 </em>
               )}
-            </span>
+            </span>}
             <span className="hx-chip" title="Jogadores na partida">
               <HudIcon name="gente" />
               {hud?.fighters.length ?? 0}
@@ -634,14 +654,9 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
               </span>
             )}
             {hud?.match?.pointMovesIn != null && (
-              <span className={`hx-chip${hud.match.pointMovesIn <= 10 * 60 ? ' urgent' : ''}`} title="A dominação muda de lugar">
+              <span className={`hx-chip${hud.match.pointMovesIn <= 10 * 60 ? ' urgent' : ''}`} title={meta?.urgente ? 'A base fecha' : 'A dominação muda de lugar'}>
                 <HudIcon name="pin" />
-                muda em {fmtClock(Math.ceil(hud.match.pointMovesIn / 60))}
-              </span>
-            )}
-            {hud?.match?.conquistas && (
-              <span className="hx-chip" title={`Com ${MORRO.dominacoesParaInvadir} dominações, o portão da sede rival cai. Tomar a sede vence a partida`}>
-                sede rival {hud.match.conquistas[team]}/{MORRO.dominacoesParaInvadir}
+                {meta?.urgente ? 'base fecha em' : 'muda em'} {fmtClock(Math.ceil(hud.match.pointMovesIn / 60))}
               </span>
             )}
             <span className="hx-chip net">
@@ -761,6 +776,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
 
       {/* Mira e indicadores */}
       {hud?.pointerLocked && <div className={`crosshair${hud.aiming ? ' aim' : ''}`} />}
+      {hitMark && <div key={hitMark.id} className={`hitmark ${hitMark.kind}`} />}
       {/* Dentro de uma dominação: anel de captura em volta da mira (o nome e o % ficam no topo). */}
       {dom && me && !hud?.inVehicle && inDominacao(me.pos, dom.def) && (
         <div className={`h-ring${dom.p.contested ? ' contested' : ''}`} style={{ background: `conic-gradient(${dom.color} 0 ${dom.pct}%, rgba(255,255,255,0.16) ${dom.pct}% 100%)` }} />
@@ -788,11 +804,11 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
             if (toast) return <div className={`hx-prompt ${toast.ok ? 'ok' : 'danger'}`}>{toast.text}</div>;
             const warn = hud?.warnings[0];
             if (warn) return <div className="hx-prompt danger">{warn}</div>;
-            if (hud?.inEnemySede) return <div className="hx-prompt danger">Sede rival: você está perdendo vida</div>;
+            if (hud?.inEnemySede) return <div className="hx-prompt danger">Área rival: você está perdendo vida</div>;
             const t = hud?.prompts[0];
             const m = t ? /^([A-Z0-9]+)(?: \(segure\))?: (.*)$/.exec(t) : null;
             if (t && !m) return <div className="hx-prompt">{t}</div>;
-            const [k, text] = m ? [m[1], m[2]] : hud?.inOwnSede ? ['J', 'Loja · na sede a vida regenera'] : [null, null];
+            const [k, text] = m ? [m[1], m[2]] : hud?.inOwnSede && !meta ? ['J', 'Loja · na sede a vida regenera'] : [null, null];
             if (!k) return null;
             return (
               <div className="hx-prompt">
@@ -813,7 +829,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
                 ['4', GAS.id, 'Gás', me.gases],
                 ['5', null, 'Vazio', 0],
               ] as const
-            ).map(([k, id, nome, n]) => (
+            ).filter(([, id]) => !meta || id !== GAS.id).map(([k, id, nome, n]) => (
               <div key={k} className={`hx-slot${id && me.inHand === id ? ' on' : ''}${id && n === 0 ? ' off' : ''}${id ? '' : ' empty'}`}>
                 <Key>{k}</Key>
                 {id && <small>{n}x</small>}
@@ -857,10 +873,12 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
           <div className="ko-band">
             <h2>Se fudeu</h2>
           </div>
-          <p>Renascendo na sede em {Math.ceil(hud.respawnIn)} s</p>
-          <p className="h-ko-shop">
-            <Key>J</Key> Loja: o que comprar agora vem com você
-          </p>
+          <p>Renascendo em {Math.ceil(hud.respawnIn)} s</p>
+          {!meta && (
+            <p className="h-ko-shop">
+              <Key>J</Key> Loja: o que comprar agora vem com você
+            </p>
+          )}
         </div>
       )}
 
@@ -937,7 +955,7 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
       {/* Comandos: escondidos (H mostra; também ficam no menu do Esc) */}
       {!result && showControls && (
         <div className="controls">
-          {CONTROLS.map(([k, label]) => (
+          {CONTROLS.filter(([, a]) => !meta || (a !== 'Loja' && a !== 'Entrar no veículo')).map(([k, label]) => (
             <div key={k}>
               <Key wide={k.length > 2}>{k}</Key>
               <span>{label}</span>
@@ -1095,12 +1113,13 @@ export function Game({ serverUrl, ticket, onExit, onReconnect, progress, onPlayA
                 {result.session
                   ? result.winner === null ? 'Saiu no empate' : result.winner === team ? 'Saiu na frente' : 'Saiu atrás'
                   : result.winner === null ? 'Empate' : result.winner === team ? 'Vitória' : 'Derrota'}
+                {result.mode === 'morro' && <small>{result.tomouSede ? (result.winner === team ? 'Vocês tomaram a base deles' : 'Eles tomaram a sua base') : 'Nenhuma base caiu: decidido no placar'}</small>}
               </span>
               <div className="final">
                 {teams.map((t, k) => (
                   <span key={t} className="final-team">
                     {k > 0 && <i>×</i>}
-                    <Crest torcida={torcidaOfTeam(t)} size={36} />
+                    <Badge torcida={torcidaOfTeam(t)} size={36} />
                     <b>{result.score[t]}</b>
                   </span>
                 ))}
@@ -1211,7 +1230,7 @@ function Scoreboard({ teams, rows, score, you }: { teams: TeamSide[]; rows: Row[
               <tr className="sb-head">
                 <th colSpan={2}>
                   <span className="sb-team">
-                    <Crest torcida={torcida} size={26} /> {torcida.nome}
+                    <Badge torcida={torcida} size={26} /> {torcida.nome}
                     <b className={winning ? 'lead' : ''}>{score[t]}</b>
                   </span>
                 </th>

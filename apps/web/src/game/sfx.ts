@@ -556,7 +556,7 @@ function build(a: AudioContext, name: SoundName, o: SoundOpts, d: AudioNode, t: 
       break;
     case 'furyKo': {
       // 150 ms de silêncio total (é o silêncio que dá o soco), depois o grito longo e a explosão de grave.
-      silence(a, t, 0.15);
+      silence(t, 0.15);
       const at = t + 0.15;
       const x = drive(a, d, 5);
       voiceToma(a, d, at, 118, 0.7, 0.65);
@@ -675,7 +675,7 @@ function crowd(a: AudioContext, dest: AudioNode, t: number, dur: number, gain: n
 }
 
 /** Formantes (F1, F2) das vogais da torcida e do grito. */
-const FORMANTS = { ah: [750, 1200], oh: [450, 800], uh: [330, 700], eh: [530, 1850] } as const;
+export const FORMANTS = { ah: [750, 1200], oh: [450, 800], uh: [330, 700], eh: [530, 1850] } as const;
 
 /**
  * Grito "TOMA!" sintetizado (nosso, de torcida): estalo do T, vogal "o", nasal do M e o "a" segurando
@@ -724,7 +724,7 @@ function voiceToma(a: AudioContext, d: AudioNode, t: number, f0: number, aLen: n
 }
 
 /** Silêncio total por `dur` s (antes do impacto final da fúria). */
-function silence(a: AudioContext, t: number, dur: number): void {
+function silence(t: number, dur: number): void {
   if (!master) return;
   const g = master.gain;
   g.cancelScheduledValues(t);
